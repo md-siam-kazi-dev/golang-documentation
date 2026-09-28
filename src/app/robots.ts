@@ -8,7 +8,7 @@ export default function robots(): MetadataRoute.Robots {
       allow: "/",
       // Raw Markdown sources under /doc mirror the rendered docs — keep them
       // (and the other non-page assets there) out of the index.
-      disallow: ["/doc/"],
+     
     },
     sitemap: `${SITE_URL}/sitemap.xml`,
     host: SITE_URL,

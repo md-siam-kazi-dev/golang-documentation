@@ -1,38 +1,420 @@
 ---
 title: "Race Conditions"
-description: "Learn about race conditions in Go."
+description: "Understand data races in Go, find them with the race detector, and fix them with mutexes, atomics, and channels."
 order: 13
 section: "Go - Concurrency"
-slug: "race-conditions"
 ---
 
-Race Conditions is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Concurrency makes Go programs fast, but it also introduces a class of bug that sequential programs never have to worry about. When two goroutines touch the same piece of memory at the same time without any coordination, your program can produce wrong answers, crash in strange ways, or work perfectly for a week and then fail once in production. That bug is called a data race, and it is one of the most common mistakes beginners make when they first start writing concurrent Go.
 
-## Overview
+The good news is that data races follow clear rules. Once you understand exactly what a race is, you can spot risky code by reading it, you can use Go's built-in race detector to prove whether a race exists, and you can choose from a small set of reliable fixes. This page walks through a broken program, shows you how to detect the problem, and then fixes the same program three different ways.
 
-Race Conditions fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A data race is not a rare edge case that only affects huge systems. A single shared counter, a map updated by two goroutines, or a flag checked by one goroutine and set by another is enough. If you write goroutines, you need to know this topic.
 
-## Key Concepts
+## 1. What Is a Data Race?
 
-- Understand the core idea behind race conditions.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+A data race happens when all three of these conditions are true at the same time:
 
-## Example
+- Two or more goroutines access the same memory location.
+- At least one of those accesses is a write.
+- There is no synchronization ordering those accesses.
+
+If any one condition is missing, there is no data race. Two goroutines reading the same variable at the same time is perfectly safe, because neither one changes anything. One goroutine writing while no other goroutine touches the variable is also safe. And when accesses are ordered by a mutex, a channel, or another synchronization tool, the accesses never truly happen "at the same time" in the dangerous sense, so that is safe too.
+
+The subtle part is that many innocent-looking statements are not single operations. Consider this line:
+
+```go
+counter++
+```
+
+It looks like one step, but the machine actually does three separate steps:
+
+1. Read the current value of counter into a register.
+2. Add one to that value.
+3. Write the new value back to counter.
+
+Now imagine two goroutines run this line at roughly the same moment. Both might read the value 41 before either one writes. Both add one and get 42. Both write 42 back. Two increments happened, but the counter only went up by one. One update was silently lost, and no error was reported anywhere.
+
+That is why races are so frustrating: the program does not crash, it just quietly returns a slightly wrong result, and the wrongness depends on timing. Run the same program again and the interleaving changes, so the result changes too.
+
+A program with a data race has undefined behaviour in Go's memory model. In practice that usually means lost updates and stale reads, but the compiler is allowed to optimize code assuming races do not happen, so the consequences can be stranger than a wrong number. The only safe strategy is to have no races at all.
+
+## 2. A Broken Example: The Shared Counter
+
+Here is the classic racy program. Ten goroutines each increment a shared counter one thousand times, so the final value should be 10000.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"sync"
+)
 
 func main() {
-	fmt.Println("Hello from Race Conditions")
+	var counter int
+	var wg sync.WaitGroup
+
+	for g := 0; g < 10; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 1000; i++ {
+				counter++
+			}
+		}()
+	}
+
+	wg.Wait()
+	fmt.Println("Final counter:", counter)
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying race conditions to a small project.
+```text
+Final counter: 8743
+```
+
+That output is only one possible result, and it is wrong. Run the program again and you might see 9120, then 7985, then 9981. The exact number varies from run to run because it depends on how the scheduler happens to interleave the goroutines on your machine at that moment. Occasionally, on a quiet machine, you might even see 10000 by luck. That does not mean the program is correct; it means the timing happened to avoid a collision that time.
+
+Notice what the WaitGroup does and does not do here. The WaitGroup correctly waits for every goroutine to finish before main prints the result, so the print itself is safe. But the WaitGroup does nothing to protect the increments happening inside the goroutines. Waiting for workers is not the same as synchronizing their access to shared data.
+
+This is the pattern to learn to recognize: a variable declared outside the goroutines, captured by them, and written inside the loop. Whenever you see shared mutable state like that, ask yourself what orders the accesses. In this program, the honest answer is "nothing", and that is the bug.
+
+## 3. Detecting Races With the Race Detector
+
+Go ships with a built-in race detector, and it is one of the best tools in the whole toolchain. You do not install anything extra. You simply add the -race flag to the commands you already use:
+
+```text
+go run -race main.go
+go test -race ./...
+```
+
+The detector instruments your program so that it tracks every read and write to shared memory while the program runs. If it observes two accesses that form a data race, it prints a detailed warning and, in a test, fails the run. The program runs slower and uses more memory with the detector enabled, so you normally use it during development and testing rather than in production builds.
+
+Run the broken counter program with the detector and you get a report like this, trimmed here to the important parts:
+
+Output:
+
+```text
+==================
+WARNING: DATA RACE
+Write at 0x00c0000140a8 by goroutine 7:
+  main.main.func1()
+      /home/user/counter/main.go:16 +0x6c
+
+Previous write at 0x00c0000140a8 by goroutine 6:
+  main.main.func1()
+      /home/user/counter/main.go:16 +0x44
+
+==================
+Found 1 data race(s)
+exit status 66
+```
+
+Read the report from top to bottom. It tells you the kind of access (a write), the memory address involved, which goroutine performed it, and the exact file and line. Then it shows the previous conflicting access by a different goroutine. Because both goroutines run the same line of code, both entries point at line 16, the counter++ statement. That is exactly the diagnosis you need.
+
+A few practical points about the detector:
+
+- The detector only finds races that actually happen during that run. If a code path is never executed, or two goroutines never overlap in the test, the race stays hidden. Write tests that run goroutines concurrently and loop enough times to make overlap likely.
+- One report is enough to act on. Fix the race, then run again, because fixing the first race sometimes reveals another one behind it.
+- Make go test -race part of your normal routine for any package that uses goroutines. It is cheap insurance against a very expensive class of bug.
+
+## 4. Races on Maps Are Even Worse
+
+Counters lose updates quietly. Maps fail loudly. A Go map is not safe for concurrent use: if one goroutine writes to a map while another goroutine reads or writes it, the behaviour is undefined, and the runtime actively watches for one common case and kills the program.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	counts := make(map[string]int)
+	var wg sync.WaitGroup
+
+	words := []string{"go", "race", "map", "go", "map", "go"}
+
+	for _, w := range words {
+		wg.Add(1)
+		go func(word string) {
+			defer wg.Done()
+			for i := 0; i < 1000; i++ {
+				counts[word]++
+			}
+		}(w)
+	}
+
+	wg.Wait()
+	fmt.Println(counts)
+}
+```
+
+Run this and, very often, the program does not finish at all. Instead the runtime stops it with a fatal error:
+
+Output:
+
+```text
+fatal error: concurrent map writes
+```
+
+A fatal error is not a panic. You cannot recover from it with recover, and deferred functions in other goroutines may not get a chance to run. The runtime raises it because concurrent map writes can corrupt the map's internal structure, and continuing would be unsafe.
+
+The lesson is simple: never let two goroutines touch the same map without synchronization. The fixes in the next sections all apply to maps too. Guard the map with a mutex, or let a single goroutine own the map and have everyone else talk to it through a channel. Later pages cover sync.Map as well, but a mutex around a normal map is the right default in most code.
+
+## 5. Fix 1: Protect Shared Data With a Mutex
+
+The most direct fix is a mutex from the sync package. A mutex is a lock: only one goroutine can hold it at a time. By locking around every access to the shared counter, you turn the three steps of counter++ into an uninterrupted unit. No other goroutine can slip in between the read and the write.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	var counter int
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+
+	for g := 0; g < 10; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 1000; i++ {
+				mu.Lock()
+				counter++
+				mu.Unlock()
+			}
+		}()
+	}
+
+	wg.Wait()
+	fmt.Println("Final counter:", counter)
+}
+```
+
+Output:
+
+```text
+Final counter: 10000
+```
+
+Now the result is deterministic. Every run prints 10000, and the race detector stays silent, because the mutex orders every access to counter.
+
+Rules for using a mutex correctly:
+
+- Protect every access, not just the writes. A single unlocked read racing with a locked write is still a data race.
+- Keep the locked region small. Lock, do the shared work, and unlock promptly so other goroutines are not blocked longer than necessary.
+- Use defer mu.Unlock() when the locked code has several return paths, so the lock is always released. In a tiny loop body like the one above, a direct Unlock call is clear and avoids defer overhead in a hot loop.
+- Never copy a mutex after it has been used. Pass pointers to structs that contain mutexes, not values.
+
+## 6. Fix 2: Use Atomic Operations
+
+When the shared state is a single number, the sync/atomic package offers a lighter fix. Atomic operations are performed as one indivisible step by the hardware and the runtime, so two goroutines can never interleave halfway through an increment.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"sync/atomic"
+)
+
+func main() {
+	var counter atomic.Int64
+	var wg sync.WaitGroup
+
+	for g := 0; g < 10; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 1000; i++ {
+				counter.Add(1)
+			}
+		}()
+	}
+
+	wg.Wait()
+	fmt.Println("Final counter:", counter.Load())
+}
+```
+
+Output:
+
+```text
+Final counter: 10000
+```
+
+Again the total is exactly 10000 on every run. The typed atomic values such as atomic.Int64, atomic.Bool, and atomic.Pointer make the intent obvious and prevent accidental plain access: you cannot touch the value except through methods like Add, Load, and Store, and those methods are all safe for concurrent use.
+
+Atomics are a great fit for counters, flags, and simple statistics. They are not a general replacement for a mutex. If you need to update two related fields together, or read a value, decide something, and then write based on that decision, separate atomic operations can still interleave between steps. Reach for a mutex when the operation involves more than one value or more than one step.
+
+## 7. Fix 3: Let One Goroutine Own the State With Channels
+
+The third fix removes shared memory entirely. Instead of many goroutines updating one counter, each goroutine sends a message on a channel, and a single goroutine receives the messages and owns the counter. Only that one goroutine ever touches the variable, so there is nothing to race on.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	increments := make(chan int)
+	done := make(chan int)
+	var wg sync.WaitGroup
+
+	go func() {
+		counter := 0
+		for n := range increments {
+			counter += n
+		}
+		done <- counter
+	}()
+
+	for g := 0; g < 10; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 1000; i++ {
+				increments <- 1
+			}
+		}()
+	}
+
+	wg.Wait()
+	close(increments)
+	fmt.Println("Final counter:", <-done)
+}
+```
+
+Output:
+
+```text
+Final counter: 10000
+```
+
+The counter variable lives inside one goroutine, and sending on the channel is the synchronization. Once every worker is done, main closes the channel, the owner finishes its loop and sends the total back on the done channel, and main prints it. The channel hand-offs order every update, so the final total is exactly 10000 on every run.
+
+This style follows Go's famous maxim from the Go documentation on effective concurrency:
+
+"Do not communicate by sharing memory; instead, share memory by communicating."
+
+In other words, rather than having goroutines share a variable and adding locks around it, pass values between goroutines over channels and let the communication itself keep the program correct. Channels are not always the simplest answer — a mutex is shorter for a plain counter — but for state with a natural owner, such as a cache, a game world, or a connection pool, the channel design often ends up clearer and safer than a web of locks.
+
+## 8. Data Race vs. Race Condition
+
+These two terms sound alike, and they are related, but they are not the same thing.
+
+A data race is the specific low-level problem defined in section 1: unsynchronized concurrent access to the same memory with at least one write. The race detector can find data races, and a correct Go program must have none.
+
+A race condition in the broader sense means the program's correctness depends on the timing or ordering of events, and some orderings produce the wrong result. A program can have a race condition with no data race at all. The classic example is check-then-act: a goroutine checks whether a value is ready, the check is properly locked and race-free, but by the time the goroutine acts on the answer another goroutine has changed the situation, so acting on the stale answer is a bug. Each individual access was synchronized, yet the combined logic still depends on timing. Fixing data races is necessary, but it is not the whole job; you also have to think about which sequences of operations must happen together, and hold a lock (or send a message) across the whole sequence when they must.
+
+## 9. Key Rules to Remember
+
+Keep these rules in mind every time you start a goroutine:
+
+- If two goroutines can touch the same variable and one of them writes, you need synchronization. No exceptions, and "it worked when I ran it" is not synchronization.
+- Reading is also an access. An unlocked read racing with a write is a data race, even if the reader only prints the value.
+- Synchronization must cover every path to the data. One unprotected access anywhere in the program reintroduces the race.
+- Maps are not safe for concurrent use. Guard them, hand them to a single owner goroutine, or use a type designed for concurrent access.
+- Prefer the simplest tool that fits: an atomic for a lone counter or flag, a mutex for shared structs and multi-step updates, and a channel when state has a natural owner.
+- Run the race detector in tests. It cannot prove a program is race-free, but it is extremely good at proving a program is not.
+
+## 10. Common Mistakes and Pitfalls
+
+**Locking only the writes.** Beginners often lock the increment but leave a plain read in a status function. The detector will still report a race, and it is right.
+
+**Locking in one place but not another.** A struct with a mutex only works if every method that touches the fields takes the lock. One helper that reads the fields directly quietly breaks the protection.
+
+**Using different mutexes for the same data.** Two locks do not protect anything if goroutines lock different ones. The mutex must be shared, just like the data, and there must be exactly one of it per piece of shared state.
+
+**Assuming small operations are atomic.** Assignments, increments, and pointer updates all feel instant, but none of them are guaranteed to be a single step. If it is not in the atomic package or behind a lock, it is not atomic.
+
+**Testing without the detector, once.** Races are timing-dependent, so a program can pass a casual run and still be broken. Loop the test, run it with -race, and run it on a machine with several cores so goroutines truly execute in parallel.
+
+## 11. A Practical Example: Counting Page Views Safely
+
+To finish, here is the mutex fix applied to a slightly more realistic shape: a small page-view tracker that several handler goroutines update while a reporter reads the totals. The counts live in a struct together with the mutex that protects them, which is the idiomatic way to keep data and its lock from drifting apart.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+type ViewCounter struct {
+	mu    sync.Mutex
+	views map[string]int
+}
+
+func (v *ViewCounter) Add(page string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.views[page]++
+}
+
+func (v *ViewCounter) Get(page string) int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.views[page]
+}
+
+func main() {
+	counter := &ViewCounter{views: make(map[string]int)}
+	var wg sync.WaitGroup
+
+	pages := []string{"home", "docs", "pricing"}
+
+	for _, page := range pages {
+		for g := 0; g < 5; g++ {
+			wg.Add(1)
+			go func(p string) {
+				defer wg.Done()
+				for i := 0; i < 200; i++ {
+					counter.Add(p)
+				}
+			}(page)
+		}
+	}
+
+	wg.Wait()
+
+	for _, page := range pages {
+		fmt.Println(page, counter.Get(page))
+	}
+}
+```
+
+Output:
+
+```text
+home 1000
+docs 1000
+pricing 1000
+```
+
+Each page gets five goroutines adding two hundred views each, so every total is exactly 1000, every time. Both Add and Get take the same lock, so the map is never touched concurrently, and the fatal error from section 4 can never happen. This struct-with-a-mutex pattern scales well: add more fields to the struct, keep every access inside a method that locks, and the whole type stays safe for concurrent use.
+
+## Summary
+
+- A data race needs three ingredients: the same memory, at least two goroutines, at least one write, and no synchronization between them.
+- counter++ is three steps (read, add, write), so unsynchronized increments lose updates and the final total comes out lower than expected, by a different amount on every run.
+- The race detector, enabled with go run -race and go test -race, reports conflicting accesses with file and line numbers. Run it on every concurrent package.
+- Concurrent map access can end the program with "fatal error: concurrent map writes", which cannot be recovered from.
+- A sync.Mutex fixes races by making one goroutine at a time touch the shared data, as long as every access takes the same lock.
+- sync/atomic fixes single-value races such as counters and flags with indivisible operations like Add and Load.
+- Channels fix races by design: one goroutine owns the state and everyone else communicates with it, putting into practice "share memory by communicating".
+- A race condition in the broader sense can survive even when every data race is fixed, so think about whole sequences of operations, not just individual accesses.

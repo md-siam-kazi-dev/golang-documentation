@@ -1,38 +1,300 @@
 ---
 title: "Channel Direction"
-description: "Learn about channel direction in Go."
+description: "Channel direction lets function parameters declare send-only or receive-only channels, so the compiler enforces how each function may use a channel."
 order: 5
 section: "Go - Concurrency"
-slug: "channel-direction"
 ---
 
-Channel Direction is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+By default, a channel is **bidirectional**: any goroutine holding it can both send and receive. That freedom is convenient in small examples, but in a real program it is also a source of bugs — a function that was only supposed to read results might accidentally send on the channel, or close a channel it does not own.
 
-## Overview
+Go solves this with **channel direction**. When you declare a function parameter, you can restrict the channel to one direction: send-only or receive-only. The restriction is checked by the compiler, so misuse becomes a build error instead of a runtime surprise.
 
-Channel Direction fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In this page you will learn the two directional types, how the compiler enforces them, how ordinary channels convert to directional ones automatically, and how pipelines use direction to document themselves.
 
-## Key Concepts
+---
 
-- Understand the core idea behind channel direction.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. The Three Forms of a Channel Type
 
-## Example
+Every channel type comes in three forms:
+
+| Type | Meaning | Allowed operations |
+|------|---------|--------------------|
+| `chan T` | Bidirectional | Send and receive |
+| `chan<- T` | Send-only | Send, and close |
+| `<-chan T` | Receive-only | Receive |
+
+Read the arrow as the direction data flows, relative to the channel:
+
+- In `chan<- T`, the arrow points *into* the channel: values go in, so this side can only send.
+- In `<-chan T`, the arrow points *out of* the channel: values come out, so this side can only receive.
+
+Direction is part of the type. A `chan<- int` and a `<-chan int` are different types, and the compiler treats them differently.
+
+---
+
+## 2. Directional Parameters in Functions
+
+Direction is used almost entirely in function signatures. Here is a pair of functions with clearly separated jobs:
 
 ```go
 package main
 
 import "fmt"
 
+// sendNumbers may only send on out.
+func sendNumbers(out chan<- int) {
+	for i := 1; i <= 3; i++ {
+		out <- i
+	}
+	close(out)
+}
+
+// printNumbers may only receive from in.
+func printNumbers(in <-chan int) {
+	for value := range in {
+		fmt.Println("received", value)
+	}
+}
+
 func main() {
-	fmt.Println("Hello from Channel Direction")
+	ch := make(chan int) // bidirectional here in main
+
+	go sendNumbers(ch)
+	printNumbers(ch)
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying channel direction to a small project.
+```text
+received 1
+received 2
+received 3
+```
+
+Notice that `main` created one ordinary bidirectional channel and passed it to both functions. Inside `sendNumbers`, that same channel is seen as send-only; inside `printNumbers`, as receive-only. Neither function can misuse it, even by accident.
+
+Also notice that `sendNumbers` closes the channel. Closing is a sender-side operation, so a send-only channel may be closed, while a receive-only channel may not — which fits the rule from the Channels topic that only the sender closes.
+
+---
+
+## 3. Compiler Enforcement
+
+Directional types are not documentation or convention — the compiler actively rejects wrong use. If `printNumbers` from the example above tried to send, the program would not build:
+
+```go
+func printNumbers(in <-chan int) {
+	in <- 99 // compile error: send on receive-only channel
+}
+```
+
+The compiler reports an error along these lines:
+
+```text
+invalid operation: in <- 99 (send on receive-only channel)
+```
+
+Trying to receive from a send-only channel fails the same way:
+
+```go
+func sendNumbers(out chan<- int) {
+	value := <-out // compile error: receive from send-only channel
+}
+```
+
+And closing a receive-only channel is rejected too:
+
+```go
+func printNumbers(in <-chan int) {
+	close(in) // compile error: cannot close receive-only channel
+}
+```
+
+Each of these mistakes, in a language without direction, could corrupt a program's data flow at runtime. In Go they are caught before the program ever runs — the earlier a bug is caught, the cheaper it is.
+
+---
+
+## 4. Automatic Conversion — and No Way Back
+
+Passing a bidirectional channel where a directional parameter is expected works automatically. The conversion happens at the call site:
+
+```go
+ch := make(chan int) // type: chan int
+
+var sender chan<- int = ch   // OK: bidirectional converts to send-only
+var receiver <-chan int = ch // OK: bidirectional converts to receive-only
+```
+
+The conversion is **one-way**. A directional channel cannot be converted back into a bidirectional one, and a send-only channel cannot become receive-only:
+
+```go
+var sender chan<- int = ch
+
+var backAgain chan int = sender // compile error
+var wrongWay <-chan int = sender // compile error
+```
+
+This one-way design is the point. When a function receives a `chan<- int`, it gets a *restricted view* of the channel. The restriction cannot be removed inside the function, so the function's author — and its readers — can trust the signature completely.
+
+In practice you rarely write these conversions by hand. They happen silently every time you pass a channel to a function with a directional parameter, as in the first example on this page.
+
+---
+
+## 5. Why Direction Matters: API Safety
+
+Directional parameters turn a function's signature into a contract that the compiler enforces. The benefits are practical:
+
+**The signature documents the data flow.**
+Reading `func process(jobs <-chan Job, results chan<- Result)` tells you instantly: this function consumes jobs and produces results. You do not need to read its body to understand its place in the system.
+
+**Whole classes of bugs become compile errors.**
+A consumer cannot accidentally close the jobs channel. A producer cannot accidentally read from the results channel and steal values meant for someone else. The close-ownership rule — only the sender closes — is enforced rather than hoped for.
+
+**Functions become safer to refactor.**
+Because a function can only use its channels in the declared direction, changing its internals cannot silently add a send or a close that breaks distant code.
+
+**Testing gets easier.**
+A test can pass a function a channel and know the function cannot use it in unexpected ways; the test only needs to play the opposite role.
+
+The convention in Go is simple: whenever a function uses a channel in only one direction, declare it that way. Leave a channel bidirectional only in the code that creates it and hands it out — typically `main` or a coordinator function.
+
+---
+
+## 6. Practical Example: A Pipeline with Directions
+
+Direction shines in **pipelines**, where data flows through a chain of stages. Each stage receives from one channel and sends on another, and the signatures make the flow impossible to wire up backwards.
+
+This pipeline has three stages: generate numbers, square them, and print the results.
+
+```go
+package main
+
+import "fmt"
+
+// Stage 1: generate sends the numbers 1 to 5, then closes its output.
+func generate(out chan<- int) {
+	for i := 1; i <= 5; i++ {
+		out <- i
+	}
+	close(out)
+}
+
+// Stage 2: square receives numbers, and sends their squares onward.
+func square(in <-chan int, out chan<- int) {
+	for n := range in {
+		out <- n * n
+	}
+	close(out)
+}
+
+// Stage 3: printResults receives values and prints them.
+func printResults(in <-chan int) {
+	for value := range in {
+		fmt.Println(value)
+	}
+}
+
+func main() {
+	numbers := make(chan int)
+	squares := make(chan int)
+
+	go generate(numbers)
+	go square(numbers, squares)
+
+	printResults(squares)
+}
+```
+
+Output:
+
+```text
+1
+4
+9
+16
+25
+```
+
+The output order is fully deterministic here: a single chain passes values one at a time, so the squares arrive in order.
+
+Read the signatures as a diagram:
+
+- `generate` has only an output — it is a pure producer.
+- `square` has an input and an output — it is a transformer in the middle.
+- `printResults` has only an input — it is the final consumer.
+
+If you accidentally swapped the two channels when calling `square`, the types would still match — both channels carry `int` — but if you tried to pass `squares` where a receive-only view was being used to *send* inside a stage, the compiler would stop you. Each stage also closes exactly the channel it sends on, and the close of one stage ends the `range` loop of the next, so the whole pipeline shuts down cleanly when the input runs out.
+
+---
+
+## 7. Direction in Return Values
+
+A function can also *return* a directional channel. This is common for functions that start a goroutine and hand back the channel its results will arrive on:
+
+```go
+package main
+
+import "fmt"
+
+// countdown starts a goroutine and returns the channel
+// its numbers will arrive on. Callers may only receive.
+func countdown(from int) <-chan int {
+	out := make(chan int)
+
+	go func() {
+		for i := from; i >= 1; i-- {
+			out <- i
+		}
+		close(out)
+	}()
+
+	return out
+}
+
+func main() {
+	for value := range countdown(3) {
+		fmt.Println(value)
+	}
+}
+```
+
+Output:
+
+```text
+3
+2
+1
+```
+
+The caller gets a receive-only channel: it can read the countdown, but it cannot send into the channel or close it — those operations belong to the goroutine inside `countdown`, and the return type guarantees it.
+
+---
+
+## 8. Common Mistakes
+
+**Leaving every parameter bidirectional out of habit.**
+It compiles, but you give up free compiler checking and free documentation. Add direction whenever a function uses a channel one way only.
+
+**Trying to convert a directional channel back.**
+There is no conversion from `chan<- T` or `<-chan T` back to `chan T`. If a function truly needs both directions, its parameter should be bidirectional — and that need is worth a second look at the design.
+
+**Expecting direction to be a runtime or security feature.**
+Direction is a compile-time type restriction, not access control. All goroutines still share the same underlying channel; direction only governs what a particular piece of code may do with its view of it.
+
+**Declaring local variables as directional without a reason.**
+Direction earns its keep at function boundaries — parameters and return values. A local channel variable inside a function is normally left bidirectional, since the same code creates, uses, and possibly closes it.
+
+**Forgetting that only the send side can close.**
+If a function receives a `<-chan T`, it cannot close that channel, by design. Arrange for the producing side — the one holding `chan<- T` — to close it when finished.
+
+---
+
+## Summary
+
+- Channels come in three types: bidirectional `chan T`, send-only `chan<- T`, and receive-only `<-chan T`.
+- Direction is declared in function parameters and return values, and the compiler enforces it: wrong-direction operations and closing a receive-only channel are compile errors.
+- A bidirectional channel converts automatically to a directional one when passed or assigned; the reverse conversion is impossible.
+- Directional signatures document data flow, protect channel ownership and closing, and make concurrent APIs safer to use and refactor.
+- Pipelines are the showcase pattern: producers get send-only outputs, consumers get receive-only inputs, and middle stages get one of each.
+
+Next, you will learn about **Select** — how a goroutine can wait on several channels at once and act on whichever one is ready first.

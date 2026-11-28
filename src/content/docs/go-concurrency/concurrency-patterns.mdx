@@ -1,38 +1,419 @@
 ---
 title: "Concurrency Patterns"
-description: "Learn about concurrency patterns in Go."
+description: "Compose generators, pipelines, fan-out and fan-in, worker pools, cancellation, and semaphores into reliable concurrent Go programs."
 order: 15
 section: "Go - Concurrency"
-slug: "concurrency-patterns"
 ---
 
-Concurrency Patterns is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+So far in this section you have met the individual building blocks of Go concurrency: goroutines, channels, `select`, `sync.WaitGroup`, mutexes, and contexts. Real programs rarely use just one of them. Instead, experienced Go programmers combine these pieces into a small set of reusable shapes called concurrency patterns.
 
-## Overview
+A pattern is not a library you import. It is a way of arranging goroutines and channels so that ownership is clear, shutdown is predictable, and no goroutine is left running forever. Once you recognise these shapes, you will start to see them everywhere: in log processors, web crawlers, image pipelines, API servers, and command-line tools.
 
-Concurrency Patterns fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+This capstone page walks through the patterns one by one, each with a complete runnable example, and the final section combines several of them into a single practical program. Keep two questions in mind as you read every example: who owns each channel, and how does each goroutine know when to stop?
+## 1. The Generator Pattern
 
-## Key Concepts
+A generator is a function that returns a channel and launches a goroutine that produces values on it. The caller simply ranges over the channel, with no idea how the values are being made. When production is finished, the goroutine closes the channel, which is how the caller learns there are no more values.
 
-- Understand the core idea behind concurrency patterns.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
-
-## Example
+Notice the return type: the channel is receive-only from the caller's point of view. That restriction is deliberate. Only the sender closes a channel, and by handing out a receive-only view you make it impossible for the caller to close it by mistake. The generator function is the clear owner of its channel.
 
 ```go
 package main
-
 import "fmt"
-
+// count returns a channel that yields the integers from 1 to n.
+func count(n int) <-chan int {
+	out := make(chan int)
+	go func() {
+		for i := 1; i <= n; i++ {
+			out <- i
+		}
+		close(out) // the sender closes the channel when done
+	}()
+	return out
+}
 func main() {
-	fmt.Println("Hello from Concurrency Patterns")
+	for v := range count(3) {
+		fmt.Println(v)
+	}
+	fmt.Println("done")
 }
 ```
 
-## Next Steps
+Output:
+```text
+1
+2
+3
+done
+```
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying concurrency patterns to a small project.
+This output is deterministic because a single goroutine produces the values in order and `main` prints them as they arrive. Generators are useful for wrapping any source of data: lines from a file, rows from a database, results from a search, or ticks from a timer. The consumer code stays the same in every case.
+## 2. Pipelines: Chaining Stages
+
+A pipeline connects several generator-like stages with channels. Each stage reads values from an input channel, transforms them, and writes the results to an output channel. When its input is closed and drained, a stage closes its own output and exits. The last stage, often called the sink, collects or prints the final results. Here numbers flow through three stages: a generator produces them, a `square` stage transforms them, and `main` acts as the sink.
+
+```go
+package main
+import "fmt"
+func generate(n int) <-chan int {
+	out := make(chan int)
+	go func() {
+		for i := 1; i <= n; i++ {
+			out <- i
+		}
+		close(out)
+	}()
+	return out
+}
+func square(in <-chan int) <-chan int {
+	out := make(chan int)
+	go func() {
+		for v := range in {
+			out <- v * v
+		}
+		close(out)
+	}()
+	return out
+}
+func main() {
+	for v := range square(generate(4)) {
+		fmt.Println(v)
+	}
+}
+```
+
+Output:
+```text
+1
+4
+9
+16
+```
+
+This output is deterministic: the pipeline preserves order because each stage has a single goroutine. Pipelines are easy to extend, too. You could insert a filter stage between `generate` and `square`, or add another transformation after `square`, without changing the existing stages at all. Each stage has one job, owns its output channel, and stops automatically when the stage before it finishes. That clean shutdown, driven entirely by closing channels, is what makes pipelines so reliable.
+## 3. Fan-Out and Fan-In
+
+Fan-out means several goroutines read from the same input channel, so work is spread across them. Fan-in is the mirror image: one function merges several channels into a single channel, so a consumer only has to read from one place. Fan-in needs care with closing. The merged channel can only be closed after every source channel is closed, so a `sync.WaitGroup` tracks one small copying goroutine per source. When the WaitGroup reaches zero, a separate goroutine closes the merged channel.
+
+```go
+package main
+import (
+	"fmt"
+	"sync"
+)
+func produce(values ...string) <-chan string {
+	out := make(chan string)
+	go func() {
+		for _, v := range values {
+			out <- v
+		}
+		close(out)
+	}()
+	return out
+}
+func merge(channels ...<-chan string) <-chan string {
+	var wg sync.WaitGroup
+	out := make(chan string)
+	for _, ch := range channels {
+		wg.Add(1)
+		go func(c <-chan string) {
+			defer wg.Done()
+			for v := range c {
+				out <- v
+			}
+		}(ch)
+	}
+	go func() {
+		wg.Wait()
+		close(out)
+	}()
+	return out
+}
+func main() {
+	a := produce("a1", "a2")
+	b := produce("b1", "b2")
+	for v := range merge(a, b) {
+		fmt.Println(v)
+	}
+}
+```
+
+One possible output is shown below. The exact order is not deterministic, because it depends on how the scheduler interleaves the copying goroutines. Every value appears exactly once, but the lines may arrive in a different order on each run.
+
+Output:
+```text
+a1
+b1
+a2
+b2
+```
+
+Fan-out follows the same idea in reverse: start several workers that all range over one shared jobs channel, and the runtime distributes the values among them. The next pattern turns that idea into a complete, reusable structure.
+## 4. Worker Pools
+
+A worker pool is a fixed number of goroutines that process jobs from a shared channel. It is the standard answer when you have many tasks but want to limit how many run at once, for example to avoid overwhelming a database or an external API. The shape has three parts: a jobs channel carries work in, a results channel carries answers out, and a WaitGroup tracks the workers. The sender closes the jobs channel when there is no more work. A separate goroutine waits for all workers to finish and then closes the results channel, so the collector can range over it safely.
+
+```go
+package main
+import (
+	"fmt"
+	"sync"
+)
+func worker(jobs <-chan int, results chan<- int, wg *sync.WaitGroup) {
+	defer wg.Done()
+	for job := range jobs {
+		results <- job * job
+	}
+}
+func main() {
+	const numJobs = 5
+	const numWorkers = 3
+	jobs := make(chan int, numJobs)
+	results := make(chan int, numJobs)
+	var wg sync.WaitGroup
+	for w := 0; w < numWorkers; w++ {
+		wg.Add(1)
+		go worker(jobs, results, &wg)
+	}
+	for j := 1; j <= numJobs; j++ {
+		jobs <- j
+	}
+	close(jobs) // no more jobs: the sender closes the channel
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+	for r := range results {
+		fmt.Println(r)
+	}
+}
+```
+
+One possible output is shown below. The order is not deterministic, because whichever worker finishes a job first writes its result first. All five squares will appear, but not necessarily in input order.
+
+Output:
+```text
+1
+4
+9
+16
+25
+```
+
+Two details make this pattern safe. First, the results channel is buffered with room for every result, so workers never block waiting for the collector. Second, results is closed by the goroutine watching the WaitGroup, never by a worker and never by the receiver. Only the sender side arranges the close, and it happens exactly once. Never close a channel twice, and never close one from the receiving side.
+## 5. Done-Channel Cancellation
+
+Generators and pipelines have a hidden risk. If the consumer stops reading early, perhaps because it found what it needed or hit an error, the producing goroutine blocks forever trying to send. That is a goroutine leak: the goroutine never exits and its resources are never reclaimed. The fix is a done channel. The consumer closes it to broadcast a stop signal to every goroutine that selects on it. Closing a channel is a broadcast because every receiver wakes up at once. The rule behind this pattern is simple: do not start a goroutine without knowing how it will stop.
+
+```go
+package main
+import "fmt"
+// integers produces an endless stream until done is closed.
+func integers(done <-chan struct{}) <-chan int {
+	out := make(chan int)
+	go func() {
+		defer close(out)
+		for i := 1; ; i++ {
+			select {
+			case out <- i:
+			case <-done:
+				return // consumer is gone: exit instead of leaking
+			}
+		}
+	}()
+	return out
+}
+func main() {
+	done := make(chan struct{})
+	stream := integers(done)
+	for i := 0; i < 3; i++ {
+		fmt.Println(<-stream)
+	}
+	close(done) // broadcast: the producer goroutine can now exit
+	fmt.Println("stopped the producer")
+}
+```
+
+Output:
+```text
+1
+2
+3
+stopped the producer
+```
+
+This output is deterministic: the producer sends values in order, and `main` reads exactly three of them. In real programs the done channel is usually replaced by a `context.Context`, which carries the same cancellation signal plus deadlines, but the underlying idea is identical. Prefer passing cancellation, whether a done channel or a context, into every long-lived goroutine you start.
+## 6. Semaphores: Limiting Concurrency
+
+Sometimes you do not need a full worker pool. You just need to say: no more than a certain number of goroutines may run this section at the same time. A buffered channel makes an excellent counting semaphore for that job. The channel is created with a capacity equal to the limit. A goroutine sends an empty struct value into the channel to acquire a slot, and receives from the channel to release it. When the channel is full, further goroutines block until a slot frees up. The empty struct is used because it carries no data; only the count matters.
+
+```go
+package main
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+func main() {
+	const tasks = 4
+	const limit = 2 // at most two tasks run at once
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+	for i := 1; i <= tasks; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			sem <- struct{}{}        // acquire a slot (blocks when full)
+			defer func() { <-sem }() // release the slot when finished
+			fmt.Printf("task %d starting\n", id)
+			time.Sleep(50 * time.Millisecond)
+			fmt.Printf("task %d finished\n", id)
+		}(i)
+	}
+	wg.Wait()
+	fmt.Println("all tasks complete")
+}
+```
+
+One possible output (shortened) is shown below. The exact interleaving is not deterministic, but the guarantee is: you will never see three tasks between their starting and finished lines at the same moment, because the semaphore only holds two slots. A real run prints a starting and finished line for all four tasks, in some interleaved order, before the final line.
+
+Output:
+```text
+task 1 starting
+task 2 starting
+task 1 finished
+task 3 starting
+all tasks complete
+```
+
+Semaphores are common around expensive resources: open files, database connections, and outbound HTTP requests are all places where unlimited concurrency does more harm than good.
+## 7. Timeouts with select
+
+Earlier in this section you saw `select` combined with `time.After` to stop waiting on a slow operation. It deserves a recap here because it appears inside almost every larger pattern: any receive that might block forever should be considered for a timeout.
+
+```go
+package main
+import (
+	"fmt"
+	"time"
+)
+func slowAnswer() <-chan string {
+	out := make(chan string)
+	go func() {
+		time.Sleep(2 * time.Second)
+		out <- "the answer"
+	}()
+	return out
+}
+func main() {
+	select {
+	case v := <-slowAnswer():
+		fmt.Println("received:", v)
+	case <-time.After(1 * time.Second):
+		fmt.Println("timed out: giving up after 1s")
+	}
+}
+```
+
+Output:
+```text
+timed out: giving up after 1s
+```
+
+This output is deterministic in practice because the one-second timeout is comfortably shorter than the two-second wait. Notice, though, that the timeout alone does not stop the slow goroutine; it keeps sleeping and later blocks sending to a channel nobody reads. In production code, combine this pattern with the done channel from Section 5 so the abandoned goroutine can exit as well.
+## 8. errgroup: A WaitGroup with Errors
+
+The patterns so far report no errors. When several goroutines work together and any of them can fail, look at the `errgroup` package from `golang.org/x/sync`. An errgroup is like a WaitGroup that also collects the first error any of its goroutines returns. With `errgroup.WithContext`, that first error also cancels a context, so sibling goroutines can stop early instead of finishing work nobody needs. The fragment below is a sketch rather than a full program. It assumes a context named ctx and a list of URLs, and it shows the shape you will use in real code: launch work with `g.Go`, then let `g.Wait` return the first failure.
+
+```go
+g, ctx := errgroup.WithContext(context.Background())
+for _, url := range urls {
+	g.Go(func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return err // the first error cancels ctx for the others
+		}
+		defer resp.Body.Close()
+		fmt.Println(url, resp.Status)
+		return nil
+	})
+}
+if err := g.Wait(); err != nil {
+	fmt.Println("one check failed:", err)
+}
+```
+
+Use errgroup when the group succeeds or fails as a unit, such as fetching several resources to build one response. Keep using a plain WaitGroup when errors are handled inside each goroutine or cannot occur.
+## 9. Putting It All Together: A Concurrent Job Processor
+
+This final example combines the pieces: a worker pool with a fixed number of workers, jobs and results channels, a WaitGroup, and clean channel closing. It processes a fixed list of named jobs, where each job pretends to work by sleeping briefly, and it collects one result for every job. Read it with the ownership questions in mind. `main` owns and closes the jobs channel. Each worker only receives from jobs and only sends on results, so it closes neither. A dedicated goroutine closes results after the WaitGroup confirms every worker has exited, which lets `main` range over results until the work is truly finished.
+
+```go
+package main
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+func process(id int, jobs <-chan string, results chan<- string, wg *sync.WaitGroup) {
+	defer wg.Done()
+	for name := range jobs {
+		time.Sleep(30 * time.Millisecond) // simulate work
+		results <- fmt.Sprintf("worker %d processed %s", id, name)
+	}
+}
+func main() {
+	names := []string{"resize-image", "send-email", "build-report", "index-page", "backup-db"}
+	jobs := make(chan string, len(names))
+	results := make(chan string, len(names))
+	var wg sync.WaitGroup
+	for w := 1; w <= 3; w++ {
+		wg.Add(1)
+		go process(w, jobs, results, &wg)
+	}
+	for _, name := range names {
+		jobs <- name
+	}
+	close(jobs)
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+	completed := 0
+	for r := range results {
+		fmt.Println(r)
+		completed++
+	}
+	fmt.Printf("completed %d of %d jobs\n", completed, len(names))
+}
+```
+
+One possible output is shown below. The order of the job lines is not deterministic, because the three workers finish in whatever order the scheduler runs them. The final line is deterministic: exactly five jobs were submitted, and every one of them produces exactly one result.
+
+Output:
+```text
+worker 2 processed send-email
+worker 1 processed resize-image
+worker 3 processed build-report
+worker 1 processed backup-db
+worker 2 processed index-page
+completed 5 of 5 jobs
+```
+
+The same skeleton scales to real work with very few changes. Replace the sleep with an actual task, load jobs from a generator instead of a slice, or swap the results collector for a fan-in stage in a longer pipeline. The structure, and especially the closing discipline, stays the same.
+## Summary
+
+- Only the sender closes a channel. Never close a channel from the receiver, and never close the same channel twice.
+- Every channel should have a clear owner, and that owner is responsible for closing it at the right moment.
+- Do not start a goroutine without knowing how it will stop, whether that is a closed input channel, a done channel, or a cancelled context.
+- Prefer passing cancellation, as a done channel or a context, into long-lived goroutines so consumers can stop them early and prevent leaks.
+- Use a generator to turn any data source into a channel, and chain stages into pipelines so each step has one job.
+- Fan out to spread work across goroutines and fan in to merge their outputs, using a WaitGroup to close the merged channel exactly once.
+- Reach for a worker pool when the amount of parallelism must be fixed, and for a buffered-channel semaphore when you only need to cap one section of code.
+- Add timeouts with `select` and `time.After` to any wait that could block forever, and pair them with cancellation so abandoned goroutines can exit.
+- Use errgroup when a set of goroutines succeeds or fails as a unit and the first error should cancel the rest.
+
+With these patterns in hand, you can read and write most concurrent Go code you will meet in practice. Next, continue to the Go - Standard Library section, where you will explore the packages that put these ideas to work across the rest of the language.

@@ -1,23 +1,107 @@
 ---
 title: "Select"
-description: "Learn about select in Go."
+description: "The select statement lets a goroutine wait on multiple channel operations at once, with support for timeouts, non-blocking checks, and clean shutdown."
 order: 6
 section: "Go - Concurrency"
-slug: "select"
 ---
 
-## Overview
+The `select` statement is one of Go's most powerful concurrency tools. A `select` lets a single goroutine wait on **several channel operations at the same time** and run whichever one becomes ready first.
 
-Select fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+If a channel is like a queue you wait in, `select` is like watching several queues at once and stepping into the first one that opens. It is the building block for timeouts, cancellation, fan-in (merging channels), and servers that must stay responsive while they work.
 
-## Key Concepts
+---
 
-- Understand the core idea behind select.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Select?
 
-## Example
+A regular channel receive blocks until that one channel has a value:
+
+```go
+value := <-ch // wait only for ch, nothing else can happen meanwhile
+```
+
+That is a problem when a program waits on two channels. Which one do you receive from first? If you pick the wrong one, you block while the other channel already has data ready.
+
+`select` solves this by waiting on all of its cases at once — the syntax is shown in the next section. Key facts to remember:
+
+- A `select` **blocks** until at least one of its cases can proceed, unless it has a `default` case.
+- Exactly **one** case runs per `select` execution — never two.
+- A case can be a channel receive, a channel send, or a receive used to detect a closed channel.
+- Cases are written with `case`, just like a `switch`, but every case must be a channel operation.
+
+Think of `select` as a `switch` for channels.
+
+---
+
+## 2. Basic Syntax
+
+The general form looks like this:
+
+```go
+select {
+case v := <-input: // handle a value received from input
+case output <- v: // handle a value sent on output
+case <-done: // handle a signal with no value
+default: // runs only if no case is ready right now
+}
+```
+
+A receive case can also use the two-value form (`case v, ok := <-ch:`) to detect a closed channel: when `ok` is false, the channel is closed and drained.
+
+---
+
+## 3. A First Example: Waiting on Two Channels
+
+This program starts two workers that finish at different speeds. The `select` receives from whichever worker finishes first, then receives the second result.
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func worker(name string, delay time.Duration, ch chan string) {
+	time.Sleep(delay)
+	ch <- name + " finished"
+}
+
+func main() {
+	ch1 := make(chan string)
+	ch2 := make(chan string)
+
+	go worker("Worker A", 2*time.Second, ch1)
+	go worker("Worker B", 1*time.Second, ch2)
+
+	for i := 0; i < 2; i++ {
+		select {
+		case msg := <-ch1:
+			fmt.Println("Received:", msg)
+		case msg := <-ch2:
+			fmt.Println("Received:", msg)
+		}
+	}
+}
+```
+
+Output:
+
+```text
+Received: Worker B finished
+Received: Worker A finished
+```
+
+This output is deterministic in this example: Worker B sleeps for a shorter time, so its result is received first.
+
+Notice the pattern: the `select` sits inside a `for` loop because one `select` handles only one event. Looping lets it handle the second event too. This is the famous **for-select loop**, covered in detail in section 7.
+
+---
+
+## 4. When Several Cases Are Ready: Random Choice
+
+If more than one case is ready at the same moment, Go chooses one **at random**, uniformly among the ready cases.
+
+This is deliberate. It prevents one fast channel from starving the others forever.
 
 ```go
 package main
@@ -25,12 +109,311 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Select")
+	ch1 := make(chan string, 1)
+	ch2 := make(chan string, 1)
+	ch1 <- "from channel 1"
+	ch2 <- "from channel 2"
+
+	select {
+	case msg := <-ch1:
+		fmt.Println(msg)
+	case msg := <-ch2:
+		fmt.Println(msg)
+	}
 }
 ```
 
-## Next Steps
+The output is a single line — either `from channel 1` or `from channel 2` — and the choice is random, so no order is guaranteed. Run this program several times and you will see both results. Never write code that depends on a particular case winning when several are ready at once.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying select to a small project.
+---
+
+## 5. The Default Case: Non-Blocking Select
+
+Adding a `default` case makes a `select` **non-blocking**. If no channel case is ready immediately, the `default` case runs instead of waiting.
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	ch := make(chan string, 1)
+
+	select {
+	case msg := <-ch:
+		fmt.Println("Received:", msg)
+	default:
+		fmt.Println("No message yet")
+	}
+
+	ch <- "hello"
+
+	select {
+	case msg := <-ch:
+		fmt.Println("Received:", msg)
+	default:
+		fmt.Println("No message yet")
+	}
+}
+```
+
+Output:
+
+```text
+No message yet
+Received: hello
+```
+
+This is useful for checking whether a result has arrived without pausing the program, or for trying a send only when a receiver is ready. Used carelessly, however, `default` can create a busy loop that burns CPU — that mistake is covered in section 10.
+
+---
+
+## 6. The Timeout Pattern with time.After
+
+One of the most common uses of `select` is giving up on a slow operation. The function `time.After` returns a channel that receives a value after a duration — a perfect case for `select`.
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	ch := make(chan string, 1)
+	go func() {
+		time.Sleep(3 * time.Second)
+		ch <- "operation result"
+	}()
+
+	select {
+	case result := <-ch:
+		fmt.Println("Success:", result)
+	case <-time.After(1 * time.Second):
+		fmt.Println("Timed out — operation took too long")
+	}
+}
+```
+
+Output:
+
+```text
+Timed out — operation took too long
+```
+
+How it works: the goroutine needs 3 seconds but the timeout fires after 1 second, so the `time.After` case wins and `main` moves on. The channel is buffered with capacity 1 so the slow goroutine can still send its result later and exit, instead of blocking forever on a send nobody will receive. For repeated intervals instead of a one-shot timeout, use `time.NewTicker` and call its `Stop` method when finished.
+
+---
+
+## 7. The For-Select Loop
+
+Real concurrent programs usually handle a stream of events, not a single one. The standard shape is a `select` wrapped in a `for` loop — a **for-select loop**:
+
+```go
+for {
+	select {
+	case msg := <-messages:
+		// handle one message, then loop and wait again
+	case <-done:
+		return // exit case: without one, the loop runs forever
+	}
+}
+```
+
+The `for` keeps the goroutine alive for many events, the `select` waits for the next event, and one case (here, `done`) provides a way out with `return`. The next section turns this shape into a complete, runnable program.
+
+---
+
+## 8. The Quit Channel Pattern
+
+The previous example hints at a standard pattern: a dedicated **quit** (or done) channel that tells a worker goroutine to stop. The worker checks it in every loop iteration.
+
+```go
+package main
+
+import "fmt"
+
+func count(quit chan bool, results chan int) {
+	for i := 1; ; i++ {
+		select {
+		case results <- i: // a send case: runs when a receiver is ready
+		case <-quit:
+			fmt.Println("Worker stopped")
+			return
+		}
+	}
+}
+
+func main() {
+	quit := make(chan bool)
+	results := make(chan int)
+	go count(quit, results)
+
+	for i := 0; i < 5; i++ {
+		fmt.Println("Got:", <-results)
+	}
+	quit <- true
+	fmt.Println("Main done")
+}
+```
+
+Output:
+
+```text
+Got: 1
+Got: 2
+Got: 3
+Got: 4
+Got: 5
+Main done
+```
+
+Note that "Worker stopped" may or may not print before the program exits — `main` does not wait for the worker after signalling it. That race is normal; in production code you would add a confirmation channel or a WaitGroup (covered in the next topic) to wait for the worker to finish.
+
+Also notice the send case: `case results <- i:` only proceeds when a receiver is ready. A `select` case can be a send just as easily as a receive.
+
+---
+
+## 9. Disabling a Case with a Nil Channel
+
+A receive from a **nil channel blocks forever**, and a send on a nil channel blocks forever too. Inside a `select`, that means a case on a nil channel can never be chosen.
+
+That sounds useless, but it is actually a clean way to **turn a case off**:
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	ch := make(chan string, 2)
+	ch <- "first"
+	ch <- "second"
+	close(ch)
+
+	for ch != nil {
+		select {
+		case msg, ok := <-ch:
+			if !ok {
+				ch = nil // closed and drained: disable this case
+				continue
+			}
+			fmt.Println("Received:", msg)
+		}
+	}
+	fmt.Println("All messages processed")
+}
+```
+
+Output:
+
+```text
+Received: first
+Received: second
+All messages processed
+```
+
+Why this matters: receiving from a closed channel returns the zero value immediately, forever. Without disabling the case, a for-select loop would spin on empty values. Setting the channel variable to `nil` removes the case from consideration, and when all cases are disabled you can exit the loop.
+
+This pattern appears in channel-merging (fan-in) code, where each input channel is set to `nil` as it closes, and the loop ends when every input is `nil`.
+
+---
+
+## 10. Common Mistakes and Pitfalls
+
+### Mistake 1: The busy loop with default
+
+A `default` case inside a tight `for` loop with no blocking work creates a loop that spins millions of times per second and wastes a full CPU core — picture a `for` loop whose `select` receives from a channel in one case and does nothing in the `default` case: it retries instantly, forever. Fix it by removing `default` so the loop blocks until there is work, or by adding another blocking case such as a ticker channel.
+
+### Mistake 2: Expecting priority between cases
+
+There is no priority order. Cases are not checked top to bottom for preference — when several are ready, the choice is random. If you truly need priority, use two nested `select` statements: check the high-priority channel first with a `default`, then block on both.
+
+### Mistake 3: Forgetting that one select handles one event
+
+A bare `select` (without a loop) processes a single case and then moves on. Beginners often expect it to keep listening. If you need continuous listening, wrap it in `for`.
+
+---
+
+## 11. Practical Example: A Responsive Worker with Timeout and Quit
+
+This example combines everything: a worker processes jobs, gives up on any job that takes too long, and shuts down cleanly when told to quit.
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+type Job struct {
+	ID    int
+	Delay time.Duration
+}
+
+func doJob(job Job) string {
+	time.Sleep(job.Delay)
+	return fmt.Sprintf("job %d complete", job.ID)
+}
+
+func worker(jobs chan Job, quit chan bool) {
+	for {
+		select {
+		case job := <-jobs:
+			done := make(chan string, 1)
+			go func() { done <- doJob(job) }()
+
+			select {
+			case result := <-done:
+				fmt.Println(result)
+			case <-time.After(500 * time.Millisecond):
+				fmt.Printf("job %d timed out\n", job.ID)
+			}
+		case <-quit:
+			fmt.Println("Worker shutting down")
+			return
+		}
+	}
+}
+
+func main() {
+	jobs := make(chan Job)
+	quit := make(chan bool)
+
+	go worker(jobs, quit)
+
+	jobs <- Job{ID: 1, Delay: 100 * time.Millisecond}
+	jobs <- Job{ID: 2, Delay: 900 * time.Millisecond}
+	jobs <- Job{ID: 3, Delay: 100 * time.Millisecond}
+
+	quit <- true
+	fmt.Println("Main done")
+}
+```
+
+Output (stable for these delays, because each job is handled one at a time):
+
+```text
+job 1 complete
+job 2 timed out
+job 3 complete
+Main done
+```
+
+The worker stays responsive the whole time: while one job runs, the inner `select` watches both its completion and the timeout, and the outer `select` is always ready to accept the next job or the quit signal.
+
+---
+
+## Summary
+
+- `select` waits on multiple channel operations and runs the first one that becomes ready.
+- If several cases are ready at the same time, Go picks one at random — never depend on the order.
+- A `default` case makes `select` non-blocking, but a careless `default` in a loop creates a CPU-burning busy loop.
+- `time.After` combined with `select` is the standard timeout pattern.
+- The for-select loop is the standard shape for goroutines that handle a stream of events.
+- A quit channel gives a worker a clean way to shut down.
+- Setting a channel variable to `nil` disables its case, which is the clean way to stop listening to a closed channel.
+
+The next important concept is the **WaitGroup**, which lets a goroutine wait until a whole set of goroutines has finished.

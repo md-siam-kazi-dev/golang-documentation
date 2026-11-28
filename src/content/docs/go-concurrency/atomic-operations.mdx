@@ -1,38 +1,419 @@
 ---
 title: "Atomic Operations"
-description: "Learn about atomic operations in Go."
+description: "Use the typed sync/atomic API to build safe counters, flags, and lock-free single-value updates without a mutex."
 order: 11
 section: "Go - Concurrency"
-slug: "atomic-operations"
 ---
 
-Atomic Operations is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+When several goroutines read and write the same variable at the same time, the result can be surprising. A simple increment such as count++ looks like one step, but it is really three: read the current value, add one, and write the new value back. If two goroutines interleave those steps, one update can overwrite the other and an increment is silently lost.
 
-## Overview
+Atomic operations solve that narrow but important problem. An atomic operation on a single value completes as one indivisible step, so no other goroutine can observe or change that value halfway through. The Go standard library provides these operations in the sync/atomic package, and since Go 1.19 it offers a clean typed API that is easy to use correctly.
 
-Atomic Operations fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Atomics are not a replacement for every synchronization tool. They are best for simple, single-value state: a counter, a flag, or one value that needs to be swapped safely. When several fields must change together, a mutex is usually the clearer and safer choice. This page explains both sides of that line.
 
-## Key Concepts
+## 1. What Atomic Operations Are
 
-- Understand the core idea behind atomic operations.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+An atomic operation is a read, write, or read-modify-write on one memory location that happens without interruption from other goroutines using atomic operations on that same location.
 
-## Example
+The word atomic comes from the idea of an atom as something indivisible. In practice it means:
+
+- A Load either sees the whole old value or the whole new value, never a half-written mixture.
+- An Add applies the whole change at once, so concurrent adds do not lose updates.
+- A CompareAndSwap checks a value and replaces it only if it still matches, as one combined step.
+
+Without atomics or a mutex, concurrent access to the same variable is a data race. Go programs with data races can produce wrong results, and the race detector will report them. Run your tests with go run -race or go test -race to catch those mistakes early.
+
+Atomics also provide ordering guarantees, which is why flags built with atomics are a reliable way to signal between goroutines. Keep the scope in mind: atomicity applies to one operation on one value. It does not protect a group of values, and it does not make a multi-step algorithm safe just because each step uses an atomic call.
+
+## 2. The sync/atomic Package and the Typed API
+
+Import the package as sync/atomic. Since Go 1.19, the package defines typed atomic values. Instead of passing pointers to plain integers or booleans around, you declare a value of a specific atomic type and call methods on it.
+
+The most common types are:
+
+- atomic.Int32 and atomic.Int64 for signed integers
+- atomic.Uint32, atomic.Uint64, and atomic.Uintptr for unsigned integers
+- atomic.Bool for booleans
+- atomic.Pointer for typed pointers
+- atomic.Value for storing values of a consistent type
+
+Two rules matter for all of these types. First, an atomic value must not be copied after it is first used, because copying would create a second value that no longer shares the same synchronization state. Declare it once and pass a pointer to it if other functions need it. Second, the zero value is ready to use, so no constructor call is needed.
+
+### The methods on atomic.Int64
+
+atomic.Int64 is a good representative of the whole API, because the other numeric types offer the same set of methods.
+
+The five core methods, shown as fragments on one value, are:
+
+- **Load** returns the current value safely.
+- **Store** replaces the current value safely.
+- **Add** adds a delta and returns the new value. The delta can be negative for signed types, which makes subtraction easy.
+- **Swap** stores a new value and returns the old one.
+- **CompareAndSwap**, usually shortened to CAS, compares the current value with an expected old value. If they match, it stores the new value and returns true. If they do not match, it changes nothing and returns false.
+
+```go
+var counter atomic.Int64
+value := counter.Load()                     // read safely
+counter.Store(42)                           // replace safely
+counter.Add(1)                              // increase by one
+counter.Add(-1)                             // decrease by one
+old := counter.Swap(20)                     // old is previous value
+swapped := counter.CompareAndSwap(20, 21)   // true, now 21
+failed := counter.CompareAndSwap(20, 22)    // false, stays 21
+_ = value
+_ = old
+_ = swapped
+_ = failed
+```
+
+atomic.Bool offers Load, Store, Swap, and CompareAndSwap with true and false instead of numbers. atomic.Pointer offers Load, Store, Swap, and CompareAndSwap for pointers of one specific type.
+
+## 3. A Basic Runnable Example
+
+This first program uses an atomic.Int64 from a single goroutine. It is not concurrent yet, but it shows the basic shape of the API and produces completely predictable output.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"sync/atomic"
+)
 
 func main() {
-	fmt.Println("Hello from Atomic Operations")
+	var counter atomic.Int64
+	fmt.Println("start:", counter.Load())
+	counter.Store(5)
+	fmt.Println("after Store:", counter.Load())
+	newValue := counter.Add(3)
+	fmt.Println("after Add:", newValue)
+	oldValue := counter.Swap(100)
+	fmt.Println("Swap returned:", oldValue)
+	fmt.Println("after Swap:", counter.Load())
+	ok := counter.CompareAndSwap(100, 101)
+	fmt.Println("CAS succeeded:", ok)
+	fmt.Println("final:", counter.Load())
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying atomic operations to a small project.
+```text
+start: 0
+after Store: 5
+after Add: 8
+Swap returned: 8
+after Swap: 100
+CAS succeeded: true
+final: 101
+```
+
+Notice three details. The zero value starts at 0 with no setup. Add returns the new value, so you do not need a separate Load after it. Swap returns the old value, which is useful when you need to know what you replaced.
+
+## 4. A Concurrent Counter With atomic.Int64
+
+The real reason to use atomics appears when many goroutines update the same value. In this example, 10 goroutines each increment the counter 1000 times. Because every increment is an atomic Add, no update is lost.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"sync/atomic"
+)
+
+func main() {
+	var counter atomic.Int64
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 1000; j++ {
+				counter.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	fmt.Println("final count:", counter.Load())
+}
+```
+
+Output:
+
+```text
+final count: 10000
+```
+
+This output is deterministic. The goroutines may run in any order and finish at different times on each run, but WaitGroup guarantees that main waits for all of them, and atomic Add guarantees that all 10000 increments are counted. The total is always 10000.
+
+Try the same shape with a plain int and count++ instead of counter.Add(1), then run it with the race detector. The total will often be less than 10000, and the detector will report a data race. That contrast is the whole point of the atomic version.
+
+## 5. The Same Counter With a Mutex
+
+A mutex can protect the same counter. Here a plain int64 is only ever touched while the mutex is locked, so the result is also correct.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	var mu sync.Mutex
+	var counter int64
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 1000; j++ {
+				mu.Lock()
+				counter++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	fmt.Println("final count:", counter)
+}
+```
+
+Output:
+
+```text
+final count: 10000
+```
+
+This output is also deterministic, for a different reason: the mutex allows only one goroutine at a time into the section that changes counter, and WaitGroup ensures all work is finished before the result is printed.
+
+### When to choose which
+
+Choose an atomic value when:
+
+- The shared state is a single number, flag, or pointer.
+- The operations you need are exactly load, store, add, swap, or compare-and-swap.
+- The code stays easy to read with those operations, such as a metrics counter.
+
+Choose a mutex when:
+
+- Several fields must be read or changed together.
+- The critical section contains more than one step, such as checking a map and then inserting into it.
+- Other goroutines need to wait for a condition, or the logic is likely to grow.
+
+Performance is rarely the deciding factor. Both approaches are fast enough for most programs, and readability matters more: if the atomic version forces a complicated retry loop, a short locked section is often better.
+
+## 6. atomic.Bool as a Flag
+
+atomic.Bool is ideal for a single on-or-off signal shared between goroutines. A common use is a shutdown or feature flag: one goroutine sets the flag, and workers check it as they run.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+func main() {
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for !stop.Load() {
+			fmt.Println("working...")
+			time.Sleep(50 * time.Millisecond)
+		}
+		fmt.Println("stopped")
+	}()
+
+	time.Sleep(160 * time.Millisecond)
+	stop.Store(true)
+	wg.Wait()
+
+	fmt.Println("shutdown flag:", stop.Load())
+}
+```
+
+Output:
+
+```text
+working...
+working...
+working...
+stopped
+shutdown flag: true
+```
+
+The number of working lines can vary. Timing and scheduling decide exactly how many loops run before the flag is stored, so do not depend on an exact count here. What is guaranteed is the ending: once Store sets the flag to true, the worker sees it on a later Load, prints stopped, and main can finish after Wait returns.
+
+The same pattern works for configuration: start with a feature disabled, enable it with Store(true) after setup, and let handlers check it cheaply with Load.
+
+## 7. CompareAndSwap as a Building Block
+
+CompareAndSwap is the most powerful atomic operation because it combines a check and an update into one step. Many lock-free patterns are built from it, usually in a loop: load the current value, compute a new value, try to swap it in, and retry if another goroutine changed it first.
+
+A simple and very useful pattern is set-once. Only the first caller wins, and everyone else learns that the value was already set.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync/atomic"
+)
+
+func main() {
+	var started atomic.Bool
+	fmt.Println("first try:", started.CompareAndSwap(false, true))
+	fmt.Println("second try:", started.CompareAndSwap(false, true))
+	fmt.Println("value:", started.Load())
+	// Resetting is also a single atomic step.
+	started.Store(false)
+	fmt.Println("after reset:", started.Load())
+	fmt.Println("try after reset:", started.CompareAndSwap(false, true))
+}
+```
+
+Output:
+
+```text
+first try: true
+second try: false
+value: true
+after reset: false
+try after reset: true
+```
+
+In a concurrent program, this is how you can ensure an initialization step, a one-time log message, or a single winner runs exactly once, without holding a lock. The losing goroutines are not blocked; they simply see false and can skip the work or use the value the winner installed.
+
+CAS loops for numeric values follow the same idea: Load the current value, compute the next value, try CompareAndSwap, and retry if another goroutine changed the value first. Such loops are correct, but they can spin under heavy contention. If the logic inside the loop grows beyond a few lines, prefer a mutex instead of making the loop more clever.
+
+## 8. The Old-Style Functions
+
+Before Go 1.19, the package only offered standalone functions that take pointers to plain values, such as atomic.AddInt64 and atomic.LoadInt64.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync/atomic"
+)
+
+func main() {
+	var counter int64
+	atomic.AddInt64(&counter, 5)
+	atomic.StoreInt64(&counter, 10)
+	fmt.Println("value:", atomic.LoadInt64(&counter))
+	ok := atomic.CompareAndSwapInt64(&counter, 10, 11)
+	fmt.Println("swapped:", ok)
+	fmt.Println("final:", atomic.LoadInt64(&counter))
+}
+```
+
+Output:
+
+```text
+value: 10
+swapped: true
+final: 11
+```
+
+These functions still exist and still work, and you will see them in older code and libraries. The typed API is preferred for new code for three reasons:
+
+- Safety: with a plain int64, nothing stops another part of the program from reading or writing it directly with a non-atomic operation by mistake. An atomic.Int64 can only be used through its atomic methods.
+- Clarity: counter.Add(1) reads better than a call that passes a pointer, and the type itself documents that the value is shared.
+- Type checking: atomic.Bool and atomic.Pointer make the intended kind of value explicit, so whole classes of mix-ups become compile errors.
+
+When you maintain older code, you do not need to rewrite it just for style. When you write new shared state, reach for the typed values first.
+
+## 9. Key Rules for Using Atomics Correctly
+
+A few rules prevent most atomic bugs:
+
+- Do not copy an atomic value after first use. Pass pointers to it instead, and be careful with structs that contain atomic fields: copying the struct copies the atomic value too.
+- Use atomic operations for every access to that value. Mixing one atomic Load with a plain direct read elsewhere is still a data race.
+- Keep the invariant on one value. If two values must always agree with each other, atomics alone cannot maintain that agreement.
+- Prefer Load and Store over clever tricks when a plain safe read or write is all you need.
+- Do not hold expectations about fairness. Atomics do not queue goroutines in order the way a mutex roughly does; a busy CAS loop can retry many times.
+- Test with the race detector. It catches non-atomic access even when the program happens to print the right answer.
+
+## 10. Common Mistakes and Pitfalls
+
+**Protecting several fields with separate atomics.** A struct with an atomic count and an atomic total can still be inconsistent, because a reader can load the new count together with the old total. If readers need a consistent pair, protect both fields with one mutex.
+
+**Using check-then-act without CAS.** Loading a value, deciding based on it, and then storing a new value is two separate steps. Another goroutine can change the value in between. When the decision and the update must be one step, use CompareAndSwap, or use a mutex.
+
+**Copying atomic values.** Returning an atomic.Int64 by value, or assigning one atomic value to another, copies its internal state and breaks the sharing you intended. Always work through the original value or a pointer to it.
+
+**Expecting atomics to wait.** An atomic Load that returns false does not block until the value becomes true. Code that needs to wait should poll in a loop with a pause, wait on a channel, or use a condition mechanism built for waiting.
+
+**Reaching for atomics to avoid thinking about design.** If you cannot state the invariant of the shared state in one sentence about one value, the design probably needs a mutex and a clearly defined critical section.
+
+## 11. A Practical Real-World Example: Request Metrics
+
+Web servers often keep simple metrics: how many requests arrived, and how many failed. Those are two independent counters, so each one is a perfect fit for an atomic value on its own. Handlers increment them, and a reporting function loads them.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"sync/atomic"
+)
+
+type metrics struct {
+	requests atomic.Int64
+	errors   atomic.Int64
+}
+
+func main() {
+	var m metrics
+	var wg sync.WaitGroup
+	// Simulate 100 requests, every tenth one failing.
+	for i := 0; i < 100; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			m.requests.Add(1)
+			if i%10 == 0 {
+				m.errors.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	fmt.Println("requests:", m.requests.Load())
+	fmt.Println("errors:", m.errors.Load())
+}
+```
+
+Output:
+
+```text
+requests: 100
+errors: 10
+```
+
+This output is deterministic: every simulated request runs exactly once before Wait returns, 10 of the 100 inputs fail, and both counters use atomic adds. In a real server the handlers would be HTTP handlers instead of a loop, but the metrics code would look exactly the same.
+
+Note why this example works with atomics while the pitfall in the previous section does not. Each counter is meaningful on its own, and no reader needs a perfectly simultaneous snapshot of both. If a report ever needed the two values to be consistent at one instant, that report would need a mutex around both counters instead.
+
+## Summary
+
+- Atomic operations make a single read, write, add, swap, or compare-and-swap on one value indivisible, so concurrent goroutines cannot lose updates or see half-written values.
+- The sync/atomic package provides the operations, and the typed API from Go 1.19, such as atomic.Int64 and atomic.Bool, is the preferred style for new code.
+- atomic.Int64 offers Load, Store, Add, Swap, and CompareAndSwap; the zero value is ready to use, and atomic values must not be copied after first use.
+- A concurrent counter with atomic Add and a WaitGroup reaches an exact, deterministic total, just like the mutex version, but with a simpler shape for single-value state.
+- atomic.Bool works well as a shutdown, configuration, or set-once flag shared between goroutines.
+- CompareAndSwap combines a check and an update into one step and is the building block for lock-free patterns such as set-once and bounded counters.
+- The old-style functions such as atomic.AddInt64 still work, but the typed API is safer and clearer because the value can only be touched atomically.
+- Use atomics for simple counters, flags, and single-value swaps; use a mutex when several fields or steps must change together, and test concurrent code with the race detector.

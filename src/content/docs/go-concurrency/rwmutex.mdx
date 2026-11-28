@@ -1,38 +1,400 @@
 ---
 title: "RWMutex"
-description: "Learn about rwmutex in Go."
+description: "A sync.RWMutex allows many goroutines to read shared data at the same time while still giving a writer exclusive access, which speeds up read-heavy workloads."
 order: 9
 section: "Go - Concurrency"
-slug: "rwmutex"
 ---
 
-RWMutex is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+A regular `sync.Mutex` is strict: whether a goroutine wants to read shared data or change it, only one goroutine can hold the lock at a time. For data that is read constantly but written rarely — configuration, caches, lookup tables — that strictness wastes performance, because readers do not conflict with each other at all.
 
-## Overview
+**`sync.RWMutex`** (read-write mutex) fixes this by offering two kinds of lock:
 
-RWMutex fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+- A **read lock**, shared by any number of readers at once.
+- A **write lock**, held by exactly one writer, with no readers allowed in.
 
-## Key Concepts
+If your workload reads far more than it writes, an RWMutex can be a significant speedup. If it writes often, the extra bookkeeping can make it *slower* than a plain Mutex — measure before switching.
 
-- Understand the core idea behind rwmutex.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is an RWMutex?
+
+An RWMutex extends the mutex idea with reader counting. The rules are:
+
+- Any number of goroutines may hold the read lock simultaneously.
+- Only one goroutine may hold the write lock, and while it does, no reader may hold the read lock.
+- A writer waits until all current readers have released their read locks.
+- New readers may be blocked while a writer is waiting, so writers do not starve forever (see section 7).
+
+The zero value is ready to use, just like Mutex:
+
+```go
+var mu sync.RWMutex
+```
+
+And just like Mutex, an RWMutex must not be copied after first use.
+
+---
+
+## 2. The API: Two Pairs of Methods
+
+| Method | Purpose | Release with |
+|--------|---------|--------------|
+| `RLock()` | Acquire the read lock (shared) | `RUnlock()` |
+| `Lock()` | Acquire the write lock (exclusive) | `Unlock()` |
+
+The write side uses the same method names as a plain Mutex — `Lock` and `Unlock` — so a type using RWMutex can still satisfy interfaces that expect a `sync.Locker`.
+
+The discipline is simple:
+
+- Code that only **reads** shared data uses `RLock` / `RUnlock`.
+- Code that **changes** shared data in any way uses `Lock` / `Unlock`.
+
+Using a read lock around code that writes is a data race — the lock does not know what your code does; you choose the right lock.
+
+---
+
+## 3. A First Example: Many Readers, One Writer
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"sync"
+)
+
+type Config struct {
+	mu      sync.RWMutex
+	version int
+}
+
+func (c *Config) Version() int {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.version
+}
+
+func (c *Config) Update() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.version++
+}
 
 func main() {
-	fmt.Println("Hello from RWMutex")
+	config := &Config{}
+
+	var wg sync.WaitGroup
+
+	// One writer updates the version 5 times.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 5; i++ {
+			config.Update()
+		}
+	}()
+
+	// Three readers read it 5 times each, concurrently.
+	for r := 1; r <= 3; r++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 5; i++ {
+				_ = config.Version()
+			}
+			fmt.Println("Reader", id, "finished")
+		}(r)
+	}
+
+	wg.Wait()
+	fmt.Println("Final version:", config.Version())
 }
 ```
 
-## Next Steps
+Output (the reader lines can appear in any order, but the final version is always 5):
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying rwmutex to a small project.
+```text
+Reader 2 finished
+Reader 1 finished
+Reader 3 finished
+Final version: 5
+```
+
+All three readers can be inside `Version` at the same moment — the read lock does not exclude them from each other. Only `Update`, the writer, needs exclusive access.
+
+---
+
+## 4. How It Works: Readers and Writers Taking Turns
+
+Picture a reading room with a sign-up sheet:
+
+- Readers sign in and read together. Each `RLock` adds one reader; each `RUnlock` removes one.
+- A writer signs up for exclusive use. The writer enters only when the room is completely empty — no readers and no other writer.
+- While a writer is inside, everyone waits.
+- When the writer leaves (`Unlock`), waiting readers and writers compete again under the fairness rules described in section 7.
+
+The cost of this flexibility is bookkeeping: the RWMutex tracks the reader count and coordinates wake-ups. That is why a plain Mutex is faster when there is no read/write imbalance to exploit.
+
+---
+
+## 5. Practical Example: A Read-Heavy Cache
+
+Caches are the textbook RWMutex use case: thousands of lookups for every update. Here is the cache from the Mutex topic upgraded to RWMutex — note that only the lock calls in `Get` change:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+type Cache struct {
+	mu    sync.RWMutex
+	items map[string]string
+}
+
+func NewCache() *Cache {
+	return &Cache{items: make(map[string]string)}
+}
+
+func (c *Cache) Get(key string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	value, ok := c.items[key]
+	return value, ok
+}
+
+func (c *Cache) Set(key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.items[key] = value
+}
+
+func main() {
+	cache := NewCache()
+	cache.Set("greeting", "hello")
+
+	var wg sync.WaitGroup
+	for i := 1; i <= 5; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			value, _ := cache.Get("greeting")
+			fmt.Println("Reader", id, "got:", value)
+		}(i)
+	}
+	wg.Wait()
+}
+```
+
+Output (reader order can vary — they genuinely run in parallel):
+
+```text
+Reader 3 got: hello
+Reader 1 got: hello
+Reader 5 got: hello
+Reader 2 got: hello
+Reader 4 got: hello
+```
+
+With a plain Mutex, those five `Get` calls would still produce correct results, but they would execute one after another. With RWMutex they overlap, which matters when reads are frequent and the critical section is more expensive than a single map lookup.
+
+An important warning hides in this example: `Get` returns a string, which is a copy, so callers cannot mutate cache internals. If a read method returns a map, slice, or pointer to shared data, callers can modify it *after* the read lock is released — and the race is back. Return copies, or keep the data private and expose only methods.
+
+---
+
+## 6. The Upgrade Trap: RLock Cannot Become Lock
+
+A very natural idea causes an instant deadlock: holding a read lock and deciding you also need to write, so you call `Lock` while still holding `RLock`.
+
+```go
+// BAD: deadlocks every time
+mu.RLock()
+if needsUpdate {
+	mu.Lock() // waits for all readers to leave — including itself
+	mu.Unlock()
+}
+mu.RUnlock()
+```
+
+The write lock waits until the reader count reaches zero. But one of those readers is *this goroutine*, which is blocked waiting for the write lock. It waits for itself, forever.
+
+The correct pattern is to release the read lock first, then take the write lock — and **re-check the data** after acquiring it, because another goroutine may have changed things in the gap:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+var (
+	mu    sync.RWMutex
+	value string
+)
+
+func getOrSet(newValue string) string {
+	// Fast path: read lock only.
+	mu.RLock()
+	current := value
+	mu.RUnlock()
+	if current != "" {
+		return current
+	}
+
+	// Slow path: write lock, then check again.
+	mu.Lock()
+	defer mu.Unlock()
+	if value == "" {
+		value = newValue
+	}
+	return value
+}
+
+func main() {
+	fmt.Println(getOrSet("go"))
+	fmt.Println(getOrSet("rust"))
+}
+```
+
+Output:
+
+```text
+go
+go
+```
+
+The second call asks to store "rust", but the value is already set, so the stored value "go" wins and is returned both times.
+
+This check-again pattern (sometimes called double-checked locking) appears constantly in lazy initialization and cache-miss code. The second check inside the write lock is not optional: two goroutines can both find the value empty under the read lock, and only the re-check stops the second one from overwriting the first.
+
+---
+
+## 7. Writer Starvation and How Go Prevents It
+
+Suppose readers arrive in a never-ending stream. If every new reader could jump straight in, a waiting writer might never see the reader count reach zero — the writer **starves**.
+
+Go's RWMutex prevents this: once a writer is blocked in `Lock`, **new readers block too**, even though existing readers are still active. As the current readers drain away, the writer gets in next. Existing readers are never interrupted; only newcomers queue behind the writer.
+
+This is sometimes called writer preference, and it is the right default for correctness — a system that never writes is broken no matter how fast it reads. It also means a constant flood of reads cannot delay a write indefinitely.
+
+---
+
+## 8. RWMutex vs Mutex: Which Should You Choose?
+
+| Situation | Better choice |
+|-----------|---------------|
+| Reads and writes are roughly balanced | `sync.Mutex` — simpler and faster per operation |
+| Reads vastly outnumber writes (config, caches, registries) | `sync.RWMutex` |
+| The critical section is tiny (one counter increment) | `sync.Mutex`, or `sync/atomic` for a lone number |
+| The critical section is expensive (searching a large structure) and mostly reads | `sync.RWMutex` |
+| You are not sure | Start with `sync.Mutex`; switch only if profiling shows read contention |
+
+Two honest caveats:
+
+- RWMutex is not automatically faster. Its bookkeeping costs more per lock operation, and under write-heavy load it loses to Mutex.
+- Neither lock helps if the bottleneck is elsewhere. Profile with real workloads (`go test -bench` and the mutex profile) instead of guessing.
+
+---
+
+## 9. Common Mistakes and Pitfalls
+
+- **Upgrading a read lock to a write lock.** Deadlocks every time, as shown in section 6. Release, re-acquire, re-check.
+- **Writing under a read lock.** `RLock` does not exclude other readers, so any write inside it races with them. Writes always need `Lock`.
+- **Mismatched unlock calls.** Releasing `RLock` with `Unlock` (or the reverse) corrupts the lock state and panics. Keep the pairs visually together, ideally with `defer`.
+- **Copying an RWMutex.** Same rule as Mutex: a copied lock is a broken lock. Use pointers and let `go vet` (copylocks) help you.
+- **Holding a read lock while calling code that takes the write lock.** The same self-deadlock as upgrading, just hidden one function call deeper. Know which of your methods take which lock.
+- **Recursive read locking.** If a goroutine holds `RLock` and calls `RLock` again while a writer is waiting in between, the second `RLock` blocks behind the writer, which is waiting for the first `RLock` — deadlock. Avoid re-entering read locks in code that might run under one.
+
+---
+
+## 10. Practical Example: A Shared Settings Store
+
+A realistic read-heavy structure: application settings that many request handlers read on every request and an admin updates occasionally.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+type Settings struct {
+	mu       sync.RWMutex
+	values   map[string]string
+}
+
+func NewSettings() *Settings {
+	return &Settings{values: make(map[string]string)}
+}
+
+func (s *Settings) Get(key string) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.values[key]
+}
+
+func (s *Settings) Set(key, value string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.values[key] = value
+}
+
+func (s *Settings) Snapshot() map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	copy := make(map[string]string, len(s.values))
+	for k, v := range s.values {
+		copy[k] = v
+	}
+	return copy
+}
+
+func main() {
+	settings := NewSettings()
+	settings.Set("theme", "dark")
+	settings.Set("language", "en")
+
+	var wg sync.WaitGroup
+	for i := 1; i <= 3; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			fmt.Println("Handler", id, "theme:", settings.Get("theme"))
+		}(i)
+	}
+	wg.Wait()
+
+	settings.Set("theme", "light")
+	fmt.Println("Updated snapshot:", settings.Snapshot())
+}
+```
+
+Output (handler order can vary):
+
+```text
+Handler 2 theme: dark
+Handler 1 theme: dark
+Handler 3 theme: dark
+Updated snapshot: map[language:en theme:light]
+```
+
+Note the `Snapshot` method: it copies the map while holding the read lock and returns the copy. Callers can then read or even modify the snapshot without any lock, because it is theirs alone. Returning the internal map directly would have been a race waiting to happen.
+
+---
+
+## Summary
+
+- `sync.RWMutex` has two locks: a shared read lock (`RLock`/`RUnlock`) and an exclusive write lock (`Lock`/`Unlock`).
+- Many readers can hold the read lock at once; a writer excludes everyone.
+- It shines on read-heavy data such as caches, configuration, and lookup tables — and can be slower than Mutex when writes are frequent.
+- Go blocks new readers once a writer is waiting, so writers cannot starve.
+- Never upgrade: release the read lock before taking the write lock, then re-check the data.
+- Never write under a read lock, never mismatch lock/unlock pairs, and never copy an RWMutex.
+- Read methods should return copies of mutable data, not references to the shared internals.
+
+The next important concept is **Once**, which guarantees a function runs exactly one time, no matter how many goroutines ask.

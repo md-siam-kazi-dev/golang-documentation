@@ -1,36 +1,417 @@
 ---
 title: "Mutex"
-description: "Learn about mutex in Go."
+description: "A sync.Mutex provides mutual exclusion: only one goroutine can hold the lock at a time, which makes it safe to share data between goroutines."
 order: 8
 section: "Go - Concurrency"
-slug: "mutex"
 ---
 
-## Overview
+Channels are great for passing data *between* goroutines, but sometimes goroutines genuinely need to share data — a cache, a counter, a map of active users. Shared data accessed at the same time causes **race conditions**: unpredictable results that change from run to run.
 
-Mutex fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A **`sync.Mutex`** (mutual exclusion lock) fixes this. A mutex has two states, locked and unlocked. A goroutine locks it before touching shared data and unlocks it when done. While one goroutine holds the lock, every other goroutine that tries to lock it waits its turn.
 
-## Key Concepts
+The rule is simple: **if data is shared and at least one goroutine writes to it, protect it with a mutex** (or use channels instead).
 
-- Understand the core idea behind mutex.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is a Mutex?
+
+You can think of a mutex as a key to a room that holds the shared data:
+
+- `Lock()` takes the key. If another goroutine holds it, you wait outside.
+- `Unlock()` returns the key, letting a waiting goroutine in.
+- Only one goroutine can be "in the room" at a time.
+
+The code between `Lock` and `Unlock` is called the **critical section**. Keep it as small as possible: the shorter the critical section, the less time other goroutines spend waiting.
+
+Like a WaitGroup, a mutex's zero value is ready to use:
+
+```go
+var mu sync.Mutex
+```
+
+There is no constructor and nothing to initialize.
+
+---
+
+## 2. The Race: A Counter Without a Mutex
+
+This program looks harmless — 1000 goroutines each add 1 to a counter, so the answer should be 1000:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"sync"
+)
 
 func main() {
-	fmt.Println("Hello from Mutex")
+	counter := 0
+
+	var wg sync.WaitGroup
+	for i := 0; i < 1000; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			counter++ // NOT safe: race condition
+		}()
+	}
+
+	wg.Wait()
+	fmt.Println("Counter:", counter)
 }
 ```
 
-## Next Steps
+Run it and you will usually get less than 1000 — perhaps 942, perhaps 877, a different wrong answer almost every time.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying mutex to a small project.
+Why? `counter++` is not one operation. It is three: read the value, add 1, write it back. Two goroutines can read the same value, both add 1, and both write the same result — one increment is lost. Multiply that by 1000 goroutines and many increments vanish.
+
+Run the program with the race detector to see Go catch it:
+
+```bash
+go run -race main.go
+```
+
+Output (shortened):
+
+```text
+WARNING: DATA RACE
+...
+```
+
+The race detector is one of Go's best tools. Use `-race` in tests for any concurrent code.
+
+---
+
+## 3. Fixing the Race with a Mutex
+
+Protect the increment so only one goroutine performs it at a time:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	counter := 0
+	var mu sync.Mutex
+
+	var wg sync.WaitGroup
+	for i := 0; i < 1000; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			mu.Lock()
+			counter++
+			mu.Unlock()
+		}()
+	}
+
+	wg.Wait()
+	fmt.Println("Counter:", counter)
+}
+```
+
+Output:
+
+```text
+Counter: 1000
+```
+
+Now the answer is 1000 every time. The mutex serializes the critical section: each goroutine reads, increments, and writes before the next one starts.
+
+Notice that the final read of `counter` in `main` needs no lock — `wg.Wait()` guarantees every goroutine has finished, so there is no concurrent access left to protect against.
+
+---
+
+## 4. Always Unlock with defer
+
+If a function returns early or panics while holding a lock and never unlocks it, every other goroutine that needs the lock waits forever. The idiomatic defence is `defer`:
+
+```go
+mu.Lock()
+defer mu.Unlock()
+// critical section — Unlock runs on every return path
+```
+
+A complete example — note the early `return` on the error path:
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+)
+
+var (
+	balance = 100
+	mu      sync.Mutex
+)
+
+func withdraw(amount int) error {
+	mu.Lock()
+	defer mu.Unlock()
+
+	if amount > balance {
+		return errors.New("insufficient funds") // defer still unlocks
+	}
+	balance -= amount
+	return nil
+}
+
+func main() {
+	fmt.Println("Withdraw 30:", withdraw(30))
+	fmt.Println("Withdraw 200:", withdraw(200))
+	fmt.Println("Final balance:", balance)
+}
+```
+
+Output:
+
+```text
+Withdraw 30: <nil>
+Withdraw 200: insufficient funds
+Final balance: 70
+```
+
+Without `defer`, the early `return` on the error path would be an easy place to forget `Unlock` — and the *next* call would deadlock. With `defer`, every exit path is covered.
+
+One caution: `defer` has a tiny cost and delays the unlock until the function returns. In a short hot loop, an explicit `Lock`/`Unlock` pair around exactly the shared access is fine and sometimes clearer. In normal code, prefer `defer` for safety.
+
+---
+
+## 5. Protecting a Map: Concurrent Writes Panic
+
+Maps in Go are **not safe for concurrent use**. Two goroutines writing to the same map can trigger a fatal runtime error that cannot be recovered:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	counts := make(map[string]int)
+	var mu sync.Mutex
+
+	words := []string{"go", "is", "fast", "go", "is", "fun", "go"}
+
+	var wg sync.WaitGroup
+	for _, w := range words {
+		wg.Add(1)
+		go func(word string) {
+			defer wg.Done()
+			mu.Lock()
+			counts[word]++
+			mu.Unlock()
+		}(w)
+	}
+
+	wg.Wait()
+	fmt.Println("go:", counts["go"])
+	fmt.Println("is:", counts["is"])
+}
+```
+
+Output:
+
+```text
+go: 3
+is: 2
+```
+
+Remove the lock and run it enough times and you risk the runtime error `fatal error: concurrent map writes`. Unlike an ordinary panic, this fatal error crashes the program immediately and cannot be recovered. Concurrent *reads* of a map are safe as long as nobody is writing; the danger is any write happening alongside any other access. The mutex makes every access take turns, which removes the problem entirely.
+
+---
+
+## 6. The Struct Pattern: Keep the Mutex with the Data
+
+Scattered lock variables get confusing fast. The idiomatic Go pattern is to **store the mutex inside the struct it protects**, so the data and its lock travel together and the methods enforce the locking:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+type Counter struct {
+	mu    sync.Mutex
+	value int
+}
+
+func (c *Counter) Inc() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.value++
+}
+
+func (c *Counter) Value() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.value
+}
+
+func main() {
+	var counter Counter
+
+	var wg sync.WaitGroup
+	for i := 0; i < 1000; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			counter.Inc()
+		}()
+	}
+
+	wg.Wait()
+	fmt.Println("Final value:", counter.Value())
+}
+```
+
+Output:
+
+```text
+Final value: 1000
+```
+
+Callers never see the mutex at all — they just call methods, and the methods handle locking. This is the pattern to copy for caches, registries, connection pools, and any shared state in real services.
+
+Note the pointer receivers: methods must operate on the original struct, not a copy, for the reasons in the next section.
+
+---
+
+## 7. A Mutex Protects Data, Not Code
+
+A common misunderstanding: locking around code does nothing unless **every** access to the same data uses the **same** mutex. If goroutine A guards a shared counter with one mutex and goroutine B guards it with a *different* mutex, both can still enter their critical sections at the same time. The mutex is not magic around the code — it is a token, and only goroutines waiting for the *same token* exclude each other.
+
+Two practical consequences:
+
+- One mutex per piece of shared state (or per struct, as in section 6).
+- **Every** read and write of that state must hold the mutex — one unguarded access reintroduces the race, even if all the others are locked.
+
+---
+
+## 8. Never Copy a Mutex
+
+A mutex contains state — whether it is locked, and internal bookkeeping. Copying a mutex after it has been used copies that state, and the copy behaves unpredictably: it might appear locked forever, or unlock a different lock's bookkeeping.
+
+That means:
+
+- Do not pass a struct containing a mutex by value.
+- Do not return such a struct by value.
+- Do not assign it to another variable.
+
+The fix is to use pointers throughout, as the Counter and Cache examples in this page do: constructors return `*Store`, methods use pointer receivers such as `func (s *Store) Set(...)`, and callers share the pointer instead of copying the struct.
+
+`go vet`'s copylocks check catches many accidental copies. If vet complains about a lock copy, fix the code — do not silence it.
+
+---
+
+## 9. Common Mistakes and Pitfalls
+
+- **Forgetting to unlock.** The next goroutine to lock waits forever: a deadlock. Use `defer mu.Unlock()` right after `Lock`.
+- **Locking twice in the same goroutine.** `sync.Mutex` is *not* reentrant. If a function holding the lock calls another function that tries to lock the same mutex, it deadlocks waiting for itself. Structure code so locked sections call helper functions that assume the lock is already held (often named with a `Locked` suffix by convention in the standard library).
+- **Holding the lock too long.** Never do slow work — network calls, file I/O, sleeps, or channel operations that block — while holding a mutex. Other goroutines pile up waiting, and the program effectively becomes single-threaded (or deadlocks).
+- **Unlocking a mutex you do not hold.** Calling `Unlock` on an unlocked mutex panics with `sync: unlock of unlocked mutex`. Keep `Lock` and `Unlock` visually paired.
+- **Using a mutex where a channel or atomic fits better.** Mutexes protect shared memory. If goroutines can communicate instead of sharing, channels often give clearer code. For a single numeric counter, `sync/atomic` can be simpler and faster.
+
+---
+
+## 10. Practical Example: A Safe In-Memory Cache
+
+Here is the struct pattern applied to something you will actually build: a tiny cache shared by many goroutines, like the session or product caches in a web backend.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+type Cache struct {
+	mu    sync.Mutex
+	items map[string]string
+}
+
+func NewCache() *Cache {
+	return &Cache{items: make(map[string]string)}
+}
+
+func (c *Cache) Set(key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.items[key] = value
+}
+
+func (c *Cache) Get(key string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	value, ok := c.items[key]
+	return value, ok
+}
+
+func (c *Cache) Delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.items, key)
+}
+
+func main() {
+	cache := NewCache()
+
+	var wg sync.WaitGroup
+	users := []string{"alice", "bob", "carol", "dave"}
+
+	for _, name := range users {
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			cache.Set(name, name+"@example.com")
+		}(name)
+	}
+	wg.Wait()
+
+	if email, ok := cache.Get("bob"); ok {
+		fmt.Println("bob:", email)
+	}
+
+	cache.Delete("alice")
+	_, ok := cache.Get("alice")
+	fmt.Println("alice still cached:", ok)
+}
+```
+
+Output:
+
+```text
+bob: bob@example.com
+alice still cached: false
+```
+
+Every goroutine writes to the same map at the same time, yet the program is completely safe, because every access goes through a method that holds the mutex. Run it with `go run -race` and the detector stays silent.
+
+---
+
+## Summary
+
+- A `sync.Mutex` ensures only one goroutine at a time can enter a critical section.
+- Shared data that is written by any goroutine must be protected — unprotected access is a data race, and concurrent map writes can crash the program outright.
+- The zero value is ready to use; `Lock` acquires it and `Unlock` releases it.
+- Pair `Lock` with `defer mu.Unlock()` so every return path releases the lock.
+- A mutex protects *data*, not code: every access to the same data must use the same mutex.
+- Store the mutex in the struct it protects and expose locked methods — callers then cannot forget.
+- Never copy a mutex, never lock twice from the same goroutine, and never hold a lock during slow work.
+- Test concurrent code with the race detector: `go test -race` or `go run -race`.
+
+The next important concept is the **RWMutex**, which allows many simultaneous readers while still giving writers exclusive access.

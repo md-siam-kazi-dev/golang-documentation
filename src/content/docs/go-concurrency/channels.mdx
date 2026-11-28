@@ -1,23 +1,63 @@
 ---
 title: "Channels"
-description: "Learn about channels in Go."
+description: "Channels are typed pipes that let goroutines send and receive values, communicating and synchronizing without shared memory or locks."
 order: 2
 section: "Go - Concurrency"
-slug: "channels"
 ---
 
-## Overview
+Goroutines give you concurrent execution, but on their own they have no safe way to exchange results. If several goroutines read and write the same variables at the same time, you get data races. Go's answer is the **channel**.
 
-Channels fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A channel is a typed pipe: one goroutine sends values into it, another goroutine receives those values. Sending and receiving also *synchronize* the two goroutines, so channels replace many of the locks and condition variables used in other languages.
 
-## Key Concepts
+Go's concurrency philosophy is often summarized like this:
 
-- Understand the core idea behind channels.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+> Do not communicate by sharing memory; instead, share memory by communicating.
 
-## Example
+In this page you will learn how to create channels, send and receive values, close a channel, and use channels both for data and for signaling.
+
+---
+
+## 1. What Is a Channel?
+
+A channel carries values of **one specific type**. A channel of `int` can only carry integers, a channel of `string` only strings, and so on.
+
+Think of a channel as a conveyor belt between two goroutines:
+
+- The sender puts a value on the belt.
+- The receiver takes the value off the belt.
+- The value itself is copied from sender to receiver — after the handoff, the receiver owns its copy.
+
+Channels are first-class values in Go: you can store them in variables, pass them to functions, and return them from functions.
+
+---
+
+## 2. Creating a Channel with make
+
+Channels are created with the built-in `make` function:
+
+```go
+ch := make(chan int)    // a channel that carries int values
+names := make(chan string) // a channel that carries string values
+```
+
+The general form is:
+
+```go
+make(chan ElementType)
+```
+
+Like slices and maps, a channel must be created with `make` before it can be used. The zero value of a channel is `nil`, and a nil channel is special: sending or receiving on it blocks forever, as you will see later in this page.
+
+---
+
+## 3. Sending and Receiving
+
+Two operations do almost everything with channels:
+
+- **Send** — `ch <- value` puts a value into the channel.
+- **Receive** — `value := <-ch` takes a value out of the channel.
+
+The arrow always points in the direction the data flows: into the channel on a send, out of the channel on a receive.
 
 ```go
 package main
@@ -25,12 +65,328 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Channels")
+	ch := make(chan string)
+
+	go func() {
+		ch <- "hello from the goroutine" // send
+	}()
+
+	message := <-ch // receive
+	fmt.Println(message)
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying channels to a small project.
+```text
+hello from the goroutine
+```
+
+This program needs no `time.Sleep`. The receive in `main` **blocks** (waits) until the goroutine sends, and the send blocks until `main` receives. That blocking behavior is the subject of the next section.
+
+---
+
+## 4. Channels Block: The Core Rule
+
+By default, sends and receives **block until the other side is ready**:
+
+- A send blocks until another goroutine receives the value.
+- A receive blocks until another goroutine sends a value.
+
+This is true for the channels you have seen so far, which are *unbuffered* — the topic two pages from now is devoted to them. Blocking is not a flaw; it is the synchronization mechanism. When a send and a receive meet, both goroutines know the value was handed over, and both can safely continue.
+
+A direct consequence: a single goroutine cannot talk to itself on an unbuffered channel.
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	ch := make(chan int)
+
+	ch <- 42 // DEADLOCK: nobody will ever receive this value
+
+	fmt.Println(<-ch)
+}
+```
+
+Running this program produces a runtime error:
+
+```text
+fatal error: all goroutines are asleep - deadlock!
+```
+
+The send blocks forever because there is no other goroutine to receive it, and the runtime detects that the whole program is stuck. Almost every beginner channel program meets this error once — it means a send and a receive were not paired across different goroutines.
+
+---
+
+## 5. Channels as Synchronization: The Done Channel
+
+Because a receive blocks until a send happens, a channel is a clean way to say "wait until that work is finished". The sender does not even need to send meaningful data — the arrival itself is the signal.
+
+```go
+package main
+
+import "fmt"
+
+func worker(done chan bool) {
+	fmt.Println("working...")
+	fmt.Println("work finished")
+
+	done <- true // signal: I am done
+}
+
+func main() {
+	done := make(chan bool)
+
+	go worker(done)
+
+	<-done // wait for the signal
+	fmt.Println("main continues")
+}
+```
+
+Output:
+
+```text
+working...
+work finished
+main continues
+```
+
+This is the proper replacement for the `time.Sleep` hack from the Goroutines topic: `main` waits for exactly as long as the worker needs — no longer, no shorter. A channel of `bool` is a common choice for this pattern; the actual value barely matters.
+
+---
+
+## 6. Passing Channels to Functions
+
+Channels are values, so functions can accept them as parameters. This is how real programs are structured: `main` creates a channel, passes it to worker goroutines, and collects their results.
+
+```go
+package main
+
+import "fmt"
+
+// double receives a number and sends back twice that number.
+func double(in chan int, out chan int) {
+	n := <-in
+	out <- n * 2
+}
+
+func main() {
+	numbers := make(chan int)
+	results := make(chan int)
+
+	go double(numbers, results)
+
+	numbers <- 21
+
+	fmt.Println(<-results) // 42
+}
+```
+
+Output:
+
+```text
+42
+```
+
+Passing channels explicitly makes the data flow of a program visible in its function signatures: you can see exactly which goroutine produces data and which one consumes it. In the next sections you will see how a receiving function can keep accepting values in a loop, instead of handling just one.
+
+---
+
+## 7. Closing a Channel
+
+A sender can **close** a channel to announce that no more values will be sent:
+
+```go
+close(ch)
+```
+
+Closing is a one-way signal from sender to receivers. The rules are strict:
+
+- Only the **sender** should close a channel — never the receiver.
+- Sending on a closed channel causes a **panic**.
+- Closing an already closed channel also causes a **panic**.
+- Receiving from a closed channel is always safe: receivers first get any values still on their way, then they get the element type's zero value immediately, forever.
+
+You do not have to close every channel. Closing is only needed when the receiver must know that the stream is finished — for example, when it ranges over the channel. Channels are not files; there is no resource to release, and the garbage collector reclaims them when they are no longer used.
+
+---
+
+## 8. Receiving with range and the Comma-Ok Form
+
+### Ranging over a channel
+
+`for ... range` over a channel receives values one by one until the channel is closed:
+
+```go
+package main
+
+import "fmt"
+
+func produce(ch chan int) {
+	for i := 1; i <= 3; i++ {
+		ch <- i
+	}
+	close(ch) // tell the receiver: nothing more is coming
+}
+
+func main() {
+	ch := make(chan int)
+
+	go produce(ch)
+
+	for value := range ch {
+		fmt.Println("received", value)
+	}
+
+	fmt.Println("channel closed, loop ended")
+}
+```
+
+Output:
+
+```text
+received 1
+received 2
+received 3
+channel closed, loop ended
+```
+
+If the sender never closes the channel, the `range` loop blocks forever waiting for the next value — and if every other goroutine has finished, that is the deadlock error again. When you use `range`, someone must close the channel.
+
+### The comma-ok receive
+
+A receive can return a second boolean value that reports whether the channel is still open:
+
+```go
+value, ok := <-ch
+```
+
+- If `ok` is `true`, `value` is a real sent value.
+- If `ok` is `false`, the channel is closed and empty, and `value` is the zero value.
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	ch := make(chan int, 2)
+	ch <- 10
+	ch <- 20
+	close(ch)
+
+	for {
+		value, ok := <-ch
+		if !ok {
+			fmt.Println("channel is closed")
+			break
+		}
+		fmt.Println("received", value)
+	}
+}
+```
+
+Output:
+
+```text
+received 10
+received 20
+channel is closed
+```
+
+Notice the `make(chan int, 2)` — that channel can hold two values without a receiver, which is why this single-goroutine program does not deadlock. That is a *buffered* channel, the subject of the next topic.
+
+---
+
+## 9. Nil Channels Block Forever
+
+Declaring a channel without `make` leaves it `nil`:
+
+```go
+var ch chan int // nil channel
+```
+
+Sending or receiving on a nil channel blocks forever. That sounds useless, but it becomes a deliberate tool later with `select`, where a nil channel effectively disables one branch of a choice. For now, remember the practical lesson: if your program deadlocks on a channel operation, check that the channel was actually created with `make`.
+
+---
+
+## 10. Practical Example: Collecting Results from Workers
+
+A very common shape in Go programs: several goroutines do work, and each sends its result back on a shared channel. The receiver collects exactly as many results as there are workers.
+
+```go
+package main
+
+import "fmt"
+
+// fetch stands in for a slow operation such as an HTTP request.
+// It sends its result to the results channel when finished.
+func fetch(name string, results chan string) {
+	results <- "data from " + name
+}
+
+func main() {
+	sources := []string{"api", "cache", "database", "files"}
+	results := make(chan string)
+
+	for _, source := range sources {
+		go fetch(source, results)
+	}
+
+	// Each receive waits for one worker to finish.
+	for i := 0; i < len(sources); i++ {
+		fmt.Println(<-results)
+	}
+}
+```
+
+Possible output (order varies — whichever worker finishes first, sends first):
+
+```text
+data from cache
+data from api
+data from files
+data from database
+```
+
+No locks, no shared counters, no sleeping. The channel carries the data *and* provides the waiting: `main` cannot finish early, because it must receive four values, and it cannot wait too long, because the fourth receive returns as soon as the last worker sends.
+
+---
+
+## 11. Common Mistakes
+
+**Sending from the same goroutine that receives, on an unbuffered channel.**
+The first send blocks forever. Channel communication needs at least two goroutines (or a buffered channel).
+
+**Forgetting to create the channel with make.**
+A nil channel blocks forever on every operation.
+
+**Closing a channel from the receiver side.**
+Closing is the sender's job — it means "I will send no more". A receiver that closes cannot know whether another goroutine still wants to send, and a send on a closed channel panics.
+
+**Sending on a closed channel, or closing twice.**
+Both panic. Structure your code so exactly one goroutine owns closing each channel.
+
+**Ranging over a channel that nobody closes.**
+The loop waits forever for the next value. If you range, make sure the sending side closes.
+
+**Trying to use a channel like a queue for a single goroutine.**
+A channel is for communication *between* goroutines. Inside one goroutine, a slice is the right tool for a list of values.
+
+---
+
+## Summary
+
+- A channel is a typed pipe created with `make(chan T)`; it carries values of one type between goroutines.
+- Send with `ch <- value`, receive with `value := <-ch`; the arrow shows the direction of data flow.
+- Sends and receives block until the other side is ready — this blocking is how channels synchronize goroutines.
+- A channel of `bool` is a simple "done" signal that replaces sleep-based waiting.
+- Only the sender closes a channel, with `close(ch)`, to announce the end of a stream.
+- Receivers can use `for ... range` to read until close, or the comma-ok form `value, ok := <-ch` to detect a closed channel.
+- A nil channel blocks forever on both send and receive.
+
+Next, you will learn about **Buffered Channels** — channels with storage space, where sends do not always have to wait for a receiver.

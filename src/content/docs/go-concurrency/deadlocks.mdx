@@ -1,36 +1,418 @@
 ---
 title: "Deadlocks"
-description: "Learn about deadlocks in Go."
+description: "Understand Go deadlocks with broken and fixed channel, mutex, and WaitGroup examples, runtime detection, and proven ways to avoid them."
 order: 14
 section: "Go - Concurrency"
-slug: "deadlocks"
 ---
 
-## Overview
+A deadlock happens when goroutines wait for each other, or for themselves, and none of them can ever make progress again. One goroutine blocks on a channel send that nobody will receive, another holds a lock that a second goroutine needs while waiting for a lock the first one holds, and the whole chain freezes. No code is running, yet the program has not finished either. It just sits there, stuck forever.
 
-Deadlocks fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Deadlocks matter because they rarely show up in a quick happy-path test. The program works when messages arrive in one order and freezes when timing shifts slightly in production. The good news is that most Go deadlocks follow a small number of recognisable patterns. Once you can spot a send with no receiver, a receive with no sender, locks taken in opposite orders, and a WaitGroup counter that never reaches zero, you can fix most deadlocks before they ship, and diagnose the rest from the evidence Go gives you.
 
-## Key Concepts
+## 1. What a Deadlock Is
 
-- Understand the core idea behind deadlocks.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+A goroutine blocks when it tries an operation that cannot complete yet. Blocking itself is normal and healthy: a receive blocks until a sender arrives, a send on an unbuffered channel blocks until a receiver arrives, locking a mutex blocks until the holder unlocks it, and Wait on a WaitGroup blocks until the counter reaches zero.
 
-## Example
+A deadlock is what you get when the thing each blocked goroutine is waiting for can only be provided by another blocked goroutine, or by itself. The wait forms a circle, or a dead end, and nothing outside the circle can break it. A useful mental model is a narrow one-way bridge: two cars enter from opposite ends, each waits for the other to back up, and neither ever moves. In Go, the cars are goroutines and the bridge is a channel, a mutex, or a WaitGroup.
+
+Three properties make a deadlock different from a program that is merely slow:
+
+- No blocked goroutine can proceed on its own.
+- No running code will ever unblock them, because the unblocking action belongs to a goroutine that is also stuck.
+- Waiting longer does not help. A deadlock is permanent, not a delay.
+
+## 2. How Go Detects Deadlocks
+
+Go has a built-in safety net for the simplest, most total kind of deadlock. The runtime keeps track of goroutines, and when it can prove that every goroutine is asleep and no event from outside can wake any of them, it gives up on the program for you. Timers, network activity, and other external events count as possible wake-ups, so the check is conservative.
+
+When the check fires, the runtime panics with a fatal error, prints a stack trace for every goroutine, and exits. Each goroutine dump shows where that goroutine is blocked and which line of your code blocked it. Words such as chan send, chan receive, sync.Mutex.Lock, and sync.WaitGroup.Wait in the dump tell you what each goroutine was waiting for.
+
+There is a critical limit to this safety net. The runtime only detects the case where all goroutines are asleep. It cannot detect a partial deadlock, where some goroutines are stuck forever but others are still running. For example, if a web server has a background worker permanently blocked on a channel, but the HTTP handlers keep serving requests, the program is still making progress overall, so no fatal error fires. The stuck worker is just as dead, but you have to find it yourself, which is why the debugging section later in this page matters.
+
+So treat the runtime detector as a helpful crash for total deadlocks in small programs, not as a guarantee. Correct structure prevents deadlocks; the detector only reports the simplest failures.
+
+## 3. Sending on an Unbuffered Channel With No Receiver
+
+An unbuffered channel has no storage. A send on it completes only when another goroutine is ready to receive the value at the same moment. This handshake is useful for synchronisation, but it means a lone send in main has nobody to shake hands with.
+
+Broken example:
 
 ```go
 package main
-
 import "fmt"
-
 func main() {
-	fmt.Println("Hello from Deadlocks")
+	ch := make(chan int)
+	ch <- 1
+	fmt.Println("received:", <-ch)
 }
 ```
 
-## Next Steps
+The send inside main blocks forever. The receive that would unblock it is on the next line, in the same goroutine, and that line can never run because the current line never finishes. The goroutine is waiting for itself.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying deadlocks to a small project.
+Output:
+
+```text
+fatal error: all goroutines are asleep - deadlock!
+
+goroutine 1 [chan send]:
+main.main()
+	/tmp/sandbox/main.go:8 +0x65
+exit status 2
+```
+
+There are three standard fixes: send from another goroutine so main is free to receive, give the channel a buffer so the send can complete without a simultaneous receiver, or restructure the code so the value does not need a channel at all. Here is the goroutine fix:
+
+```go
+package main
+import "fmt"
+func main() {
+	ch := make(chan int)
+	go func() {
+		ch <- 1
+	}()
+	fmt.Println("received:", <-ch)
+}
+```
+
+Output:
+
+```text
+received: 1
+```
+
+The buffered version is a one-line change: create the channel with a capacity of 1, and the first send fits in the buffer even with no receiver waiting. Buffering is the right fix when the sender genuinely should not wait, but reach for the goroutine fix when the handshake itself is the point of the design.
+
+## 4. Receiving From a Channel Nobody Sends On
+
+The mirror image is just as common: a receive waiting for a send that will never happen. This shows up when a sender was never started, when a sender finished early, or, as here, when the only send sits after the receive in the same goroutine.
+
+Broken example:
+
+```go
+package main
+import "fmt"
+func main() {
+	ch := make(chan string)
+	msg := <-ch
+	ch <- "hello"
+	fmt.Println(msg)
+}
+```
+
+The receive blocks first. The send below it never runs, for the same reason as the previous example: one goroutine cannot be both the blocked party and the party that unblocks it.
+
+Output:
+
+```text
+fatal error: all goroutines are asleep - deadlock!
+
+goroutine 1 [chan receive]:
+main.main()
+	/tmp/sandbox/main.go:9 +0x59
+exit status 2
+```
+
+The fix is to put the send in its own goroutine, so the receive in main and the send can meet:
+
+```go
+package main
+import "fmt"
+func main() {
+	ch := make(chan string)
+	go func() {
+		ch <- "hello"
+	}()
+	msg := <-ch
+	fmt.Println(msg)
+}
+```
+
+Output:
+
+```text
+hello
+```
+
+In real code, also ask why the send was missing. Common causes include a producer that returned early on an error path without sending, a loop that sends fewer values than the receiver expects, and a channel that was supposed to be closed so the receive could finish, but nobody closed it. If a receiver should stop waiting when there is no more data, the sender should close the channel when it is done, and the receiver should range over the channel or check the second return value of the receive.
+
+## 5. Lock-Ordering Deadlock With Two Mutexes
+
+Channels are not the only way to freeze. Two goroutines that lock the same two mutexes in opposite orders can each hold one lock and wait forever for the other. In the broken example, a short sleep in the first goroutine makes the bad interleaving likely instead of rare, so the deadlock shows up reliably when you run it. In real code there is no helpful sleep; the deadlock simply appears under load, once in a while.
+
+Broken example:
+
+```go
+package main
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+func main() {
+	var a sync.Mutex
+	var b sync.Mutex
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		a.Lock()
+		defer a.Unlock()
+		time.Sleep(10 * time.Millisecond)
+		b.Lock()
+		defer b.Unlock()
+		fmt.Println("first goroutine got both locks")
+	}()
+	go func() {
+		defer wg.Done()
+		b.Lock()
+		defer b.Unlock()
+		a.Lock()
+		defer a.Unlock()
+		fmt.Println("second goroutine got both locks")
+	}()
+	wg.Wait()
+	fmt.Println("done")
+}
+```
+
+The first goroutine holds lock a and waits for lock b. The second holds lock b and waits for lock a. Neither can release first, because releasing happens only after both locks are held. Main is also blocked, waiting on the WaitGroup, so every goroutine is asleep and the runtime steps in.
+
+Output:
+
+```text
+fatal error: all goroutines are asleep - deadlock!
+
+goroutine 1 [sync.WaitGroup.Wait]:
+sync.(*WaitGroup).Wait(0x0?)
+	/usr/local/go/src/sync/waitgroup.go:0 +0x0
+main.main()
+	/tmp/sandbox/main.go:37 +0x0
+goroutine 6 [sync.Mutex.Lock]:
+sync.(*Mutex).Lock(0x0?)
+	/usr/local/go/src/sync/mutex.go:0 +0x0
+main.main.func1()
+	/tmp/sandbox/main.go:22 +0x0
+goroutine 7 [sync.Mutex.Lock]:
+sync.(*Mutex).Lock(0x0?)
+	/usr/local/go/src/sync/mutex.go:0 +0x0
+main.main.func2()
+	/tmp/sandbox/main.go:31 +0x0
+exit status 2
+```
+
+The fix is a rule, not a trick: always lock mutexes in the same, agreed, global order everywhere in the program. If every goroutine locks a before b, no goroutine can ever hold b while waiting for a, and the circle cannot form:
+
+```go
+package main
+import (
+	"fmt"
+	"sync"
+)
+func main() {
+	var a sync.Mutex
+	var b sync.Mutex
+	var wg sync.WaitGroup
+	wg.Add(2)
+	work := func(name string) {
+		defer wg.Done()
+		a.Lock()
+		defer a.Unlock()
+		b.Lock()
+		defer b.Unlock()
+		fmt.Println(name, "got both locks")
+	}
+	go work("first goroutine")
+	go work("second goroutine")
+	wg.Wait()
+	fmt.Println("done")
+}
+```
+
+Output:
+
+```text
+first goroutine got both locks
+second goroutine got both locks
+done
+```
+
+The order of the two printed lines can swap, because either goroutine may win the first lock, but the program always finishes. That is the signature of a correct fix: timing still varies, completion does not. Document the lock order where the mutexes are declared, and treat any code that locks them in the reverse order as a bug, even if it has not deadlocked yet.
+
+## 6. WaitGroup Misuse
+
+A WaitGroup waits until its counter reaches zero. Every call to Add raises the counter, every call to Done lowers it, and Wait blocks until the two sides balance. If they never balance, Wait blocks forever.
+
+Broken example:
+
+```go
+package main
+import (
+	"fmt"
+	"sync"
+)
+func main() {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		fmt.Println("worker finished")
+	}()
+	wg.Wait()
+	fmt.Println("all workers finished")
+}
+```
+
+The counter was set to 2, but only one goroutine runs and calls Done. The counter reaches 1, never 0, and main waits forever. The same shape appears when Add is called inside the goroutine after Wait may already have started, when Done is forgotten on an error path, and when a goroutine calls Wait on a WaitGroup it is itself supposed to count down, which is a goroutine waiting on itself.
+
+Output:
+
+```text
+fatal error: all goroutines are asleep - deadlock!
+
+goroutine 1 [sync.WaitGroup.Wait]:
+sync.(*WaitGroup).Wait(0x0?)
+	/usr/local/go/src/sync/waitgroup.go:0 +0x0
+main.main()
+	/tmp/sandbox/main.go:18 +0x0
+exit status 2
+```
+
+The fix is to make the count match reality: Add exactly the number of goroutines you start, and make sure each one calls Done exactly once, ideally with defer so early returns cannot skip it:
+
+```go
+package main
+import (
+	"fmt"
+	"sync"
+)
+func main() {
+	var wg sync.WaitGroup
+	wg.Add(2)
+	for i := 1; i <= 2; i++ {
+		go func(id int) {
+			defer wg.Done()
+			fmt.Println("worker", id, "finished")
+		}(i)
+	}
+	wg.Wait()
+	fmt.Println("all workers finished")
+}
+```
+
+Output:
+
+```text
+worker 2 finished
+worker 1 finished
+all workers finished
+```
+
+The two worker lines may print in either order, but the final line always prints last. Rules of thumb: call Add in the goroutine that starts the work, before starting it; never copy a WaitGroup after use; and if the number of workers is not known up front, call Add before launching each goroutine, never inside it.
+
+## 7. The Avoidance Toolbox
+
+The fixes above generalise into a small toolbox. Most deadlock-resistant Go code is built from these few habits.
+
+Buffered channels decouple sender and receiver in time. A buffer lets a limited number of sends complete before any receive happens. Use a buffer when bursts are expected and the sender should not stall, and size it deliberately. A buffer does not remove a deadlock by magic; it only moves the blocking point. A sender that produces more values than the buffer holds will still block once the buffer is full, so a receiver must still exist.
+
+A select with a timeout turns an infinite wait into a bounded one. If no case is ready within the limit, the timeout case runs and the goroutine can log, retry, or give up instead of hanging:
+
+```go
+package main
+import (
+	"fmt"
+	"time"
+)
+func main() {
+	ch := make(chan int)
+	select {
+	case v := <-ch:
+		fmt.Println("received:", v)
+	case <-time.After(100 * time.Millisecond):
+		fmt.Println("timed out waiting for a value")
+	}
+}
+```
+
+Output:
+
+```text
+timed out waiting for a value
+```
+
+A select with a done channel, usually carried by a context, lets whoever owns the work cancel a blocked goroutine from the outside. This is the standard pattern for workers that should stop when a request ends or the program shuts down:
+
+```go
+package main
+import (
+	"context"
+	"fmt"
+	"time"
+)
+func main() {
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+	select {
+	case <-ctx.Done():
+		fmt.Println("cancelled:", ctx.Err())
+	}
+}
+```
+
+Running that program prints cancelled: context canceled. The remaining habits are about locks. Keep one consistent global lock order, as shown in Section 5, and write it down. Keep critical sections small: lock, touch the shared data, and unlock. Do not send on channels, call other code that takes locks, or do slow work while holding a lock, because everything you wait for while holding a lock extends the window in which another goroutine can complete a deadly circle. Prefer one mutex over two when the data is always used together, since fewer locks means fewer possible orderings. And when a design allows it, prefer channels that pass ownership of data between goroutines over shared memory guarded by locks: a value with exactly one owner at a time cannot be the centre of a lock-ordering deadlock.
+
+## 8. Deadlock Versus Goroutine Leak
+
+These two bugs are cousins, and telling them apart saves debugging time. A leaked goroutine is a goroutine that blocks forever, for example receiving from a channel nobody will ever send on, but the rest of the program keeps running. A worker started for a request that has already ended is the classic case.
+
+In a total deadlock, nothing progresses and, if every goroutine is asleep, the runtime kills the program with the fatal error from Section 2. In a goroutine leak, the program progresses, so the runtime detector does not fire. The cost shows up slowly instead: goroutine count, memory use, and open connections climb over hours or days. A leak often becomes a deadlock later, too: enough leaked workers can exhaust a pool, hold locks, or fill a queue until the healthy parts of the program block as well. So a program that has not crashed is not proven deadlock-free. If goroutines accumulate, you have the partial version of the same bug, and the pprof tools in Section 11 are how you find it.
+
+## 9. Key Rules
+
+- Every send needs a receiver that can actually run, and every receive needs a sender or a close.
+- Never block on yourself. If the only code that can unblock a goroutine is later in that same goroutine, it is a deadlock by construction.
+- Lock multiple mutexes in one fixed global order, everywhere, with no exceptions.
+- Make WaitGroup counts match the work: one Add per unit of work, one Done per unit, with Done deferred.
+- Give long waits an exit: a timeout case, a done channel, or a context cancellation.
+- Hold locks for the shortest possible time, and never wait on a channel while holding one if you can avoid it.
+- Close channels from the sender side, and only when no more values will be sent, so receivers can finish instead of waiting forever.
+
+## 10. Common Mistakes and Pitfalls
+
+- Sending on an unbuffered channel in main and receiving on the next line, as in Section 3. This is the most common first deadlock beginners meet.
+- Expecting a buffer of size 1 to fix a design where a goroutine sends many values and nobody receives any of them. The second send blocks instead of the first.
+- Locking mutexes in different orders in different functions because each function looks correct in isolation. Deadlock is a whole-program property.
+- Calling Add with a guess, such as the length of a list that is later filtered, so the count never matches the number of Done calls.
+- Forgetting that a nil channel blocks forever on both send and receive. A select case on a nil channel is a useful way to disable that case, but a plain send or receive on one is a silent hang, and since other goroutines may still run, the runtime detector may not save you.
+- Using a timeout as the only fix. A timeout converts a hang into a retry or an error, which is valuable, but if the underlying sender never exists, every attempt will time out. Fix the structure first, then add the timeout as a safety net.
+- Ignoring a deadlock that only happens under load. Timing-dependent deadlocks get more likely as traffic grows, not less.
+
+## 11. Debugging Tips
+
+Start with the stack dump you already have. When the runtime fires the fatal error, do not just read the first line. Find each goroutine in the dump, note its state in square brackets, such as chan send, chan receive, or sync.Mutex.Lock, and note the file and line number at the top of its stack. Those lines are the exact places where your goroutines are parked. Draw the waits as arrows between goroutines: a circle, or a goroutine pointing at itself, is your deadlock.
+
+For a running program with a partial deadlock, there is no crash dump, so take one yourself with pprof. Add the net/http/pprof package to a server program with a blank import, then open the goroutine debug endpoint in a browser or with curl to see every goroutine and where it is blocked. In any program, use the runtime/pprof package directly: a call to Lookup with the name goroutine and debug level 2 writes a full stack dump in the same format as a crash. Compare dumps over time, too. Goroutines whose count keeps growing and whose stacks all end at the same receive line are leaked, and that line is where to start fixing.
+
+A short fragment showing the programmatic route:
+
+```go
+// Fragment: dump all goroutine stacks to standard output.
+pprof.Lookup("goroutine").WriteTo(os.Stdout, 2)
+```
+
+That fragment needs the runtime/pprof package imported under the name pprof, plus the os package, in the file where you use it. Trigger it on a timer, on a signal, or from an admin endpoint when a program feels stuck.
+
+Finally, run your tests and your program with the race detector as a regular habit, by adding the race flag to go run or go test. The race detector finds data races, not deadlocks, and those are different bugs. It still belongs in this workflow because racy code often shares the same root cause as deadlock-prone code: unplanned sharing between goroutines. A clean race report does not prove the absence of deadlocks, but a messy one tells you the concurrency design needs attention before either bug bites in production. Also test with timeouts in your test runner, so a deadlocked test fails fast with a dump instead of hanging your whole pipeline.
+
+## Summary
+
+- A deadlock is a permanent wait: every blocked goroutine is waiting for something only another blocked goroutine, or itself, could provide.
+- Go detects only the total case, where all goroutines are asleep, and panics with the message fatal error: all goroutines are asleep - deadlock! plus a stack dump. Partial deadlocks in a running program are your job to find.
+- The four classic shapes are a send with no receiver, a receive with no sender, two mutexes locked in opposite orders, and a WaitGroup counter that never reaches zero.
+- Fixes are structural: pair sends and receives across goroutines, buffer channels deliberately, lock in one global order, and match Add and Done exactly.
+- Timeouts, done channels, and context cancellation give blocked goroutines an exit, and small critical sections shrink the window where circles can form.
+- A goroutine leak is a partial deadlock that never trips the runtime detector, so watch goroutine counts and inspect them with pprof.
+- When stuck, read the goroutine dump line by line, follow the waits, and keep the race detector in your regular test habit.

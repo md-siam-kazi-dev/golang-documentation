@@ -1,36 +1,407 @@
 ---
 title: "Context"
-description: "Learn about context in Go."
+description: "Use context.Context in Go to cancel work, enforce deadlines and timeouts, and carry request-scoped values safely across API boundaries."
 order: 12
 section: "Go - Concurrency"
-slug: "context"
 ---
 
-## Overview
+Programs rarely run one piece of work in complete isolation. A web server handles a request by calling a service, which queries a database, which may call another service — and if the user closes the browser tab halfway through, all of that downstream work becomes wasted effort. Someone needs a way to tell every layer, at the same time: stop, this result is no longer needed.
 
-Context fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+That is exactly what the `context` package provides. A `context.Context` is a small value that carries three things across API boundaries: a cancellation signal, an optional deadline, and a set of request-scoped values. Functions that receive a context can watch for the signal and give up early instead of finishing work nobody is waiting for.
 
-## Key Concepts
+Context matters most in servers and other long-running programs, but the same ideas apply anywhere work can outlive its usefulness: command-line tools that should stop on an interrupt, background jobs with a time budget, and pipelines where one failing stage should shut down the rest.
 
-- Understand the core idea behind context.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What a Context Is
 
-## Example
+A context is created once, usually near the top of an operation, and then passed down through every function call that operation triggers. Each layer can derive a new, more specific child context from the one it received — for example, adding a timeout — and pass that child further down.
+
+Three ideas define how contexts behave:
+
+- **Cancellation:** a context can be cancelled, and every context derived from it is cancelled at the same moment. Cancellation is a one-way, permanent signal; there is no "uncancel".
+- **Deadlines:** a context can carry a point in time after which it is automatically cancelled. A timeout is just a deadline expressed as a duration from now.
+- **Values:** a context can carry a small amount of request-scoped data, such as a request ID, alongside the signal. Section 9 explains why this feature should be used sparingly.
+
+Contexts form a tree. Cancelling a parent cancels all of its children, but cancelling a child never affects its parent or its siblings. That property is what makes context safe to hand out widely: a callee can add its own timeout without being able to cancel the caller's whole operation.
+
+## 2. Starting Points: Background and TODO
+
+Every context tree has a root, and the `context` package provides two ways to create one. They behave identically — neither can be cancelled and neither carries values — but they communicate different intent.
+
+- `context.Background()` is the proper root for a real operation. Use it in `main`, in program initialisation, and at the top level of a request or a test when no parent context exists.
+- `context.TODO()` is a placeholder for code that should receive a context from its caller but does not have one yet. It tells reviewers, and tools such as linters, that the plumbing is unfinished.
+
+Reach for `Background` when your code genuinely starts an operation, and `TODO` when you are refactoring and intend to thread a real context through later. Do not use `TODO` as a permanent shortcut in finished code, because it hides the fact that cancellation cannot reach that code at all.
+
+A server usually does not start from either one: each incoming HTTP request already carries a context, available from `r.Context()`, which is cancelled when the client disconnects. Section 10 shows that pattern.
+
+## 3. The Context API at a Glance
+
+The `Context` type is an interface with four methods:
+
+- `Done` returns a channel that is closed when the context is cancelled. Receiving from it, usually inside a `select`, is how code learns that it should stop. For a context that can never be cancelled, it returns nil.
+- `Err` returns nil while the context is alive. After the `Done` channel is closed, it returns the reason: `context.Canceled` or `context.DeadlineExceeded`.
+- `Deadline` reports the time at which the context will be cancelled, and a boolean that is false when no deadline is set.
+- `Value` returns a request-scoped value stored under a given key, or nil when the key is not present.
+
+Alongside the interface, the package provides constructor functions that derive child contexts from a parent: `context.WithCancel(parent)` returns a child and a cancel function, `context.WithTimeout(parent, duration)` cancels after a duration, `context.WithDeadline(parent, time)` cancels at a specific time, and `context.WithValue(parent, key, value)` carries one key and value pair.
+
+Deriving a child never modifies the parent. If either the parent or the child's own condition ends the child first, the child is cancelled — the earliest signal always wins.
+
+## 4. Cancelling Work with WithCancel
+
+`context.WithCancel` returns a context and the function that cancels it. Whoever creates a cancellable context owns the cancel function and is responsible for calling it.
+
+The example below generates numbers on a channel until its context is cancelled. The main function takes three numbers, cancels the context, and the generator notices and returns, closing the channel so the range loop ends normally.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
+
+func generate(ctx context.Context, out chan<- int) {
+	defer close(out)
+	for n := 1; ; n++ {
+		select {
+		case <-ctx.Done():
+			return
+		case out <- n:
+		}
+	}
+}
 
 func main() {
-	fmt.Println("Hello from Context")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	numbers := make(chan int)
+	go generate(ctx, numbers)
+
+	for n := range numbers {
+		fmt.Println(n)
+		if n == 3 {
+			cancel()
+		}
+	}
+
+	fmt.Println("generator stopped")
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying context to a small project.
+```text
+1
+2
+3
+generator stopped
+```
+
+This output is deterministic: the generator only ever sends the next number when the main function is ready to receive it, and it returns as soon as it observes the cancellation.
+
+One line in that example deserves emphasis: `defer cancel()`. Always call the cancel function returned by `WithCancel`, `WithTimeout`, and `WithDeadline`, even when the context would expire on its own. Until cancel is called, the runtime keeps the child context, its timer if it has one, and its registration in the parent alive. Skipping the call leaks those resources for as long as the parent lives — in a long-running server, that can mean for the life of the process. Deferring the call immediately after creating the context is the idiomatic way to guarantee it happens on every return path, and calling cancel more than once is safe: later calls are ignored.
+
+## 5. Timeouts with WithTimeout
+
+`context.WithTimeout` is the most common constructor in everyday code. It combines `WithDeadline` with a duration, so you can give an operation a budget — two seconds for a database query, say — without computing a clock time yourself.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+func slowOperation(ctx context.Context) error {
+	select {
+	case <-time.After(300 * time.Millisecond):
+		return nil // finished the work
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+
+	err := slowOperation(ctx)
+	fmt.Println("result:", err)
+}
+```
+
+Output:
+
+```text
+result: context deadline exceeded
+```
+
+The operation needs 300 milliseconds but the budget is 100, so the `Done` case wins the `select` and the function reports the context's error instead of a result. In practice the operation would be a real call — an HTTP request, a query, a file transfer — and most libraries in the Go ecosystem accept a context and abandon the underlying work when it is cancelled, not just the waiting.
+
+## 6. Fixed Points in Time with WithDeadline
+
+Use `context.WithDeadline` when the end point is a moment on the clock rather than a duration: the end of a maintenance window, a scheduled cut-off, or a deadline handed to you by an upstream caller.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+func main() {
+	deadline := time.Now().Add(50 * time.Millisecond)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+
+	if d, ok := ctx.Deadline(); ok {
+		fmt.Println("deadline set:", time.Until(d) > 0)
+	}
+
+	select {
+	case <-time.After(200 * time.Millisecond):
+		fmt.Println("work finished")
+	case <-ctx.Done():
+		fmt.Println("stopped:", ctx.Err())
+	}
+}
+```
+
+Output:
+
+```text
+deadline set: true
+stopped: context deadline exceeded
+```
+
+Both lines are deterministic: the deadline is in the future when it is checked, and 50 milliseconds always arrives before 200 milliseconds. `WithTimeout` and `WithDeadline` are equivalent in effect — a timeout is converted into a deadline when the context is created — so choose whichever form matches the information you actually have.
+
+## 7. Listening for Cancellation and Reading the Reason
+
+The listening pattern appears in almost every example on this page: a `select` with a case on the channel returned by `ctx.Done()`. Code that blocks — waiting on a channel, a timer, or a slow operation — should almost always block in a `select` that also watches `Done`, so cancellation interrupts the wait immediately instead of being noticed only after the current step finishes.
+
+Once `Done` is closed, `ctx.Err()` explains why. There are two possible reasons, and telling them apart matters: a caller may retry after a timeout but should not retry work its own caller deliberately cancelled. Compare the error with `errors.Is`, as this program does for both cases:
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+)
+
+func main() {
+	timedOut, cancel1 := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel1()
+	time.Sleep(50 * time.Millisecond)
+	fmt.Println("timeout err:", timedOut.Err())
+	fmt.Println("is DeadlineExceeded:", errors.Is(timedOut.Err(), context.DeadlineExceeded))
+	fmt.Println("is Canceled:", errors.Is(timedOut.Err(), context.Canceled))
+
+	cancelled, cancel2 := context.WithCancel(context.Background())
+	cancel2()
+	fmt.Println("cancel err:", cancelled.Err())
+	fmt.Println("is Canceled:", errors.Is(cancelled.Err(), context.Canceled))
+}
+```
+
+Output:
+
+```text
+timeout err: context deadline exceeded
+is DeadlineExceeded: true
+is Canceled: false
+cancel err: context canceled
+is Canceled: true
+```
+
+This output is deterministic because the program sleeps well past the timeout before checking, and an explicit cancel takes effect immediately. Note that `Err` returns nil while a context is still alive, so only read it after `Done` is closed or after a library reports a context error.
+
+## 8. The Rules for Passing Contexts
+
+A few conventions are followed so consistently in Go code that reviewers treat departures from them as bugs:
+
+- **Context comes first.** A function that accepts a context takes it as its first parameter, named `ctx`, as in a signature such as `func Fetch(ctx context.Context, id int)`. This makes context-aware functions recognisable at a glance.
+- **Do not store a context in a struct.** A context belongs to one operation and one request. Storing it in a struct ties it to the struct's lifetime, so a long-lived object can end up holding a context that was cancelled long ago. Pass the context to each method instead.
+- **Do not pass a nil context.** A nil context will panic when a method is called on it. If you do not have one, pass `context.Background()` — or `context.TODO()` while the plumbing is unfinished.
+- **Derive, do not replace.** When you need a timeout or a value, derive a child from the context you received and pass the child down. Replacing the received context with a fresh `Background` silently cuts the new work off from the caller's cancellation.
+- **Always call cancel.** Every constructor that returns a cancel function expects you to call it, as explained in Section 4.
+
+## 9. Carrying Values with WithValue
+
+`context.WithValue` attaches one key and value pair to a context. It is meant only for data that describes the request itself and must cross API boundaries that cannot take extra parameters: a request ID for logging, a trace identifier, or the authenticated user for the current request.
+
+It is not a general replacement for function parameters. Anything a function needs in order to do its job correctly — a user ID it queries by, a configuration setting, a dependency — should be an explicit parameter, where the compiler can check it. Values hidden in a context are invisible in the function signature, untyped at the call site, and easy to lose when a context is replaced.
+
+Keys need care too. A plain string key is a real hazard: any package can store a value under the same string, and one library can silently overwrite another's entry. Always define your own unexported key type, so collisions with other packages are impossible:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+)
+
+// userIDKey is unexported, so no other package can store
+// or overwrite a value under the same key by accident.
+type userIDKey struct{}
+
+func userID(ctx context.Context) (int, bool) {
+	id, ok := ctx.Value(userIDKey{}).(int)
+	return id, ok
+}
+
+func handle(ctx context.Context) {
+	if id, ok := userID(ctx); ok {
+		fmt.Println("handling request for user", id)
+		return
+	}
+	fmt.Println("no user in context")
+}
+
+func main() {
+	// Bad alternative: a plain string key such as "userID" could
+	// collide with a key chosen by any other package.
+	ctx := context.WithValue(context.Background(), userIDKey{}, 42)
+	handle(ctx)
+	handle(context.Background())
+}
+```
+
+Output:
+
+```text
+handling request for user 42
+no user in context
+```
+
+This output is deterministic. Notice the helper function: wrapping access in a small pair of functions, one to store and one to read, keeps the key type private and gives callers a typed, checked way to use the value.
+
+## 10. Context in an HTTP Handler
+
+On the server side, the request context does the most valuable work of all. It is cancelled when the client disconnects, when the request times out, or when the server shuts the connection down — so a handler that watches it stops spending CPU and database time on answers nobody will read.
+
+The fragment below is part of a larger server file, not a complete program. It assumes the imports for `net/http` and `time` are present at the top of that file:
+
+```go
+// Fragment: a handler method inside a larger HTTP server.
+func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	// Derive a child so this handler also has its own budget.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	results, err := s.search(ctx, r.URL.Query().Get("q"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	renderResults(w, results)
+}
+
+// Fragment: the search itself stops when the context ends.
+func (s *Server) search(ctx context.Context, query string) ([]string, error) {
+	select {
+	case <-time.After(300 * time.Millisecond):
+		return []string{"result for " + query}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+```
+
+Two details matter here. First, the handler starts from `r.Context()`, never from `context.Background()`, so client disconnects propagate into the search. Second, the handler passes the context into the work function rather than checking it once at the start: the cancellation has to reach the code that is actually blocked. When you call libraries — database drivers, HTTP clients, message queues — prefer their context-aware variants, such as a query method whose name ends in `Context`, and pass the same `ctx` through.
+
+## 11. Propagating Cancellation Through a Worker Pipeline
+
+The final example ties everything together: several workers share one context, and a single cancellation stops all of them cleanly. Each worker selects between the shared `Done` channel and the jobs channel, so it exits promptly instead of draining a queue nobody cares about.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+)
+
+func worker(ctx context.Context, id int, jobs <-chan int, wg *sync.WaitGroup) {
+	defer wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			fmt.Printf("worker %d stopped: %v\n", id, ctx.Err())
+			return
+		case job, ok := <-jobs:
+			if !ok {
+				fmt.Printf("worker %d: no more jobs\n", id)
+				return
+			}
+			fmt.Printf("worker %d processed job %d\n", id, job)
+		}
+	}
+}
+
+func main() {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for i := 1; i <= 2; i++ {
+		wg.Add(1)
+		go worker(ctx, i, jobs, &wg)
+	}
+
+	go func() {
+		for job := 1; ; job++ {
+			select {
+			case <-ctx.Done():
+				return
+			case jobs <- job:
+			}
+		}
+	}()
+
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	close(jobs)
+	wg.Wait()
+	fmt.Println("pipeline stopped cleanly")
+}
+```
+
+There is deliberately no fixed output block for this program: how many jobs get processed in 20 milliseconds, and which worker handles each one, depends on scheduling and varies from run to run. What does not vary is the ending — both workers report that they stopped because the context was cancelled, and the final line, `pipeline stopped cleanly`, is always printed last, after `wg.Wait()` confirms every worker has exited. That guaranteed clean shutdown, with no goroutines left behind, is the real result the context is providing.
+
+Wait — one subtlety in that program: after `cancel()` and `close(jobs)`, a worker's `select` can choose either ready case, so an individual worker might report "no more jobs" instead of the cancellation message. Either way it exits, the wait group completes, and the final line still prints last. Cancellation is cooperative and prompt, but `select` chooses randomly among ready cases, and honest code has to be correct for both outcomes.
+
+## 12. Common Mistakes and Pitfalls
+
+- **Forgetting to call cancel.** The most common context bug. It leaks the child context and its timer until the parent ends. Defer the cancel function immediately after creating the context.
+- **Starting from Background inside a request.** Code that builds a fresh `context.Background()` in the middle of handling a request can never be cancelled by that request ending. Derive from the context you received.
+- **Checking the context only once.** Testing `ctx.Err()` at the start of a long loop does nothing when cancellation arrives halfway through. Watch `Done` in a `select` inside the loop, or check the error on every iteration.
+- **Using values for required parameters.** If a function cannot work without a value, that value belongs in the parameter list, not in the context, where a missing key becomes a runtime surprise.
+- **Using string keys with WithValue.** Keys from different packages can collide and overwrite each other. Use a custom unexported type, as in Section 9.
+- **Ignoring the error a library returns.** When a context-aware call fails, its error often wraps `context.Canceled` or `context.DeadlineExceeded`. Check it with `errors.Is` before deciding whether to retry, log, or report the failure.
+- **Assuming cancellation stops everything instantly.** Cancellation is cooperative: it only interrupts code that is actually watching `Done` or using context-aware library calls. A tight loop that never checks will run to completion regardless.
+
+## Summary
+
+- A `context.Context` carries cancellation, deadlines, and request-scoped values across API boundaries, from the top of an operation to its deepest call.
+- Start a tree with `context.Background()` for real work, or `context.TODO()` as a temporary placeholder while plumbing is unfinished.
+- Derive children with `WithCancel`, `WithTimeout`, and `WithDeadline`, and always defer the returned cancel function to avoid leaking resources.
+- Watch the `Done` channel in a `select` so blocked code stops promptly, and use `ctx.Err()` with `errors.Is` to tell `context.Canceled` apart from `context.DeadlineExceeded`.
+- Pass the context as the first parameter named `ctx`; never store it in a struct and never pass nil.
+- Use `WithValue` sparingly, only for request-scoped data, and always with a custom unexported key type — never a plain string.
+- In HTTP servers, start from `r.Context()` so work stops when the client goes away, and pass that context into every layer below the handler.

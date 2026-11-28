@@ -1,38 +1,1035 @@
 ---
 title: "time"
-description: "Learn about time in Go."
+description: "The time package works with moments and lengths of time: reading the clock, doing date arithmetic, formatting and parsing dates, durations, timers, and time zones."
 order: 5
 section: "Go - Standard Library"
-slug: "time"
 ---
 
-time is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Programs deal with time in two completely different ways, and beginners often mix them up. So before we write any code, fix these two ideas in your mind:
 
-## Overview
+1. **A moment** — a point in time. "March 5, 2026, at 10:30 in the morning" is a moment. In Go, a moment is a `time.Time` value.
+2. **A length of time** — how long something lasts. "5 seconds", "2 hours", "90 minutes" are lengths. In Go, a length is a `time.Duration` value.
 
-time fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Think of a calendar and a stopwatch. The calendar tells you *when* something happens (a moment). The stopwatch tells you *how long* it took (a length). The `time` package gives you both tools, and almost everything in this lesson is either a calendar question or a stopwatch question.
 
-## Key Concepts
+Keep asking yourself as we go: *am I working with a moment, or with a length?* That one question will stop most time bugs before they happen.
 
-- Understand the core idea behind time.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Reading the Parts of a Moment
+
+Once you have a moment, you can ask it questions: What year is it? What day of the week? What hour?
+
+In this first example we will use a **fixed moment** — one we create ourselves with `time.Date` — so the output is always the same and you can check your understanding. We will meet the real clock, `time.Now()`, in the next section.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 func main() {
-	fmt.Println("Hello from time")
+	// A fixed moment: 5 March 2026, 10:30:45 in the morning, UTC.
+	t := time.Date(2026, time.March, 5, 10, 30, 45, 0, time.UTC)
+
+	fmt.Println("Year:   ", t.Year())
+	fmt.Println("Month:  ", t.Month())
+	fmt.Println("Day:    ", t.Day())
+	fmt.Println("Hour:   ", t.Hour())
+	fmt.Println("Minute: ", t.Minute())
+	fmt.Println("Second: ", t.Second())
+	fmt.Println("Weekday:", t.Weekday())
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying time to a small project.
+```text
+Year:    2026
+Month:   March
+Day:     5
+Hour:    10
+Minute:  30
+Second:  45
+Weekday: Thursday
+```
+
+Notice three things:
+
+- `Month()` does not give you a number like `3`. It gives you a special `time.Month` value that prints as its name, `March`. (If you need the number, convert it: `int(t.Month())` gives `3`.)
+- `Weekday()` works the same way — it prints the name, `Thursday`. Go worked that out from the date; we never told it.
+- Each question is a **method** on the moment: `t.Year()`, `t.Day()`, and so on. You ask the moment about itself.
+
+The `time.Date` function itself takes eight pieces, in this order:
+
+```go
+time.Date(year, month, day, hour, minute, second, nanosecond, location)
+```
+
+The last two pieces surprise beginners: nanoseconds (billionths of a second — usually just `0`), and the **location** — which time zone the moment belongs to. We will talk about zones in Section 11; for now, `time.UTC` is the safe, neutral choice.
+
+---
+
+## 2. Asking the Real Clock: `time.Now`
+
+Now the real thing. `time.Now()` reads your computer's clock at the moment the line runs and returns the current moment.
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	now := time.Now()
+
+	fmt.Println("Today is", now.Weekday())
+	fmt.Println("The year is", now.Year())
+	fmt.Println("The hour is", now.Hour())
+}
+```
+
+Output (the shape is always this — your output will differ, because it shows *your* date and time):
+
+```text
+Today is Sunday
+The year is 2026
+The hour is 14
+```
+
+Notice that the code is identical in shape to the fixed-date example. That is the point: a `time.Time` is a `time.Time`, whether it came from `time.Now()` or from `time.Date(...)`. Learn the methods once, use them on any moment.
+
+One warning from your teacher: **never write a program, a test, or a tutorial that depends on the exact value of `time.Now()`**. The clock always moves. When you need predictable output, build a fixed moment with `time.Date`, exactly like we did above. That is what this whole lesson does.
+
+---
+
+## 3. Moments as Numbers: Unix Timestamps
+
+Many systems store moments as a single number: the count of seconds since **1 January 1970, UTC** (called the Unix epoch). `time.Unix` turns that number into a moment, and the `Unix()` method turns a moment back into the number.
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	// Build a moment from a Unix timestamp: 0 means the epoch itself.
+	epoch := time.Unix(0, 0).UTC()
+	fmt.Println("The epoch:", epoch)
+
+	// Turn a moment back into numbers.
+	fixed := time.Date(2026, time.March, 5, 10, 30, 45, 0, time.UTC)
+	fmt.Println("Seconds:", fixed.Unix())
+	fmt.Println("Millis: ", fixed.UnixMilli())
+}
+```
+
+Output:
+
+```text
+The epoch: 1970-01-01 00:00:00 +0000 UTC
+Seconds: 1772706645
+Millis:  1772706645000
+```
+
+Notice:
+
+- Printing a moment with no formatting gives you the long form on the first line: date, time, offset from UTC, and zone name.
+- The milliseconds value is exactly the seconds value times 1000 — same moment, finer ruler. There is also `UnixMicro` and `UnixNano` if you ever need them.
+- Timestamps are just numbers, which is why databases and APIs love them: one number, no format arguments, no time zone confusion — the count is always measured from the same UTC starting point.
+
+---
+
+## 4. Lengths of Time: `time.Duration`
+
+Now switch from the calendar to the stopwatch.
+
+A `time.Duration` is a length of time. Under the hood it is a single integer counting **nanoseconds**. That sounds tiny, but it means a Duration can hold anything from a nanosecond up to about 292 years — plenty for real programs.
+
+You almost never write raw nanosecond numbers. Instead, you multiply a number by one of the package's unit constants:
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	fiveSeconds := 5 * time.Second
+	halfMinute := 30 * time.Second
+	lesson := 90 * time.Minute
+
+	fmt.Println(fiveSeconds)
+	fmt.Println(halfMinute)
+	fmt.Println(lesson)
+
+	// Add lengths together — they are just values.
+	fmt.Println("Total:", fiveSeconds+halfMinute)
+}
+```
+
+Output:
+
+```text
+5s
+30s
+1h30m0s
+Total: 35s
+```
+
+Notice a few delightful things:
+
+- Durations **print themselves nicely**. `90 * time.Minute` prints as `1h30m0s`. Go converts to the most readable units automatically.
+- `90 * time.Second` would print as `1m30s` — try it. Multiplying a plain number by a unit is the normal way to build a Duration.
+- The units you can use are `time.Nanosecond`, `time.Microsecond`, `time.Millisecond`, `time.Second`, `time.Minute`, and `time.Hour`. There is no `time.Day` — days are calendar things (a "day" near a daylight-saving change is not always 24 hours), and we will see the calendar-aware tool in Section 6.
+
+A Duration can also answer questions about itself:
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	d := 90*time.Minute + 30*time.Second
+
+	fmt.Println("As hours:  ", d.Hours())
+	fmt.Println("As minutes:", d.Minutes())
+	fmt.Println("As seconds:", d.Seconds())
+	fmt.Println("Rounded:   ", d.Round(time.Minute))
+	fmt.Println("Cut off:   ", d.Truncate(time.Minute))
+}
+```
+
+Output:
+
+```text
+As hours:   1.5083333333333333
+As minutes: 90.5
+As seconds: 5430
+Rounded:    1h31m0s
+Cut off:    1h30m0s
+```
+
+Notice the difference between the last two lines — teachers love this pair:
+
+- `Round` goes to the **nearest** unit: 90 minutes 30 seconds is exactly halfway, and Go rounds halves up, giving `1h31m0s`.
+- `Truncate` simply **chops off** the leftover: `1h30m0s`.
+
+Both throw the small part away in different ways. Remember: round = nearest, truncate = chop.
+
+---
+
+## 5. Reading a Duration from Text: `ParseDuration`
+
+Programs often receive lengths as text — from a config file, a command-line flag, or a user. `"1h30m"` is much friendlier to type than a nanosecond count. `time.ParseDuration` translates such text into a Duration.
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	d, err := time.ParseDuration("1h30m")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	fmt.Println("Parsed:", d)
+	fmt.Println("In seconds:", d.Seconds())
+
+	fast, _ := time.ParseDuration("300ms")
+	fmt.Println("Fast:", fast)
+
+	// A bad string gives an error — and a zero duration.
+	bad, err := time.ParseDuration("soon")
+	fmt.Println("Bad value:", bad)
+	fmt.Println("Bad error:", err)
+}
+```
+
+Output:
+
+```text
+Parsed: 1h30m0s
+In seconds: 5400
+Fast: 300ms
+Bad value: 0s
+Bad error: time: invalid duration "soon"
+```
+
+Notice the pattern — you have seen it before with `strconv`: the function returns **two** values, the result and an error. If the text is not a valid duration, the result is `0s` and the error tells you why. Always check the error; a silent `0s` timeout in a real program means "no waiting at all", which is rarely what you wanted.
+
+The letters you can use are `ns`, `us`, `ms`, `s`, `m`, and `h`. You can combine them (`"1h30m"`, `"2m45s"`) and use decimals (`"1.5h"`).
+
+Where is this used in real life? Timeouts. Imagine a program that reads its settings from a config file:
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	// A user typed this in a config file.
+	timeoutText := "250ms"
+
+	timeout, err := time.ParseDuration(timeoutText)
+	if err != nil {
+		fmt.Println("Bad timeout in config:", err)
+		return
+	}
+
+	fmt.Println("We will wait at most:", timeout)
+}
+```
+
+Output:
+
+```text
+We will wait at most: 250ms
+```
+
+Small, but this is exactly how real servers read settings like `timeout = 250ms`.
+
+---
+
+## 6. Doing Arithmetic with Moments
+
+Moments support two kinds of arithmetic, and keeping them apart is the whole lesson of this section:
+
+- **Moment + length = moment** (the `Add` method)
+- **Moment − moment = length** (the `Sub` method)
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	start := time.Date(2026, time.March, 5, 10, 30, 0, 0, time.UTC)
+
+	// Add: 2 hours 15 minutes later.
+	later := start.Add(2*time.Hour + 15*time.Minute)
+	fmt.Println("Later: ", later)
+
+	// Add a negative length to go backwards.
+	earlier := start.Add(-45 * time.Minute)
+	fmt.Println("Earlier:", earlier)
+
+	// Sub: how long between two moments? A Duration.
+	diff := later.Sub(start)
+	fmt.Println("Between:", diff)
+}
+```
+
+Output:
+
+```text
+Later:  2026-03-05 12:45:00 +0000 UTC
+Earlier: 2026-03-05 09:45:00 +0000 UTC
+Between: 2h15m0s
+```
+
+Notice that `Add` does not change `start` — it returns a **new** moment. Moments are values; the original stays untouched, just like strings in Go.
+
+### The calendar-aware way: `AddDate`
+
+Adding `24 * time.Hour` moves the clock forward exactly 24 hours. But "one month from now" is not a fixed number of hours — months have different lengths. For calendar thinking, use `AddDate(years, months, days)`:
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	birthday := time.Date(2026, time.March, 5, 10, 30, 0, 0, time.UTC)
+
+	fmt.Println("Next year:  ", birthday.AddDate(1, 0, 0))
+	fmt.Println("Next month: ", birthday.AddDate(0, 1, 0))
+	fmt.Println("In 10 days: ", birthday.AddDate(0, 0, 10))
+	fmt.Println("Yesterday:  ", birthday.AddDate(0, 0, -1))
+}
+```
+
+Output:
+
+```text
+Next year:   2027-03-05 10:30:00 +0000 UTC
+Next month:  2026-04-05 10:30:00 +0000 UTC
+In 10 days:  2026-03-15 10:30:00 +0000 UTC
+Yesterday:   2026-03-04 10:30:00 +0000 UTC
+```
+
+Teacher's rule of thumb:
+
+- Counting **clock time** (timeouts, delays, "in 90 minutes") → `Add` with a Duration.
+- Counting **calendar time** (birthdays, billing dates, "same day next month") → `AddDate`.
+
+---
+
+## 7. Comparing Moments
+
+Which moment came first? Moments answer with three methods: `Before`, `After`, and `Equal`. They read almost like English:
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	morning := time.Date(2026, time.March, 5, 9, 0, 0, 0, time.UTC)
+	evening := time.Date(2026, time.March, 5, 18, 0, 0, 0, time.UTC)
+
+	fmt.Println("Morning before evening?", morning.Before(evening))
+	fmt.Println("Evening after morning? ", evening.After(morning))
+	fmt.Println("Are they equal?        ", morning.Equal(evening))
+	fmt.Println("Morning equals itself? ", morning.Equal(morning))
+}
+```
+
+Output:
+
+```text
+Morning before evening? true
+Evening after morning?  true
+Are they equal?         false
+Morning equals itself?  true
+```
+
+Now a teacher's warning, and it is an important one: **do not compare moments with `==`**.
+
+Why? A `time.Time` carries more than the moment itself — it also remembers *which clock reading* it came from (values from `time.Now()` carry a hidden "monotonic" stopwatch reading) and *which location* it was expressed in. Two values can describe the exact same moment yet fail `==` because their hidden extras differ. The `Equal` method compares only the moment itself, which is what you almost always mean. Use `Before`, `After`, and `Equal` — always.
+
+---
+
+## 8. Formatting: Turning a Moment into Text
+
+Sooner or later you must *show* a moment to a human: `2026-03-05` is friendly; the default print is not. The `Format` method turns a moment into text using a **layout** — and Go's layout system is famous, because it works in a way no other language chose.
+
+Here is the idea. Most languages use codes like `YYYY-MM-DD`. Go instead says: *show me an example of what you want, using one special reference moment.* The reference moment is:
+
+```text
+Mon Jan 2 15:04:05 2006
+```
+
+That looks arbitrary until you count, teacher-style. Write the pieces in order — month **1**, day **2**, hour **3**, minute **4**, second **5**, year **6**, zone **7**:
+
+```text
+01/02 03:04:05PM '06 -0700
+```
+
+1, 2, 3, 4, 5, 6, 7. That is the memory trick: the reference time is just the numbers 1 to 7 wearing a date costume. When you write a layout, you are not writing your date — you are writing the *reference* date in the *shape* you want.
+
+So if you want `2026-03-05`, your layout is the reference date in that shape: `"2006-01-02"` (year-month-day, from the reference: 2006, 01, 02).
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	t := time.Date(2026, time.March, 5, 10, 30, 45, 0, time.UTC)
+
+	fmt.Println(t.Format("2006-01-02"))
+	fmt.Println(t.Format("02 Jan 2006"))
+	fmt.Println(t.Format("15:04"))
+	fmt.Println(t.Format("Monday, 2 January 2006"))
+	fmt.Println(t.Format("3:04PM"))
+}
+```
+
+Output:
+
+```text
+2026-03-05
+05 Mar 2026
+10:30
+Thursday, 5 March 2026
+10:30AM
+```
+
+Notice:
+
+- `15` in a layout means "hour in 24-hour form" (because the reference hour is 15). `3` means "hour in 12-hour form", and then you usually add `PM`.
+- `January` (full name) and `Jan` (short name) both come from the reference month. Same for `Monday` and `Mon`.
+- The parts of your layout that are *not* pieces of the reference moment are copied through as decoration — the commas, spaces, and dashes above.
+
+Writing layouts by hand is error-prone, so for common shapes the package gives you ready-made **layout constants**. The most important one is `time.RFC3339` — the standard format used by APIs and JSON:
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	t := time.Date(2026, time.March, 5, 10, 30, 45, 0, time.UTC)
+
+	fmt.Println(t.Format(time.RFC3339))
+	fmt.Println(t.Format(time.Kitchen))
+	fmt.Println(t.Format(time.ANSIC))
+	fmt.Println(t.Format(time.DateOnly))
+	fmt.Println(t.Format(time.TimeOnly))
+}
+```
+
+Output:
+
+```text
+2026-03-05T10:30:45Z
+10:30AM
+Thu Mar  5 10:30:45 2026
+2026-03-05
+10:30:45
+```
+
+Notice `Kitchen` — yes, that is really its name; it prints like a kitchen wall clock, `10:30AM`. And notice the double space in the ANSIC line before the `5`: that layout pads a one-digit day with a space. Details like that are exactly why using the constants beats typing layouts from memory.
+
+---
+
+## 9. Parsing: Turning Text into a Moment
+
+Formatting and parsing are mirror images. `time.Parse` takes a layout and a text value, and rebuilds the moment — using the *same* reference-time layouts.
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	// Parse with a hand-written layout.
+	t, err := time.Parse("2006-01-02", "2026-03-05")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	fmt.Println("Parsed:", t)
+	fmt.Println("Weekday:", t.Weekday())
+
+	// Parse a standard API timestamp with the constant.
+	api, err := time.Parse(time.RFC3339, "2026-03-05T10:30:45Z")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	fmt.Println("API time:", api.Hour(), "o'clock")
+}
+```
+
+Output:
+
+```text
+Parsed: 2026-03-05 00:00:00 +0000 UTC
+Weekday: Thursday
+API time: 10 o'clock
+```
+
+Notice:
+
+- The layout and the value must **match in shape**. The layout `"2006-01-02"` expects year-month-day, so `"2026-03-05"` fits. Feed it `"05/03/2026"` instead and you get an error like `parsing time "05/03/2026" as "2006-01-02": cannot parse ...` — Go is telling you the shapes disagree.
+- A date-only layout gives midnight (`00:00:00`) — no time was in the text, so the time part is zero.
+- Text with no zone information is assumed to be UTC.
+
+The most common beginner bug in this whole lesson lives here: writing the layout using *your* date (`"2026-03-05"`) instead of the *reference* date (`"2006-01-02"`). If your formatted output always literally says 2026-03-05 no matter what date you feed in — that is the bug. We will meet it again in Common Mistakes.
+
+---
+
+## 10. Measuring How Long Something Took
+
+Back to the stopwatch. The idiom for timing code is three lines, and you will see it in every Go codebase:
+
+```go
+start := time.Now()
+// ... do the work ...
+elapsed := time.Since(start)
+```
+
+`time.Since(t)` is simply shorthand for `time.Now().Sub(t)` — moment minus moment, giving a Duration, exactly as Section 6 promised.
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	start := time.Now()
+
+	// Pretend to work: sleep for a quarter of a second.
+	time.Sleep(250 * time.Millisecond)
+
+	elapsed := time.Since(start)
+	fmt.Println("The work took about:", elapsed.Round(time.Millisecond))
+}
+```
+
+Output (the shape is always this — your output will differ slightly, because it measures *your* machine; it will be a little over 250ms):
+
+```text
+The work took about: 250ms
+```
+
+Notice we rounded to the nearest millisecond for display. The raw value would be something like `251.483291ms` — true, but noisy for a human reader. Timing numbers are measurements, not exact answers; treat their last digits as weather, not gospel.
+
+---
+
+## 11. Waiting: Sleep, Timer, and Ticker
+
+Three tools make a program wait or repeat. They differ in one question: *wait once, or repeat forever?*
+
+**`time.Sleep`** pauses the current goroutine. It is the simplest tool and the right one for "just wait a bit":
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	fmt.Println("Ready...")
+	time.Sleep(1 * time.Second)
+	fmt.Println("Go!")
+}
+```
+
+Output (with a one-second pause between the lines):
+
+```text
+Ready...
+Go!
+```
+
+**`time.Timer`** waits once, then sends a moment on a channel. Programs use timers together with channels and `select` (you met those in the Concurrency section) to say "give up if this takes too long":
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	timer := time.NewTimer(100 * time.Millisecond)
+
+	fmt.Println("Waiting for the timer...")
+	<-timer.C // this line blocks until the timer fires
+	fmt.Println("Timer fired!")
+}
+```
+
+Output (after a short pause):
+
+```text
+Waiting for the timer...
+Timer fired!
+```
+
+**`time.Ticker`** repeats: it sends a moment on its channel again and again, until you tell it to stop. Think of a metronome.
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop() // always stop a ticker when you are done
+
+	count := 0
+	for range ticker.C {
+		count++
+		fmt.Println("Tick", count)
+		if count == 3 {
+			break
+		}
+	}
+	fmt.Println("Done ticking")
+}
+```
+
+Output (one line every 100ms, then the program ends):
+
+```text
+Tick 1
+Tick 2
+Tick 3
+Done ticking
+```
+
+Notice the *count* is completely predictable — 1, 2, 3 — even though real clock time is involved. And notice `defer ticker.Stop()`: a ticker keeps ticking and holding resources until it is stopped, so stopping it is not politeness, it is correctness. In a long-running server, a forgotten ticker is a slow leak.
+
+Teacher's summary of the trio: **Sleep** = pause me. **Timer** = remind me once. **Ticker** = remind me again and again.
+
+---
+
+## 12. Time Zones: The Same Moment, Different Clocks
+
+A moment is a moment everywhere on Earth — but every place *names* it differently. When it is 10:30 in the morning in UTC, it is already 16:30 (4:30 PM) in Dhaka, which is 6 hours ahead.
+
+A `time.Time` carries a **location** that says how to name it. Two locations are built in and always available: `time.UTC` and `time.Local` (your computer's own zone). The `In` method shows the same moment through another zone's clock:
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	// One fixed moment, named in UTC.
+	moment := time.Date(2026, time.March, 5, 10, 30, 0, 0, time.UTC)
+
+	// Dhaka is UTC+06:00 all year. A fixed zone is a simple,
+	// always-available way to model that.
+	dhaka := time.FixedZone("BST", 6*60*60)
+
+	fmt.Println("In UTC:  ", moment.Format("15:04"))
+	fmt.Println("In Dhaka:", moment.In(dhaka).Format("15:04"))
+
+	// Same moment? Equal says yes — only the naming changed.
+	fmt.Println("Same moment?", moment.Equal(moment.In(dhaka)))
+}
+```
+
+Output:
+
+```text
+In UTC:   10:30
+In Dhaka: 16:30
+Same moment? true
+```
+
+Notice the last line, because it surprises everyone the first time: converting a zone does **not** create a different moment. `In` only changes how the moment is displayed and how its `Hour()` and friends answer. The moment itself — the point on the timeline — is untouched.
+
+For real named zones like `"Asia/Dhaka"` or `"America/New_York"`, there is `time.LoadLocation("Asia/Dhaka")`. One caution from experience: `LoadLocation` reads the system's time zone database, which a minimal container or a machine without that database may not have — then it returns an error. That is why this lesson uses `FixedZone` for its example: it works everywhere, always. (Programs that must carry the database with them can import `_ "time/tzdata"`.)
+
+---
+
+## 13. Rounding Moments: `Round` and `Truncate` on Time
+
+Durations are not the only things you can round. Moments can be rounded too — useful when you want "the start of the current hour" for a report or a cache key.
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	t := time.Date(2026, time.March, 5, 10, 30, 45, 0, time.UTC)
+
+	fmt.Println("Original:      ", t)
+	fmt.Println("Truncated hour:", t.Truncate(time.Hour))
+	fmt.Println("Rounded hour:  ", t.Round(time.Hour))
+	fmt.Println("Truncated day: ", t.Truncate(24 * time.Hour))
+}
+```
+
+Output:
+
+```text
+Original:       2026-03-05 10:30:45 +0000 UTC
+Truncated hour: 2026-03-05 10:00:00 +0000 UTC
+Rounded hour:   2026-03-05 11:00:00 +0000 UTC
+Truncated day:  2026-03-05 00:00:00 +0000 UTC
+```
+
+Notice:
+
+- `Truncate(time.Hour)` chops 10:30:45 down to 10:00:00. `Round(time.Hour)` goes to the *nearest* hour — 10:30:45 is past the halfway mark, so it rounds up to 11:00:00.
+- `Truncate(24 * time.Hour)` gives midnight **UTC**. Be careful: time truncation counts in UTC, so for moments in other zones "truncate to the day" does not necessarily give local midnight. For a local calendar day, prefer building it directly: `time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())`.
+
+---
+
+## Common Mistakes
+
+### Mistake 1: Writing the layout with your own date
+
+```go
+// Wrong: this layout is the student's date, not the reference date.
+t.Format("2026-03-05")
+```
+
+**Why it is wrong:** `Format` does not know what 2026 or 03 "mean" in your layout — it only recognises pieces of the *reference* moment (2006, Jan, 2, 15, 04, 05). Your layout contains none of them, so it is copied out literally, unchanged, for every date you ever format.
+
+**The fix:** always build layouts from the reference moment:
+
+```go
+t.Format("2006-01-02") // year-month-day, for any date
+```
+
+### Mistake 2: Comparing moments with `==`
+
+```go
+// Risky:
+if start == end {
+	fmt.Println("same")
+}
+```
+
+**Why it is wrong:** `==` compares everything inside the value, including the hidden monotonic clock reading that `time.Now()` values carry and the location details. Two values for the same moment can be unequal under `==`.
+
+**The fix:** use the methods designed for the job — `start.Equal(end)`, `start.Before(end)`, `start.After(end)`.
+
+### Mistake 3: Ignoring the error from `Parse` or `ParseDuration`
+
+```go
+// Dangerous:
+d, _ := time.ParseDuration(userText)
+deadline := time.Now().Add(d) // if userText was bad, d is 0 — no wait at all
+```
+
+**Why it is wrong:** on failure these functions return the zero value (`0s`, or the zero time) *plus* an error. Throwing the error away with `_` turns a user's typo into silent wrong behaviour.
+
+**The fix:** check the error, every time:
+
+```go
+d, err := time.ParseDuration(userText)
+if err != nil {
+	// tell the user their input was bad, and stop
+}
+```
+
+### Mistake 4: Expecting a `time.Day` constant
+
+```go
+// Does not compile:
+tomorrow := time.Now().Add(1 * time.Day)
+```
+
+**Why it is wrong:** there is deliberately no `Day` (or `Week`, or `Month`) among the Duration constants, because calendar units are not fixed lengths — a day with a daylight-saving change has 23 or 25 hours.
+
+**The fix:** for clock arithmetic use `24 * time.Hour`; for calendar arithmetic use `AddDate(0, 0, 1)`. Choose based on what you *mean*: 24 hours later, or the same clock time tomorrow?
+
+### Mistake 5: Forgetting to stop a Ticker
+
+```go
+// Leaky:
+ticker := time.NewTicker(time.Second)
+for range ticker.C {
+	// ... runs for as long as the loop runs,
+	// and the ticker itself is never released
+}
+```
+
+**Why it is wrong:** a ticker keeps firing and holding resources until `Stop` is called. In a server that creates a ticker per request, forgetting `Stop` leaks one ticker per request, for the life of the process.
+
+**The fix:**
+
+```go
+ticker := time.NewTicker(time.Second)
+defer ticker.Stop()
+```
+
+---
+
+## Practice Exercises
+
+Try these yourself before opening the solutions. All of them use fixed dates, so your output should match the solutions exactly.
+
+**Exercise 1 — Parts of a day.** Create the moment 25 December 2026, 18:45:30 UTC. Print its weekday, its month name, and its day of the month, each on its own line with a label.
+
+**Exercise 2 — Reminder arithmetic.** A course starts on 1 January 2027, 09:00 UTC. A reminder must be sent exactly 3 days and 2 hours before it starts. Print the reminder moment using `Add` and a negative Duration.
+
+**Exercise 3 — How long is the film?** A film starts at 19:15 and ends at 21:50 on 5 March 2026 (UTC). Use `Sub` to print how long it lasts.
+
+**Exercise 4 — Format it three ways.** Take the moment 14 July 2026, 08:05:09 UTC and print it as: (a) `2026-07-14`, (b) `14 Jul 2026`, (c) with the `time.Kitchen` layout.
+
+**Exercise 5 — Parse and add.** Parse the text `"2026-03-05"` with the layout `"2006-01-02"`, then use `AddDate` to print the same day one month later, formatted back as `2006-01-02`.
+
+### Solutions
+
+**Solution 1:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	t := time.Date(2026, time.December, 25, 18, 45, 30, 0, time.UTC)
+
+	fmt.Println("Weekday:", t.Weekday())
+	fmt.Println("Month:  ", t.Month())
+	fmt.Println("Day:    ", t.Day())
+}
+```
+
+Output:
+
+```text
+Weekday: Friday
+Month:   December
+Day:     25
+```
+
+**Solution 2:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	start := time.Date(2027, time.January, 1, 9, 0, 0, 0, time.UTC)
+	reminder := start.Add(-(3*24*time.Hour + 2*time.Hour))
+
+	fmt.Println("Course:  ", start)
+	fmt.Println("Reminder:", reminder)
+}
+```
+
+Output:
+
+```text
+Course:   2027-01-01 09:00:00 +0000 UTC
+Reminder: 2026-12-29 07:00:00 +0000 UTC
+```
+
+**Solution 3:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	start := time.Date(2026, time.March, 5, 19, 15, 0, 0, time.UTC)
+	end := time.Date(2026, time.March, 5, 21, 50, 0, 0, time.UTC)
+
+	fmt.Println("The film lasts:", end.Sub(start))
+}
+```
+
+Output:
+
+```text
+The film lasts: 2h35m0s
+```
+
+**Solution 4:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	t := time.Date(2026, time.July, 14, 8, 5, 9, 0, time.UTC)
+
+	fmt.Println(t.Format("2006-01-02"))
+	fmt.Println(t.Format("02 Jan 2006"))
+	fmt.Println(t.Format(time.Kitchen))
+}
+```
+
+Output:
+
+```text
+2026-07-14
+14 Jul 2026
+8:05AM
+```
+
+**Solution 5:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	t, err := time.Parse("2006-01-02", "2026-03-05")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	next := t.AddDate(0, 1, 0)
+	fmt.Println(next.Format("2006-01-02"))
+}
+```
+
+Output:
+
+```text
+2026-04-05
+```
+
+---
+
+## Summary
+
+- The package has two stars: **`time.Time`** (a moment — the calendar) and **`time.Duration`** (a length — the stopwatch). Knowing which one you are holding is half the lesson.
+- Get moments from `time.Now()`, `time.Date(...)`, `time.Unix(...)`, or `time.Parse(...)`.
+- Ask a moment about itself with methods: `Year`, `Month`, `Day`, `Hour`, `Weekday`, and friends.
+- Build lengths by multiplying units: `90 * time.Second` prints as `1m30s`. A Duration is an integer count of nanoseconds, and `Hours()`, `Minutes()`, `Seconds()` convert it back to bigger units.
+- `time.ParseDuration("1h30m")` turns text into a Duration — and its error matters, because failure quietly gives you `0s`.
+- Arithmetic: `Add` moves a moment by a length, `Sub` gives the length between two moments, and `AddDate` does calendar-aware jumps (next month, next year).
+- Compare with `Before`, `After`, and `Equal` — never with `==`, which can be fooled by hidden clock and location details.
+- Formatting and parsing use **layouts built from the reference moment** — `Mon Jan 2 15:04:05 2006`, the 1-2-3-4-5-6-7 date. Prefer the ready-made constants (`time.RFC3339`, `time.DateOnly`, `time.Kitchen`) when one fits.
+- Measure work with `start := time.Now()` and `time.Since(start)`; wait with `Sleep` (once, simply), `Timer` (once, on a channel), and `Ticker` (repeatedly — and always `Stop` it).
+- Zones change how a moment is *named*, not the moment itself: `In` re-names it, and `Equal` still says the moment is the same.
+
+You now control both the calendar and the stopwatch. The next topic is the **os** package — where your program steps out of itself and starts talking to the operating system: files, folders, arguments, and environment variables.

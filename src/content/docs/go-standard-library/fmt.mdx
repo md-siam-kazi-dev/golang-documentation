@@ -1,25 +1,19 @@
 ---
 title: "fmt"
-description: "Learn about fmt in Go."
+description: "The fmt package is how Go programs print output and read input, with format verbs that control exactly how values appear as text."
 order: 1
 section: "Go - Standard Library"
-slug: "fmt"
 ---
 
-fmt is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Think of `fmt` as the **mouth and ears** of your program. When your program wants to talk to you, it uses `fmt` to print text on the screen. When it wants to listen, it uses `fmt` to read what you type. The name is short for **format**, and almost every Go program imports it.
 
-## Overview
+We will build up slowly: simple printing first, then formatting, building strings, reading input, and finally teaching our own types to print themselves nicely.
 
-fmt fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+---
 
-## Key Concepts
+## 1. Your First Print
 
-- Understand the core idea behind fmt.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
-
-## Example
+The simplest function is `fmt.Println`. The `ln` stands for **line** — it prints your values, then moves to a new line.
 
 ```go
 package main
@@ -27,12 +21,670 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from fmt")
+	fmt.Println("Hello, Go!")
+	fmt.Println("I am learning fmt.")
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying fmt to a small project.
+```text
+Hello, Go!
+I am learning fmt.
+```
+
+`Println` can print several values at once, and it puts a **space between them** automatically:
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	name := "Siam"
+	age := 21
+	fmt.Println("Name:", name, "Age:", age)
+	fmt.Println(10, 20, 30)
+}
+```
+
+Output:
+
+```text
+Name: Siam Age: 21
+10 20 30
+```
+
+See the difference? We did not type the spaces between `10`, `20`, and `30` — `Println` added them for us.
+
+---
+
+## 2. Print, Println, and Printf — Three Brothers
+
+Beginners often mix these three up, so let us compare them carefully.
+
+| Function | Spaces between values? | Newline at the end? | Uses format verbs like `%d`? |
+|----------|------------------------|---------------------|------------------------------|
+| `Print` | Only between two non-strings | No | No |
+| `Println` | Yes, always | Yes | No |
+| `Printf` | No, you control everything | No, add `\n` yourself | Yes |
+
+Watch what happens with `Print`:
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Print("Hello")
+	fmt.Print("World")
+	fmt.Println()
+	fmt.Print(1, 2)
+	fmt.Println()
+	fmt.Print("a", "b")
+}
+```
+
+Output:
+
+```text
+HelloWorld
+1 2
+ab
+```
+
+Read this slowly: `"Hello"` and `"World"` ran together because `Print` adds **no space between two strings** and no newline. `Print(1, 2)` printed `1 2` — `Print` *does* add a space when **neither** value is a string. And we called `fmt.Println()` with nothing inside just to move to a new line.
+
+Now `Printf`, the most powerful of the three. It uses a **format string** with placeholders called **verbs**:
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	name := "Siam"
+	age := 21
+	fmt.Printf("My name is %s and I am %d years old.\n", name, age)
+}
+```
+
+Output:
+
+```text
+My name is Siam and I am 21 years old.
+```
+
+Notice two things: `%s` was replaced by `"Siam"` and `%d` by `21` — the values fill the verbs **in order**. And we wrote `\n` ourselves: `Printf` never adds a newline for you.
+
+> **Teacher's rule:** Use `Println` for quick, simple output. Use `Printf` when you need control over exactly how things look.
+
+---
+
+## 3. The Format Verbs
+
+Verbs are the heart of `Printf`. Each verb says *"put a value here, and show it this way."*
+
+| Verb | Meaning | Works with |
+|------|---------|------------|
+| `%v` | The value in its default format | Anything |
+| `%+v` | Like `%v`, but shows struct field names | Structs |
+| `%#v` | A Go-syntax representation of the value | Anything |
+| `%T` | The **type** of the value | Anything |
+| `%d` | Decimal integer | Integers |
+| `%s` | String | Strings |
+| `%f` | Decimal floating-point number | Floats |
+| `%t` | Boolean (`true` / `false`) | Booleans |
+| `%c` | The character with this code | Integers, runes |
+| `%x` | Hexadecimal | Integers, strings, bytes |
+| `%q` | A safely quoted string | Strings |
+| `%%` | A literal percent sign | Nothing — prints `%` |
+
+Do not try to memorize the whole table today. We will meet each verb with an example.
+
+### 3.1 The general verbs: %v, %+v, %#v, %T
+
+When you are not sure which verb to use, `%v` is your friend — it prints any value in a sensible default way.
+
+```go
+package main
+
+import "fmt"
+
+type Person struct {
+	Name string
+	Age  int
+}
+
+func main() {
+	p := Person{Name: "Siam", Age: 21}
+	fmt.Printf("%%v:  %v\n", p)
+	fmt.Printf("%%+v: %+v\n", p)
+	fmt.Printf("%%#v: %#v\n", p)
+	fmt.Printf("%%T:  %T\n", p)
+}
+```
+
+Output:
+
+```text
+%v:  {Siam 21}
+%+v: {Name:Siam Age:21}
+%#v: main.Person{Name:"Siam", Age:21}
+%T:  main.Person
+```
+
+See the difference? `%v` shows just the values. `%+v` adds the field names — very helpful when debugging. `%#v` shows the value the way you would write it in Go code. `%T` ignores the value and shows the **type**. (And `%%` is how you print a real `%` sign — more on that below.)
+
+### 3.2 Numbers and booleans: %d, %f, %t
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Printf("Integer: %d\n", 42)
+	fmt.Printf("Float:   %f\n", 3.5)
+	fmt.Printf("Boolean: %t\n", true)
+	fmt.Printf("Boolean: %t\n", 10 > 5)
+}
+```
+
+Output:
+
+```text
+Integer: 42
+Float:   3.500000
+Boolean: true
+Boolean: true
+```
+
+Notice that `%f` prints **six digits after the decimal point** by default: `3.500000`. That is usually more than we want — Section 4 will fix it.
+
+### 3.3 Strings and characters: %s, %q, %c, %x
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Printf("String: %s\n", "Go")
+	fmt.Printf("Quoted: %q\n", "Go")
+	fmt.Printf("Quoted: %q\n", "Hello\nWorld")
+	fmt.Printf("Char:   %c\n", 65)
+	fmt.Printf("Char:   %c\n", 'A')
+	fmt.Printf("Hex:    %x\n", 255)
+	fmt.Printf("Hex:    %x\n", "Go")
+	fmt.Printf("Score:  %d%%\n", 95)
+}
+```
+
+Output:
+
+```text
+String: Go
+Quoted: "Go"
+Quoted: "Hello\nWorld"
+Char:   A
+Char:   A
+Hex:    ff
+Hex:    476f
+Score:  95%
+```
+
+Three new ideas here: `%q` wraps the string in quotes and shows special characters like `\n` as visible text instead of starting a new line — perfect for debugging strings. `%c` prints a **character**, and the number `65` is the code for the letter `A`, so both lines print `A`. `%x` prints hexadecimal: `255` becomes `ff`, and `"Go"` becomes the hex codes of its bytes, `47` for `G` and `6f` for `o`. And the last line shows `%%`: a single `%` starts a verb, so a real percent sign must be written twice.
+
+## 4. Width and Precision — Making Output Line Up
+
+Real programs print tables, receipts, and reports where columns must line up. `fmt` lets you control the **width** (how much space a value takes) and the **precision** (digits after the decimal point), using the pattern `%[width][.precision]verb`.
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Printf("[%5d]\n", 42)
+	fmt.Printf("[%-5d]\n", 42)
+	fmt.Printf("[%05d]\n", 42)
+	fmt.Printf("[%5d]\n", 123456)
+}
+```
+
+Output:
+
+```text
+[   42]
+[42   ]
+[00042]
+[123456]
+```
+
+Check each line like a teacher: `%5d` means "use **at least 5 spaces**" — `42` is 2 characters, so 3 spaces are added on the left. `%-5d` left-aligns, so the spaces go on the right. `%05d` pads with **zeros** instead — handy for invoice numbers. And width is only a *minimum*: `123456` is already 6 characters, so nothing is cut off.
+
+For floats, `.2` in `%.2f` means "exactly **2 digits** after the decimal point", and the value is rounded, not just cut:
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Printf("%.2f\n", 3.14159)
+	fmt.Printf("%.2f\n", 3.14567)
+	fmt.Printf("[%8.2f]\n", 3.14)
+	fmt.Printf("[%-8.2f]\n", 3.14)
+}
+```
+
+Output:
+
+```text
+3.14
+3.15
+[    3.14]
+[3.14    ]
+```
+
+Notice `3.14567` was **rounded up** to `3.15`. And `%8.2f` combines both ideas: 2 decimal digits, with the whole value padded to a width of 8. Now a small price list that actually lines up:
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Printf("%-10s %8s\n", "Item", "Price")
+	fmt.Printf("%-10s %8.2f\n", "Apple", 1.5)
+	fmt.Printf("%-10s %8.2f\n", "Banana", 0.75)
+	fmt.Printf("%-10s %8.2f\n", "Mango", 12.0)
+}
+```
+
+Output:
+
+```text
+Item          Price
+Apple          1.50
+Banana         0.75
+Mango         12.00
+```
+
+The names are left-aligned in a width of 10, the prices right-aligned in a width of 8 with 2 decimals. That is how real receipts are made.
+
+---
+
+## 5. Sprintf, Fprintf, and Errorf
+
+### 5.1 Building a string with Sprintf
+
+Sometimes you do not want to print right away — you want to **build a string** and use it later. `Sprintf` works exactly like `Printf`, but instead of printing, it **returns** the finished string:
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	message := fmt.Sprintf("%s is %d years old.", "Siam", 21)
+	fmt.Println(message)
+	fmt.Println("Length:", len(message))
+}
+```
+
+Output:
+
+```text
+Siam is 21 years old.
+Length: 21
+```
+
+See? `Sprintf` printed nothing by itself. It handed us the string, and *we* decided what to do with it.
+
+### 5.2 Writing somewhere else with Fprintf
+
+`Fprintf` is `Printf` with a destination — its first argument is **where** to write. A common destination is `os.Stderr`, the special stream for error messages:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	fmt.Println("Program started.")
+	fmt.Fprintf(os.Stderr, "Error: %s\n", "file not found")
+	fmt.Println("Program finished.")
+}
+```
+
+Output (the error line goes to the error stream, but you still see it in the terminal):
+
+```text
+Program started.
+Error: file not found
+Program finished.
+```
+
+The same function writes into files — you will meet that in the file-handling lessons. Remember the pattern: `Fprintf(destination, format, values...)`.
+
+### 5.3 Making errors with Errorf
+
+`Errorf` is `Sprintf` for errors: it returns an `error` value. The special verb `%w` **wraps** another error inside yours, adding context without losing the original:
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+)
+
+var errFileNotFound = errors.New("file not found")
+
+func loadFile() error {
+	return fmt.Errorf("loadFile failed: %w", errFileNotFound)
+}
+
+func main() {
+	err := loadFile()
+	fmt.Println(err)
+	fmt.Println("Was it the file problem?", errors.Is(err, errFileNotFound))
+}
+```
+
+Output:
+
+```text
+loadFile failed: file not found
+Was it the file problem? true
+```
+
+Because `%w` kept the original error inside, `errors.Is` could still recognise it. You will practise this more in the Error Handling lesson.
+
+---
+
+## 6. Reading Input with Scan
+
+Printing is only half of the conversation. The scanning functions mirror the printing ones: `Scan` reads space-separated values, `Scanln` stops at the end of the line, and `Scanf` reads using a format string — `Printf` in reverse.
+
+One important idea first: scanning must **change** your variables, so you pass the **address** of each variable using `&`. Think of it as giving `fmt` the location of the box, so it can put the typed value inside.
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	var name string
+	var age int
+
+	fmt.Print("Enter your name and age: ")
+	fmt.Scan(&name, &age)
+
+	fmt.Printf("Hello %s, you are %d years old.\n", name, age)
+}
+```
+
+If the user types `Siam 21` and presses Enter, the run looks like this:
+
+```text
+Enter your name and age: Siam 21
+Hello Siam, you are 21 years old.
+```
+
+Notice that `Scan` figured out the types by itself: the first word went into the string `name`, the number into the int `age`. And here is `Scanf`, which describes the expected shape:
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	var day, month, year int
+
+	fmt.Print("Enter date (dd mm yyyy): ")
+	fmt.Scanf("%d %d %d", &day, &month, &year)
+
+	fmt.Printf("Day: %d, Month: %d, Year: %d\n", day, month, year)
+}
+```
+
+If the user types `15 8 2026`, the output is:
+
+```text
+Enter date (dd mm yyyy): 15 8 2026
+Day: 15, Month: 8, Year: 2026
+```
+
+---
+
+## 7. Teaching Your Type to Print Itself: Stringer
+
+Remember how a struct prints by default — `{Siam 21}`. That is fine for debugging, but not very friendly. Here is the lovely part: if your type has a method called `String()` that returns a `string`, `fmt` will **use your method** whenever it prints your value. A type with a `String()` method implements the **Stringer** interface — you never declare this anywhere, you just write the method:
+
+```go
+package main
+
+import "fmt"
+
+type Person struct {
+	Name string
+	Age  int
+}
+
+func (p Person) String() string {
+	return fmt.Sprintf("%s (%d years old)", p.Name, p.Age)
+}
+
+func main() {
+	p := Person{Name: "Siam", Age: 21}
+	fmt.Println(p)
+	fmt.Printf("Person: %v\n", p)
+}
+```
+
+Output:
+
+```text
+Siam (21 years old)
+Person: Siam (21 years old)
+```
+
+See what happened? We never called `p.String()` ourselves — `fmt` noticed the method and used it automatically. (And notice the method itself uses `Sprintf`: the tools from this lesson, working together.)
+
+---
+
+## 8. Common Mistakes
+
+Every student makes these. Look at them now, so you recognise them in your own code later.
+
+**Mistake 1: using verbs with `Println`.** `Println` does not understand verbs — it prints them literally:
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("Age: %d", 21)
+}
+```
+
+Output:
+
+```text
+Age: %d 21
+```
+
+**Fix:** when your text contains a verb, use `Printf` — `fmt.Printf("Age: %d\n", 21)`.
+
+**Mistake 2: forgetting an argument.** This line:
+
+```go
+fmt.Printf("Age: %d\n")
+```
+
+Output:
+
+```text
+Age: %!d(MISSING)
+```
+
+Do not panic when you see `%!d(MISSING)` — Go is not broken. It is saying: *"you promised me a number for `%d`, but gave me nothing."* **Fix:** pass one value for every verb, in order.
+
+**Mistake 3: the wrong type for the verb.** This line:
+
+```go
+fmt.Printf("Age: %d\n", "hello")
+```
+
+Output:
+
+```text
+Age: %!d(string=hello)
+```
+
+Again, Go is helping you: this means *"`%d` needs an integer, but you gave me the string `hello`."* **Fix:** match the verb to the value — and when in doubt, `%v` accepts anything.
+
+**Mistake 4: forgetting the newline with `Printf`.** Two calls like `fmt.Printf("Hello")` and `fmt.Printf("World")` print `HelloWorld` on one line. **Fix:** end the format string with `\n`.
+
+**Mistake 5: forgetting the `&` when scanning.** `fmt.Scan(name)` gives `fmt` a copy it cannot change. **Fix:** pass the address — `fmt.Scan(&name)`.
+
+---
+
+## 9. Practice Exercises
+
+Try each exercise yourself before looking at the solutions. That struggle is where the learning happens.
+
+1. Using one `Printf` call, print `Rakib is 25 years old and lives in Dhaka.` — using variables for the name, age, and city.
+2. A product costs `19.9`. Print it as `Price: 19.90`, with exactly two digits after the decimal point.
+3. Print the roll numbers 7, 42, and 105 as three-digit codes with leading zeros: `007`, `042`, `105`.
+4. Use `Sprintf` (not `Printf`) to build the string `10 + 20 = 30` from the numbers 10 and 20, store it in a variable, then print the variable.
+5. Ask the user for their name with `Scan`, then greet them: `Welcome, <name>!`.
+
+### Solutions
+
+**Solution 1:**
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	name := "Rakib"
+	age := 25
+	city := "Dhaka"
+	fmt.Printf("%s is %d years old and lives in %s.\n", name, age, city)
+}
+```
+
+Output:
+
+```text
+Rakib is 25 years old and lives in Dhaka.
+```
+
+**Solution 2:**
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	price := 19.9
+	fmt.Printf("Price: %.2f\n", price)
+}
+```
+
+Output:
+
+```text
+Price: 19.90
+```
+
+**Solution 3:**
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	fmt.Printf("%03d\n", 7)
+	fmt.Printf("%03d\n", 42)
+	fmt.Printf("%03d\n", 105)
+}
+```
+
+Output:
+
+```text
+007
+042
+105
+```
+
+**Solution 4:**
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	a, b := 10, 20
+	result := fmt.Sprintf("%d + %d = %d", a, b, a+b)
+	fmt.Println(result)
+}
+```
+
+Output:
+
+```text
+10 + 20 = 30
+```
+
+**Solution 5:**
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	var name string
+	fmt.Print("What is your name? ")
+	fmt.Scan(&name)
+	fmt.Printf("Welcome, %s!\n", name)
+}
+```
+
+If the user types `Siam`, the run looks like this:
+
+```text
+What is your name? Siam
+Welcome, Siam!
+```
+
+---
+
+## Summary
+
+- `fmt` is your program's mouth and ears: printing with `Print`, `Println`, `Printf`, and reading with `Scan`, `Scanln`, `Scanf`.
+- `Println` adds spaces and a newline; `Print` adds almost nothing; `Printf` gives full control through a format string — but you must add `\n` yourself.
+- Verbs: `%v` for anything, `%d` integers, `%s` strings, `%f` floats, `%t` booleans, `%q` quoted strings, `%T` types, `%%` for a literal `%`.
+- Width and precision shape your output: `%5d`, `%-5d`, `%05d`, `%.2f`, `%8.2f`.
+- `Sprintf` builds a string, `Fprintf` writes to a chosen destination like `os.Stderr`, and `Errorf` with `%w` wraps errors without losing them.
+- Scanning functions need addresses: `fmt.Scan(&name)`.
+- Give your type a `String()` method and `fmt` will use it automatically — that is the Stringer interface.
+- Strange output like `%!d(MISSING)` or `%!d(string=hello)` is Go telling you exactly what went wrong with your verbs.
+
+You can now control how your program talks. The next topic is **Strings** — the `strings` package, Go's toolbox for searching, cutting, joining, and transforming text.

@@ -1,36 +1,518 @@
 ---
 title: "strings"
-description: "Learn about strings in Go."
+description: "The strings package is Go's toolbox for working with text: searching, trimming, splitting, joining, replacing, comparing, and building strings efficiently."
 order: 2
 section: "Go - Standard Library"
-slug: "strings"
 ---
 
-## Overview
+Think of the `strings` package as a toolbox for text. Almost everything you want to do to a string — search inside it, cut it into pieces, clean up its edges, change its case, glue pieces back together — there is a tool in this box for it. You import it with `import "strings"`.
 
-strings fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+One idea before we start: **strings in Go are immutable**. No function in this package ever changes the string you give it. Every function returns a *new* string (or a number, or a boolean). If you want to keep the result, you must save it into a variable. We will build up slowly, one tool at a time.
 
-## Key Concepts
+## 1. Searching: Contains and ContainsAny
 
-- Understand the core idea behind strings.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
-
-## Example
+The most common question you ask about a string is: "does it contain this piece?" That is `strings.Contains`. Its cousin `ContainsAny` asks a slightly different question: "does it contain *any of these characters*?"
 
 ```go
 package main
-
-import "fmt"
-
+import (
+	"fmt"
+	"strings"
+)
 func main() {
-	fmt.Println("Hello from strings")
+	fmt.Println(strings.Contains("golang", "go"))      // the piece "go" is there
+	fmt.Println(strings.Contains("golang", "java"))    // the piece "java" is not
+	fmt.Println(strings.ContainsAny("golang", "xyz"))  // none of x, y, z appear
+	fmt.Println(strings.ContainsAny("golang", "aeiou")) // vowels do appear
+	fmt.Println(strings.ContainsAny("team", "i"))      // there is no "i" in "team"
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying strings to a small project.
+```text
+true
+false
+false
+true
+false
+```
+
+Two things to notice. The search is **case-sensitive**: `"Go"` and `"go"` are different pieces (we fix that in the Common Mistakes section). And the last line is a famous trap — there really is no letter "i" in "team".
+
+## 2. Checking the Start and the End: HasPrefix and HasSuffix
+
+Sometimes you do not care about the middle of a string, only how it *starts* or *ends*. A prefix is the beginning, a suffix is the ending:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	fmt.Println(strings.HasPrefix("golang", "go"))
+	fmt.Println(strings.HasPrefix("golang", "lang"))
+	fmt.Println(strings.HasSuffix("golang", "lang"))
+	fmt.Println(strings.HasSuffix("golang", "go"))
+	fmt.Println(strings.HasSuffix("main.go", ".go"))
+}
+```
+
+Output:
+
+```text
+true
+false
+true
+false
+true
+```
+
+These two are very handy in real life — checking that a file name ends with `.go`, or that a web address starts with `https`.
+
+## 3. Finding Positions and Counting: Index, LastIndex, Count
+
+`Contains` tells you *whether* a piece is there. `Index` tells you *where*: it returns the position (counting from 0) of the first match — or **-1** when there is no match. That -1 means "not found", and you must always check for it before using the result. `LastIndex` gives the last match, and `Count` tells you how many times a piece appears:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	fmt.Println(strings.Index("golang", "lang"))     // g=0, o=1, l=2
+	fmt.Println(strings.Index("golang", "x"))        // not found
+	fmt.Println(strings.Index("go go go", "go"))     // first match
+	fmt.Println(strings.LastIndex("go go go", "go")) // last match
+	fmt.Println(strings.Count("cheese", "e"))
+	fmt.Println(strings.Count("aaaa", "aa")) // matches never overlap
+}
+```
+
+Output:
+
+```text
+2
+-1
+0
+6
+3
+2
+```
+
+Look at the last line carefully. `"aaaa"` contains `"aa"` only **2** times, not 3, because after a match is counted, counting continues *after* those characters.
+
+## 4. Changing Case: ToUpper, ToLower, ToTitle
+
+`ToUpper` makes every letter capital, `ToLower` makes every letter small:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	name := "GoLang"
+	fmt.Println(strings.ToUpper(name))
+	fmt.Println(strings.ToLower(name))
+	fmt.Println(name) // the original did not change
+}
+```
+
+Output:
+
+```text
+GOLANG
+golang
+GoLang
+```
+
+See the third line? The original `name` is still `"GoLang"` — lesson one again: these functions hand you a new string, they never change the old one. To keep the change, save it: `name = strings.ToUpper(name)`.
+
+There is also `ToTitle`, which is almost the same as `ToUpper` but follows special Unicode title-case rules for a few characters; you will rarely need it. And you may meet `strings.Title`, which turns `"go is fun"` into `"Go Is Fun"`. Know that `Title` is **deprecated** — the Go team recommends the `cases` package from `golang.org/x/text` instead, because correct word-casing depends on the language. Fine to recognise in old code; do not reach for it in new code.
+
+## 5. Cleaning the Edges: TrimSpace, Trim, TrimPrefix, TrimSuffix
+
+Real-world text is messy: users type extra spaces, files end with new lines. `TrimSpace` removes all whitespace (spaces, tabs, new lines) from both ends. `Trim` removes any characters from a *set* you give it. `TrimPrefix` and `TrimSuffix` remove one exact piece from the start or end:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	fmt.Printf("[%s]\n", strings.TrimSpace("   hello go   \n"))
+	fmt.Println(strings.Trim("!!hello!!", "!"))
+	fmt.Println(strings.TrimLeft("!!hello!!", "!"))
+	fmt.Println(strings.TrimPrefix("golang", "go"))
+	fmt.Println(strings.TrimSuffix("golang", "lang"))
+	fmt.Println(strings.TrimPrefix("golang", "java")) // no match: unchanged
+}
+```
+
+Output:
+
+```text
+[hello go]
+hello
+hello!!
+lang
+go
+golang
+```
+
+Notice three things. Trimming only cleans the *edges* — the space inside "hello go" survives. The cutset given to `Trim` is a set of single characters, not a word: `Trim` removes every `!` at the edges, while `TrimPrefix` removes the exact piece `"go"`. And when the prefix is not there, the string simply comes back unchanged — no error. (`TrimRight` exists too; it cleans only the right edge, like `TrimLeft` does for the left.)
+
+## 6. Cutting into Pieces: Split
+
+`Split` cuts a string into a slice of smaller strings, cutting wherever it finds a separator. Here it takes apart a line of comma-separated values (CSV), the format a lot of real data arrives in:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	fmt.Println(strings.Split("a,b,c", ","))
+	line := "Siam,21,Dhaka"
+	fields := strings.Split(line, ",")
+	fmt.Println("Name:", fields[0], "| Age:", fields[1], "| City:", fields[2])
+}
+```
+
+Output:
+
+```text
+[a b c]
+Name: Siam | Age: 21 | City: Dhaka
+```
+
+## 7. Split with a Limit, and Fields
+
+`SplitN` takes one extra number — the maximum number of pieces. The last piece keeps the rest of the string, unsplit. `Fields` is a favourite for messy human-typed text: it splits on *any run of whitespace* (spaces, tabs, new lines) and ignores leading and trailing whitespace completely:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	fmt.Println(strings.SplitN("a,b,c,d", ",", 2)) // at most 2 pieces
+	words := strings.Fields("  go   is\t fun  ")
+	fmt.Println(words, len(words))
+}
+```
+
+Output:
+
+```text
+[a b,c,d]
+[go is fun] 3
+```
+
+Compare `Fields` with `Split(text, " ")` on the same messy input: `Split` would produce empty strings for every extra space. When the separator is "whitespace, however much of it", `Fields` is the right tool.
+
+## 8. Gluing Pieces Together: Join
+
+`Join` is the opposite of `Split`. It joins a slice of strings into one, placing a separator *between* the pieces — never at the start or the end:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	words := []string{"go", "is", "fun"}
+	fmt.Println(strings.Join(words, " "))
+	fmt.Println(strings.Join(words, "-"))
+	fmt.Println(strings.Join(words, ""))
+}
+```
+
+Output:
+
+```text
+go is fun
+go-is-fun
+goisfun
+```
+
+## 9. Replacing Text: Replace and ReplaceAll
+
+`ReplaceAll` swaps every occurrence of a piece for something else. `Replace` does the same job but takes a count: how many replacements to make at most. A count of -1 means "all of them", exactly like `ReplaceAll`:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	fmt.Println(strings.ReplaceAll("go go go", "go", "golang"))
+	fmt.Println(strings.Replace("go go go", "go", "golang", 1))
+	fmt.Println(strings.Replace("go go go", "go", "golang", -1))
+}
+```
+
+Output:
+
+```text
+golang golang golang
+golang go go
+golang golang golang
+```
+
+Use `Replace` when only the first match (or first few) should change, and `ReplaceAll` for the everyday "change them all" case.
+
+## 10. Comparing: Compare and EqualFold
+
+`Compare` compares two strings alphabetically and returns -1, 0, or 1. `EqualFold` answers a friendlier question: "are these equal, *ignoring case*?" — perfect for checking user input like "yes", "Yes", or "YES":
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	fmt.Println(strings.Compare("apple", "banana")) // apple comes first
+	fmt.Println(strings.Compare("go", "go"))
+	fmt.Println(strings.EqualFold("Go", "go"))
+	fmt.Println(strings.EqualFold("Go", "Java"))
+}
+```
+
+Output:
+
+```text
+-1
+0
+true
+false
+```
+
+Honestly, for plain equality you will usually just write `a == b` — Go supports the normal comparison operators on strings. `Compare` exists mainly for sorting-style code that expects a -1/0/1 answer, and `EqualFold` is the one you will actually reach for.
+
+## 11. Repeating, and Building Strings in Loops
+
+`Repeat` gives you a string repeated a number of times — handy for separator lines. The second half of this example teaches an important performance lesson:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	fmt.Println(strings.Repeat("go", 3))
+	fmt.Println(strings.Repeat("-", 10))
+	var b strings.Builder
+	for i := 0; i < 3; i++ {
+		b.WriteString("go")
+	}
+	fmt.Println(b.String(), b.Len())
+}
+```
+
+Output:
+
+```text
+gogogo
+----------
+gogogo 6
+```
+
+Why the `Builder`? You *can* build a string with `s += "go"` in a loop, but strings are immutable, so every `+=` creates a brand-new string and copies everything built so far. A `strings.Builder` instead collects the pieces in a buffer and creates the final string only when you call `String()`. Its zero value is ready to use — `var b strings.Builder` is all you need. Rule of thumb: `+` for a couple of strings, `Builder` inside loops.
+
+## 12. Many Swaps at Once: NewReplacer and Map
+
+`NewReplacer` takes pairs of old/new strings and performs all the swaps in a single pass, so the swaps cannot interfere with each other. Build it once, reuse it on many strings. `Map` is different: it walks a string one rune at a time and builds a new string from whatever your function returns for each rune — here, a tiny "secret code" that shifts every letter one step forward:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	r := strings.NewReplacer("cat", "dog", "brown", "black")
+	fmt.Println(r.Replace("the brown cat sat"))
+	shift := func(r rune) rune { return r + 1 }
+	fmt.Println(strings.Map(shift, "go"))
+}
+```
+
+Output:
+
+```text
+the black dog sat
+hp
+```
+
+Both replacer swaps happened together, and in the `Map` example `g` became `h` and `o` became `p`. If your `Map` function returns a negative value, that rune is dropped from the result entirely.
+
+One small extra: `strings.Clone` returns a fresh copy of a string, as in `s := strings.Clone("hello")`. You rarely need it — mainly when a tiny substring is keeping a very large original string alive in memory, and cloning the small piece lets the big one be freed.
+
+## 13. Common Mistakes
+
+Every learner hits these. Read them now and save yourself the debugging later.
+
+**Mistake 1: forgetting that the original never changes.** This code prints `go`, not `GO`:
+
+```go
+s := "go"
+strings.ToUpper(s) // the new string is created... and thrown away
+fmt.Println(s)
+```
+
+`ToUpper` *returns* a new string; it does not change `s`. Save the result: `s = strings.ToUpper(s)`.
+
+**Mistake 2: using an Index result without checking for -1.** Here `i` is -1, and slicing with it crashes the program:
+
+```go
+s := "golang"
+i := strings.Index(s, "x") // -1: "x" is not there
+fmt.Println(s[i:])          // PANIC: slice bounds out of range
+```
+
+Always check first: `if i := strings.Index(s, "x"); i >= 0` — and handle the "not found" case in the `else`.
+
+**Mistake 3: expecting Split of an empty string to give zero pieces.** In fact `len(strings.Split("", ","))` is **1**, not 0: you get a slice holding one empty string, `[""]`. If your code counts pieces, guard against empty input first.
+
+**Mistake 4: being surprised that search is case-sensitive.** `strings.Contains("Golang", "go")` is `false` — the capital `G` means lowercase `"go"` is genuinely not in there. When case should not matter, lowercase both sides first: `strings.Contains(strings.ToLower("Golang"), "go")` is `true`. (For equality checks, `EqualFold` does this job more cleanly.)
+
+## 14. Practice Exercises
+
+Try these yourself before looking at the solutions.
+
+1. **Vowel counter.** Count how many vowels are in `"documentation is fun"`. (Hint: use `Count` once per vowel and add the results.)
+2. **File check.** Given the file name `"report.PDF"`, print whether it starts with `"report"`, and whether it ends with `".pdf"` — the second check should succeed even though the extension is capitalised.
+3. **Clean the input.** Turn the messy input `"  go,is,fun  "` into the single string `"go is fun"`. (Hint: trim, split, then join.)
+4. **Censor.** Replace every `"bad"` in `"a bad, bad example"` with `"good"`.
+5. **Separator line.** Print a line of 20 `=` characters, then the word `MENU`, using `Repeat`.
+
+### Solutions
+
+Exercise 1 — the vowels are o, u, e, a, i, o in "documentation" (6), plus 1 in "is" and 1 in "fun":
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	total := 0
+	for _, v := range []string{"a", "e", "i", "o", "u"} {
+		total += strings.Count("documentation is fun", v)
+	}
+	fmt.Println(total)
+}
+```
+
+Output:
+
+```text
+8
+```
+
+Exercise 2:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	name := "report.PDF"
+	fmt.Println(strings.HasPrefix(name, "report"))
+	fmt.Println(strings.HasSuffix(strings.ToLower(name), ".pdf"))
+}
+```
+
+Output:
+
+```text
+true
+true
+```
+
+Exercise 3:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	parts := strings.Split(strings.TrimSpace("  go,is,fun  "), ",")
+	fmt.Println(strings.Join(parts, " "))
+}
+```
+
+Output:
+
+```text
+go is fun
+```
+
+Exercise 4:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	fmt.Println(strings.ReplaceAll("a bad, bad example", "bad", "good"))
+}
+```
+
+Output:
+
+```text
+a good, good example
+```
+
+Exercise 5:
+
+```go
+package main
+import (
+	"fmt"
+	"strings"
+)
+func main() {
+	fmt.Println(strings.Repeat("=", 20))
+	fmt.Println("MENU")
+}
+```
+
+Output:
+
+```text
+====================
+MENU
+```
+
+## Summary
+
+- The `strings` package is a toolbox for text, and its functions never modify the original string — they return new values, so save the result.
+- Searching: `Contains`, `ContainsAny`, `HasPrefix`, `HasSuffix`, `Index`, `LastIndex`, and `Count`. `Index` returns -1 when there is no match — always check for it.
+- Case: `ToUpper` and `ToLower` do the everyday work; `EqualFold` compares ignoring case; `Title` is deprecated in favour of the `cases` package.
+- Trimming: `TrimSpace` for whitespace, `Trim` for a set of characters, `TrimPrefix` and `TrimSuffix` for one exact piece.
+- Cutting and gluing: `Split`, `SplitN`, and `Fields` take strings apart; `Join` puts them back together.
+- Replacing: `ReplaceAll` for everything, `Replace` for a limited count, `NewReplacer` for many swaps in one pass, and `Map` to transform every rune.
+- Building: use `+` for a couple of strings and `strings.Builder` inside loops; `Repeat` multiplies a string and `Clone` makes an independent copy.
+
+Next, we look at **strconv** — the package that converts strings to numbers and back, which you will need the moment you start reading real user input.

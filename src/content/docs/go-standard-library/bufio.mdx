@@ -1,36 +1,834 @@
 ---
 title: "bufio"
-description: "Learn about bufio in Go."
+description: "The bufio package adds a memory buffer around readers and writers, making line-by-line reading, peeking ahead, and fast buffered writing simple in Go."
 order: 8
 section: "Go - Standard Library"
-slug: "bufio"
 ---
 
-## Overview
+On the last pages you learned that programs talk to the outside world through readers and writers. There is one problem hiding in that story: talking to the outside world is **slow**. Every read from a file or the keyboard is a trip to the operating system, and trips cost time.
 
-bufio fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Imagine you need to carry water from a well to your house. You could carry it one spoonful at a time — thousands of tiny trips. Or you could take a **bucket**, fill it once, and pour out spoonfuls at home. The bucket does not change the water. It just makes far fewer trips necessary.
 
-## Key Concepts
+That bucket is exactly what the `bufio` package gives your program. `bufio` wraps a reader or writer and adds a **buffer**: a small piece of memory (4,096 bytes by default) that holds data in between. Reads fill the bucket once and serve many small requests from it. Writes collect in the bucket and go out in one big trip when the bucket is full — or when you say so.
 
-- Understand the core idea behind bufio.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Wrapping a Reader or Writer
+
+You create a buffered reader by handing any `io.Reader` to `bufio.NewReader`, and a buffered writer by handing any `io.Writer` to `bufio.NewWriter`:
+
+```go
+reader := bufio.NewReader(someReader) // now reads are buffered
+writer := bufio.NewWriter(someWriter) // now writes are buffered
+```
+
+The wrapped reader or writer still works exactly like before — it just has a bucket attached. If you want a bigger or smaller bucket, use `bufio.NewReaderSize` or `bufio.NewWriterSize` with a size in bytes. The default of 4096 is fine for almost everything, so you will rarely need them.
+
+Everything in this lesson uses readers and writers you already know — strings, byte buffers, files, and the keyboard — so every example runs anywhere.
+
+---
+
+## 2. Reading with bufio.Reader
+
+### Your first buffered read
+
+`ReadString` reads until it finds a character you name — usually `'\n'`, the newline. That makes it perfect for reading text line by line:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"bufio"
+	"fmt"
+	"strings"
+)
 
 func main() {
-	fmt.Println("Hello from bufio")
+	r := bufio.NewReader(strings.NewReader("Hello, buffered world!\nSecond line\n"))
+
+	line1, _ := r.ReadString('\n')
+	line2, _ := r.ReadString('\n')
+
+	fmt.Print(line1)
+	fmt.Print(line2)
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying bufio to a small project.
+```text
+Hello, buffered world!
+Second line
+```
+
+Notice that we used `fmt.Print`, not `Println`. `ReadString` **keeps** the newline character at the end of what it reads, so the line already knows how to end itself. Remember this — it becomes a common mistake later.
+
+### Reading lines in a loop until EOF
+
+Real input has many lines, so we loop. The loop ends when `ReadString` returns the error `io.EOF` (end of file). But be careful: the last line may arrive **together with** the EOF error if it has no trailing newline. Always use the text first, *then* check the error:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	r := bufio.NewReader(strings.NewReader("one\ntwo\nthree")) // no newline after "three"
+
+	for {
+		line, err := r.ReadString('\n')
+		fmt.Printf("line: %q\n", line)
+		if err == io.EOF {
+			break
+		}
+	}
+}
+```
+
+Output:
+
+```text
+line: "one\n"
+line: "two\n"
+line: "three"
+```
+
+Notice the last line: `"three"` came back with the EOF error at the same time. If your loop checked the error *before* using the line, that last line would be lost. Use the data first, then react to the error.
+
+Two close relatives worth knowing: `ReadBytes('\n')` does the same job but returns a `[]byte` instead of a string, and `ReadLine` reads a line *without* the newline — it also returns an `isPrefix` flag that is `true` when a line was so long it did not fit in the buffer and you are only seeing its first piece:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	r := bufio.NewReader(strings.NewReader("hello\nworld\n"))
+
+	for i := 0; i < 2; i++ {
+		line, isPrefix, _ := r.ReadLine()
+		fmt.Printf("line: %q (isPrefix: %v)\n", line, isPrefix)
+	}
+}
+```
+
+Output:
+
+```text
+line: "hello" (isPrefix: false)
+line: "world" (isPrefix: false)
+```
+
+---
+
+## 3. Peeking: Look Without Taking
+
+Sometimes you want to see what is coming next *before* deciding what to do — like reading the first word of a letter to know who it is for. `Peek` returns the next bytes **without consuming them**, so the next read sees the very same bytes again:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	r := bufio.NewReader(strings.NewReader("HelloWorld"))
+
+	peeked, _ := r.Peek(5)
+	fmt.Println("peeked:", string(peeked))
+	fmt.Println("bytes waiting in the bucket:", r.Buffered())
+
+	rest, _ := io.ReadAll(r)
+	fmt.Println("then read:", string(rest))
+}
+```
+
+Output:
+
+```text
+peeked: Hello
+bytes waiting in the bucket: 10
+then read: HelloWorld
+```
+
+Notice two things. First, after peeking at `"Hello"`, the full read still returns `"HelloWorld"` — peeking changed nothing. Second, `Buffered()` told us 10 bytes were sitting in the bucket: the reader filled its buffer from the string once, and now serves everything from memory. That is the bucket doing its job. (Its partner, `Available()`, reports how much free space is left in the buffer.)
+
+---
+
+## 4. Writing with bufio.Writer — and the Magic Word Flush
+
+Now the writing side, and the single most important idea on this page. When you write to a `bufio.Writer`, your data goes into the bucket — **not** to the destination. It only travels when the bucket fills up or when you call `Flush()`. Watch the destination before and after:
+
+```go
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+)
+
+func main() {
+	var buf bytes.Buffer
+	w := bufio.NewWriter(&buf)
+
+	w.WriteString("Hello, buffer!")
+
+	fmt.Printf("before Flush: %q\n", buf.String())
+
+	w.Flush()
+
+	fmt.Printf("after Flush:  %q\n", buf.String())
+}
+```
+
+Output:
+
+```text
+before Flush: ""
+after Flush:  "Hello, buffer!"
+```
+
+See the difference? Before `Flush()`, the destination buffer is completely **empty**, even though we "wrote" the text. The words were still sitting in the bucket. `Flush()` poured them out.
+
+Make this a habit, the same way `defer file.Close()` became a habit on the os page:
+
+```go
+w := bufio.NewWriter(file)
+defer w.Flush() // pour the bucket out when we are done
+```
+
+`Flush` returns an error, so in careful code you check it: `if err := w.Flush(); err != nil { ... }`. If the disk fills up mid-write, `Flush` is often where you find out.
+
+---
+
+## 5. Writing a File with bufio.Writer
+
+Let us use the writer on a real file. We create a temporary file, write three lines into it through the buffer, flush, close — then read the whole file back to prove what landed:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+)
+
+func main() {
+	file, _ := os.CreateTemp("", "bufio-writer-*.txt")
+	defer os.Remove(file.Name()) // clean up afterwards
+
+	w := bufio.NewWriter(file)
+	w.WriteString("line one\n")
+	w.WriteString("line two\n")
+	w.WriteString("line three\n")
+	w.Flush()
+	file.Close()
+
+	content, _ := os.ReadFile(file.Name())
+	fmt.Print(string(content))
+}
+```
+
+Output:
+
+```text
+line one
+line two
+line three
+```
+
+Notice the order of operations at the end: **flush first, then close**. Closing the file while data still sits in the bucket would throw that data away — the bucket belongs to `bufio`, not to the file.
+
+---
+
+## 6. bufio.Scanner: The Easy Way to Read Piece by Piece
+
+`bufio.Reader` is powerful, but for the most common job — reading input **one line at a time** — there is an even friendlier tool: `bufio.Scanner`. You give it a reader, then call `Scan()` in a loop; each call gives you the next piece (called a *token*) through `Text()`:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	scanner := bufio.NewScanner(strings.NewReader("apple\nbanana\ncherry\n"))
+
+	count := 0
+	for scanner.Scan() {
+		count++
+		fmt.Printf("%d: %s\n", count, scanner.Text())
+	}
+	fmt.Println("Total lines:", count)
+}
+```
+
+Output:
+
+```text
+1: apple
+2: banana
+3: cherry
+Total lines: 3
+```
+
+Notice how pleasant this is compared to the `ReadString` loop: no EOF handling, and `Text()` gives you the line **without** the newline — the scanner trims it for you.
+
+### Scanning words instead of lines
+
+A scanner decides what a "piece" is using a *split function*. The default is `bufio.ScanLines`. Switch to `bufio.ScanWords` and the same loop now walks word by word:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	scanner := bufio.NewScanner(strings.NewReader("the quick brown fox"))
+	scanner.Split(bufio.ScanWords)
+
+	count := 0
+	for scanner.Scan() {
+		count++
+		fmt.Println(scanner.Text())
+	}
+	fmt.Println("Words:", count)
+}
+```
+
+Output:
+
+```text
+the
+quick
+brown
+fox
+Words: 4
+```
+
+There are also ready-made split functions `bufio.ScanBytes` and `bufio.ScanRunes`, and you can write your own split function if your pieces are separated by something unusual, like commas.
+
+### When a line is too long: the 64 KB limit
+
+A scanner has one limit you must know about: by default it refuses tokens longer than about 64 KB. A single very long line makes `Scan()` stop and `scanner.Err()` explain why. Watch it happen — and then fix it by giving the scanner a bigger buffer with `Buffer`:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	longLine := strings.Repeat("x", 70000)
+
+	s1 := bufio.NewScanner(strings.NewReader(longLine))
+	fmt.Println("default scan:", s1.Scan())
+	fmt.Println("error:", s1.Err())
+
+	s2 := bufio.NewScanner(strings.NewReader(longLine))
+	s2.Buffer(make([]byte, 1024), 1024*1024) // start small, allow up to 1 MB
+	fmt.Println("with big buffer:", s2.Scan(), "length:", len(s2.Text()))
+}
+```
+
+Output:
+
+```text
+default scan: false
+error: bufio.Scanner: token too long
+with big buffer: true length: 70000
+```
+
+Notice the lesson hiding here: the first scanner did not crash — it quietly stopped. Only checking `Err()` revealed the problem. **Always check `scanner.Err()` after your scan loop.** A loop that ends can mean "finished" or "gave up", and `Err()` is how you tell the difference (`nil` means finished cleanly).
+
+---
+
+## 7. Scanning a Real File, Line by Line
+
+Scanners shine on real files — log files, data files, anything line-shaped. Here we create a small file, then count its lines with a scanner, exactly like the loop above:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+)
+
+func main() {
+	file, _ := os.CreateTemp("", "bufio-lines-*.txt")
+	defer os.Remove(file.Name())
+
+	file.WriteString("first line\nsecond line\nthird line\nfourth line\n")
+	file.Close()
+
+	opened, _ := os.Open(file.Name())
+	defer opened.Close()
+
+	count := 0
+	scanner := bufio.NewScanner(opened)
+	for scanner.Scan() {
+		count++
+	}
+	fmt.Println("Lines in file:", count)
+	fmt.Println("Scanner error:", scanner.Err())
+}
+```
+
+Output:
+
+```text
+Lines in file: 4
+Scanner error: <nil>
+```
+
+This pattern — open, scan, count or process, check `Err()` — is one of the most-used shapes in all of Go programming. You will write it many times.
+
+---
+
+## 8. Reading Runes, and Reading from the Keyboard
+
+### ReadRune
+
+A buffered reader can also read one Unicode character (a *rune*) at a time. `ReadRune` returns the rune and its size in bytes — a good way to *see* that some characters take more than one byte:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	r := bufio.NewReader(strings.NewReader("aé"))
+
+	for i := 0; i < 2; i++ {
+		ch, size, _ := r.ReadRune()
+		fmt.Printf("rune: %c, size: %d\n", ch, size)
+	}
+}
+```
+
+Output:
+
+```text
+rune: a, size: 1
+rune: é, size: 2
+```
+
+The letter `a` costs 1 byte; `é` costs 2. The buffer made this tiny one-character-at-a-time reading cheap — without it, each rune would be its own trip to the source.
+
+### Reading a line from the user
+
+The same `ReadString` you used on strings works on the keyboard — just wrap `os.Stdin`. This is the standard way to ask a user a question:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strings"
+)
+
+func main() {
+	reader := bufio.NewReader(os.Stdin)
+
+	fmt.Print("What is your name? ")
+	name, _ := reader.ReadString('\n')
+	name = strings.TrimSpace(name)
+
+	fmt.Println("Hello,", name)
+}
+```
+
+Sample session (what you type and see will look like this):
+
+```text
+What is your name? Siam
+Hello, Siam
+```
+
+Notice the `TrimSpace`: just like before, `ReadString` keeps the newline the user typed by pressing Enter, so we trim it away before using the name.
+
+---
+
+## 9. Practical Example: A Word Frequency Counter
+
+Time to combine everything. This program reads a paragraph with a word scanner, counts how often each word appears using a map, and prints the results. Because maps have no order, we collect the words, sort them, and print in alphabetical order — so the output is the same every run:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"sort"
+	"strings"
+)
+
+func main() {
+	text := "the cat sat on the mat the cat ran"
+
+	counts := make(map[string]int)
+	scanner := bufio.NewScanner(strings.NewReader(text))
+	scanner.Split(bufio.ScanWords)
+	for scanner.Scan() {
+		counts[scanner.Text()]++
+	}
+
+	words := make([]string, 0, len(counts))
+	for word := range counts {
+		words = append(words, word)
+	}
+	sort.Strings(words)
+
+	for _, word := range words {
+		fmt.Printf("%s: %d\n", word, counts[word])
+	}
+}
+```
+
+Output:
+
+```text
+cat: 2
+mat: 1
+on: 1
+ran: 1
+sat: 1
+the: 3
+```
+
+Read it once more and notice how little code did how much: the scanner handled the splitting, the map handled the counting, and sorting the keys tamed the map's randomness. This exact shape — scan, count in a map, sort keys, print — solves a whole family of real problems, from counting errors in a log file to tallying votes.
+
+---
+
+## 10. When bufio Does Not Help
+
+A bucket only helps when you make many small trips. It adds nothing when:
+
+- **You already move data in big pieces.** `io.Copy` uses its own internal buffer, and `os.ReadFile` reads a whole file at once — wrapping those in `bufio` changes nothing.
+- **Each piece must go immediately.** If every line you write must reach the network *right now* (an interactive chat, say), buffering only adds delay — or demands a `Flush` after every write anyway.
+- **The data is tiny and one-shot.** Reading a 20-byte config value does not need a bucket.
+
+Rule of thumb: reach for `bufio` when you read or write **piece by piece** — lines, words, runes, small chunks. That is where the saved trips turn into real speed.
+
+---
+
+## 11. Common Mistakes
+
+### Mistake 1: Forgetting to Flush (the star mistake)
+
+```go
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+)
+
+func main() {
+	var buf bytes.Buffer
+	w := bufio.NewWriter(&buf)
+
+	w.WriteString("Important data")
+
+	fmt.Printf("You see: %q\n", buf.String()) // where did it go?!
+}
+```
+
+Output:
+
+```text
+You see: ""
+```
+
+The program "wrote" the text and the destination is empty. Nothing is broken — the data is still sitting in the bucket, waiting. **Fix:** flush before you read the destination, close the file, or finish the program:
+
+```go
+	w.WriteString("Important data")
+	w.Flush() // pour the bucket out
+
+	fmt.Printf("You see: %q\n", buf.String())
+```
+
+Output:
+
+```text
+You see: "Important data"
+```
+
+More programs have been bitten by a missing `Flush` than by almost any other `bufio` mistake. When output mysteriously goes missing, ask first: *did I flush?*
+
+### Mistake 2: Never checking scanner.Err()
+
+```go
+for scanner.Scan() {
+	process(scanner.Text())
+}
+// no Err() check here — did we finish, or did we give up?
+```
+
+If a line was too long, or the file read failed halfway, the loop simply stops and your program happily continues with half the data, saying nothing. **Fix:** always end a scan loop with:
+
+```go
+if err := scanner.Err(); err != nil {
+	fmt.Println("scan failed:", err)
+}
+```
+
+### Mistake 3: Expecting ReadString to remove the newline
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	r := bufio.NewReader(strings.NewReader("yes\n"))
+	line, _ := r.ReadString('\n')
+
+	fmt.Printf("line is %q\n", line)
+	fmt.Println("equal to \"yes\":", line == "yes")
+	fmt.Println("after TrimSpace:", strings.TrimSpace(line) == "yes")
+}
+```
+
+Output:
+
+```text
+line is "yes\n"
+equal to "yes": false
+after TrimSpace: true
+```
+
+`ReadString` keeps the `'\n'` — so `"yes\n"` is not equal to `"yes"`, and comparisons mysteriously fail. **Fix:** pass the result through `strings.TrimSpace` (or `strings.TrimRight(line, "\n")`) before comparing or storing it.
+
+### Mistake 4: Creating a new writer for every line
+
+```go
+for _, line := range lines {
+	w := bufio.NewWriter(file) // a brand-new bucket for every line!
+	w.WriteString(line + "\n")
+	w.Flush()
+}
+```
+
+This "works", but it throws the bucket away after every line — all the cost, none of the benefit. **Fix:** create the writer **once**, before the loop, write everything, and flush once at the end (or with `defer`).
+
+### Mistake 5: Blaming the file when the scanner stops early
+
+Your scanner processed most of a file and then stopped for no obvious reason? Before blaming the file, check `scanner.Err()`. The usual culprit is one very long line passing the 64 KB token limit from section 6. **Fix:** check the error, and if it says "token too long", raise the limit with `scanner.Buffer(...)`.
+
+---
+
+## 12. Practice Exercises
+
+Try these yourself before reading the solutions.
+
+1. Use a `bufio.Reader` and `ReadString` to read only the **first** line of `"first\nsecond\nthird\n"` and print it without its newline.
+2. Use a `Scanner` to count the lines in `"a\nb\nc\nd"` — careful, the last line has no newline. How many lines are there?
+3. Use a `bufio.Writer` over a `bytes.Buffer` to write the numbers 1 to 5, each on its own line. Print the buffer (do not forget the magic word).
+4. Use `ScanWords` to count the words in `"Go is fun to learn"`.
+5. Peek at the first 3 bytes of `"Golang"`, print them, then read everything and print it — prove the peeked bytes are still there.
+
+### Solutions
+
+Solution 1:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	r := bufio.NewReader(strings.NewReader("first\nsecond\nthird\n"))
+	line, _ := r.ReadString('\n')
+	fmt.Println(strings.TrimSpace(line))
+}
+```
+
+Output:
+
+```text
+first
+```
+
+Solution 2:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	scanner := bufio.NewScanner(strings.NewReader("a\nb\nc\nd"))
+	count := 0
+	for scanner.Scan() {
+		count++
+	}
+	fmt.Println("Lines:", count)
+}
+```
+
+Output:
+
+```text
+Lines: 4
+```
+
+Notice the scanner handles the final line without a newline correctly — one less thing to worry about compared to the manual `ReadString` loop.
+
+Solution 3:
+
+```go
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"fmt"
+)
+
+func main() {
+	var buf bytes.Buffer
+	w := bufio.NewWriter(&buf)
+
+	for i := 1; i <= 5; i++ {
+		fmt.Fprintf(w, "%d\n", i)
+	}
+	w.Flush()
+
+	fmt.Print(buf.String())
+}
+```
+
+Output:
+
+```text
+1
+2
+3
+4
+5
+```
+
+Notice `fmt.Fprintf` writing *into* the buffered writer — any writer works, including a buffered one. And without that `Flush()`, the buffer would print nothing at all.
+
+Solution 4:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	scanner := bufio.NewScanner(strings.NewReader("Go is fun to learn"))
+	scanner.Split(bufio.ScanWords)
+
+	count := 0
+	for scanner.Scan() {
+		count++
+	}
+	fmt.Println("Words:", count)
+}
+```
+
+Output:
+
+```text
+Words: 5
+```
+
+Solution 5:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	r := bufio.NewReader(strings.NewReader("Golang"))
+
+	peeked, _ := r.Peek(3)
+	fmt.Println("peek:", string(peeked))
+
+	all, _ := io.ReadAll(r)
+	fmt.Println("all:", string(all))
+}
+```
+
+Output:
+
+```text
+peek: Gol
+all: Golang
+```
+
+The peeked `"Gol"` was still there when we read everything — peeking truly takes nothing.
+
+---
+
+## Summary
+
+- `bufio` wraps an `io.Reader` or `io.Writer` with a **buffer** — a bucket in memory, 4096 bytes by default — so many small reads and writes become few big trips to the operating system.
+- `bufio.NewReader` gives you `ReadString`, `ReadBytes`, `ReadLine`, `ReadRune`, and `Peek` for looking ahead without consuming.
+- Data returned together with an `io.EOF` error is still real data — use it first, then react to the error.
+- `bufio.NewWriter` holds your writes in the bucket until it fills or you call **`Flush()`** — forgetting to flush is the most common `bufio` mistake of all.
+- `bufio.Scanner` is the friendliest line-by-line (or word-by-word, with `ScanWords`) reader; always check `scanner.Err()` after the loop.
+- Scanners refuse tokens over about 64 KB by default; raise the limit with `scanner.Buffer(...)` when you expect long lines.
+- Buffering helps when you work piece by piece; it adds nothing to already-large transfers like `io.Copy` or `os.ReadFile`.
+
+The next topic is **path / filepath** — how Go works with file paths: joining, splitting, and walking folder trees.

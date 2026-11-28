@@ -1,38 +1,991 @@
 ---
 title: "io"
-description: "Learn about io in Go."
+description: "The io package moves data as streams of bytes between any source and any destination, using two tiny interfaces: Reader and Writer."
 order: 7
 section: "Go - Standard Library"
-slug: "io"
 ---
 
-io is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Almost every program moves data from one place to another.
 
-## Overview
+A file's contents flow into memory. A web page flows from a server to your screen. Text you type flows from the keyboard into your program. The `io` package is Go's answer to one question: **how do we move data without caring where it comes from or where it goes?**
 
-io fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Think of data as water in a river:
 
-## Key Concepts
+```text
+   SOURCE                       DESTINATION
+  (Reader)                       (Writer)
 
-- Understand the core idea behind io.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+  a file                          the screen
+  the network      bytes          another file
+  the keyboard   ==========>      a memory buffer
+  memory           flow           the network
+```
 
-## Example
+The water does not care which river it flows through, and the river does not care where the water ends up. In Go, the source end of the river is called a **Reader**, and the destination end is called a **Writer**.
+
+Once you learn to work with these two ideas, a wonderful thing happens: the same code that copies a file can also copy a network connection, a piece of text, or anything else — because they all speak the same language of bytes.
+
+Let's meet the two interfaces.
+
+---
+
+## 1. The Two Interfaces: Reader and Writer
+
+The whole `io` package is built on two very small interfaces. Here they are, exactly as the standard library defines them:
+
+```go
+// From the io package itself:
+type Reader interface {
+	Read(p []byte) (n int, err error)
+}
+
+type Writer interface {
+	Write(p []byte) (n int, err error)
+}
+```
+
+That is all. One method each.
+
+Let's translate `Read` into plain words:
+
+- `p []byte` — an empty box **you** hand to the Reader, saying "fill this box with bytes for me."
+- `n int` — how many bytes the Reader actually put into the box. It may be fewer than the box can hold!
+- `err error` — `nil` if things went fine, or a special value called `io.EOF` when there is no more data.
+
+And `Write` is the mirror image:
+
+- `p []byte` — a box of bytes **you** hand to the Writer, saying "take these away."
+- `n int` — how many bytes the Writer actually took.
+- `err error` — `nil` if it took them happily.
+
+Anything with a `Read` method is a Reader. Anything with a `Write` method is a Writer. Files are both. So are network connections, memory buffers, and even a piece of text, as you are about to see.
+
+Here is the magic trick. This little helper accepts **any** Reader:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"strings"
+)
+
+func howLong(r io.Reader) int {
+	data, _ := io.ReadAll(r)
+	return len(data)
+}
 
 func main() {
-	fmt.Println("Hello from io")
+	fmt.Println(howLong(strings.NewReader("text")))
+	fmt.Println(howLong(bytes.NewReader([]byte("more text"))))
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying io to a small project.
+```text
+4
+9
+```
+
+Notice that `howLong` never asks *what* it is reading. A string reader? A byte reader? It does not matter — both are Readers, so both work. Hold on to that thought; it is the heart of this whole lesson.
+
+---
+
+## 2. Reading the Manual Way
+
+Helper functions like `io.ReadAll` are convenient, but a teacher should show you what happens underneath. Let's read data ourselves, one small box at a time.
+
+`strings.NewReader` turns an ordinary string into a Reader — perfect for practice, because we know exactly what bytes it holds: `"Hello, Go!"`, 10 bytes.
+
+We will use a tiny 4-byte box so we can watch the data arrive in pieces:
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	r := strings.NewReader("Hello, Go!")
+	buf := make([]byte, 4)
+
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			fmt.Printf("read %d bytes: %q\n", n, buf[:n])
+		}
+		if err == io.EOF {
+			fmt.Println("finished: EOF")
+			break
+		}
+		if err != nil {
+			fmt.Println("real error:", err)
+			break
+		}
+	}
+}
+```
+
+Output:
+
+```text
+read 4 bytes: "Hell"
+read 4 bytes: "o, G"
+read 2 bytes: "o!"
+finished: EOF
+```
+
+Walk through it slowly:
+
+- First `Read`: the box fills completely — 4 bytes, `"Hell"`, no error yet.
+- Second `Read`: another 4 bytes, `"o, G"`.
+- Third `Read`: only 2 bytes are left, so `n` is 2 — and notice, the error arrives **together with** those last bytes: `err == io.EOF`.
+- We print those final 2 bytes first, *then* we see the EOF and stop.
+
+Two lessons hide in this little loop:
+
+1. **`io.EOF` is not a failure.** It simply means "the river ran dry — you have everything." Reaching the end of a file is normal, expected, and not an error in the everyday sense.
+2. **Always use the bytes before you check the error.** Data and EOF can arrive on the very same call. If you check `err` first and run away, you throw away the last piece of data. That is why the loop tests `n > 0` before it tests `err`.
+
+---
+
+## 3. The Golden Rule: Always Use `buf[:n]`
+
+Look again at the loop above. We printed `buf[:n]`, never plain `buf`. Why?
+
+Because `Read` promises only that the **first `n` bytes** of the box are new. Everything after position `n` is old junk — leftover bytes from a previous read, or zeros in a fresh box. Let's see the difference:
+
+```go
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+func main() {
+	r := strings.NewReader("Go!")
+	buf := make([]byte, 8)
+
+	n, _ := r.Read(buf)
+
+	fmt.Printf("n = %d\n", n)
+	fmt.Printf("buf[:n]   = %q\n", buf[:n])
+	fmt.Printf("whole buf = %q\n", buf)
+}
+```
+
+Output:
+
+```text
+n = 3
+buf[:n]   = "Go!"
+whole buf = "Go!\x00\x00\x00\x00\x00"
+```
+
+Notice that only 3 bytes arrived, but the box has room for 8. The last 5 slots were never touched — they still hold zero values, which `%q` shows as `\x00`.
+
+So repeat after me, the golden rule of reading:
+
+> A `Read` gives you `n` honest bytes. Use `buf[:n]` — never the whole box.
+
+We will meet this rule again in the Common Mistakes section, wearing a disguise.
+
+---
+
+## 4. `io.ReadAll`: The Easy Way
+
+Reading box by box is instructive, but most days you just want *everything*. That is what `io.ReadAll` does: it reads a Reader until EOF and hands you all the bytes at once.
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	r := strings.NewReader("The whole message in one go")
+
+	data, err := io.ReadAll(r)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+
+	fmt.Println(string(data))
+	fmt.Println("bytes:", len(data))
+}
+```
+
+Output:
+
+```text
+The whole message in one go
+bytes: 27
+```
+
+Notice that `ReadAll` handles the whole read loop for you, including the EOF dance from Section 2. You never see `io.EOF` here — it is treated as "done," exactly as it should be.
+
+**When is `ReadAll` the right choice?** When the data is small and you genuinely need all of it before you can do anything: a config file, a short message, a small web response.
+
+**When is it dangerous?** When the data could be huge or never-ending. `ReadAll` puts *everything* into memory at once. Reading a 4 GB video file with `ReadAll` means holding 4 GB in RAM. Reading an endless network stream means waiting forever. For those jobs, you process the river as it flows — box by box, or with `io.Copy`, coming up in Section 6.
+
+---
+
+## 5. Writing: Every Destination Is a Writer
+
+Reading has a mirror image. A **Writer** is anything with a `Write` method, and you already know several: a file, the screen, a network connection.
+
+The friendliest Writer for practice is `bytes.Buffer` — a memory bucket that collects bytes. It is a Writer when you write to it, and afterwards you can ask for everything it collected as a string:
+
+```go
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+)
+
+func main() {
+	var buf bytes.Buffer
+
+	buf.WriteString("Hello")
+	buf.WriteString(", ")
+
+	n, _ := io.WriteString(&buf, "Writer!")
+	fmt.Println("wrote", n, "more bytes")
+
+	fmt.Println("buffer says:", buf.String())
+}
+```
+
+Output:
+
+```text
+wrote 7 more bytes
+buffer says: Hello, Writer!
+```
+
+Notice two things. First, we passed `&buf` — a pointer — because the buffer must change as bytes are added. Second, `io.WriteString` is a small kindness: it writes a string to any Writer without you converting it to bytes first.
+
+A real file is a Writer too. An `*os.File` has a `Write` method, so the same ideas apply — only the destination changes:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	f, err := os.Create("hello.txt")
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer os.Remove("hello.txt")
+
+	f.WriteString("written by a Writer")
+	f.Close()
+
+	fmt.Println("file written")
+}
+```
+
+Output:
+
+```text
+file written
+```
+
+Notice that this program did not need to know anything special about files-as-Writers. `WriteString` worked on a file just like `io.WriteString` worked on a buffer. Same language of bytes, different destination.
+
+---
+
+## 6. `io.Copy`: The River Itself
+
+Now for the hardest-working function in the package. `io.Copy` connects any Reader to any Writer and moves the whole river for you — box by box, until EOF:
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+func main() {
+	r := strings.NewReader("Copy me to the screen!")
+
+	n, err := io.Copy(os.Stdout, r)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+
+	fmt.Printf("\ncopied %d bytes\n", n)
+}
+```
+
+Output:
+
+```text
+Copy me to the screen!
+copied 22 bytes
+```
+
+Notice that `os.Stdout` — your terminal screen — is a Writer. `io.Copy` wrote the text there, then told us how many bytes made the trip: 22.
+
+And because `Copy` only cares about the two interfaces, copying a *file* to a backup file is the same shape of code. Only the ends of the river change:
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+)
+
+func main() {
+	os.WriteFile("original.txt", []byte("backup this text"), 0644)
+	defer os.Remove("original.txt")
+	defer os.Remove("backup.txt")
+
+	src, _ := os.Open("original.txt")
+	defer src.Close()
+
+	dst, _ := os.Create("backup.txt")
+	defer dst.Close()
+
+	n, _ := io.Copy(dst, src)
+	fmt.Println("copied", n, "bytes")
+
+	data, _ := os.ReadFile("backup.txt")
+	fmt.Println("backup says:", string(data))
+}
+```
+
+Output:
+
+```text
+copied 16 bytes
+backup says: backup this text
+```
+
+Stop and appreciate what just happened. In the last two programs, `io.Copy` moved data from a string to the screen, and from a file to a file — without changing a single line of its own code. *That* is why Go programmers love these two tiny interfaces.
+
+---
+
+## 7. Reading Just a Piece: `io.LimitReader` and `io.CopyN`
+
+Sometimes you do not want the whole river — only the first few bytes. A file preview, the header of a message, the first line of a log.
+
+`io.LimitReader` wraps a Reader and pretends the stream ends after N bytes:
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+func main() {
+	limited := io.LimitReader(strings.NewReader("abcdefghij"), 5)
+	data, _ := io.ReadAll(limited)
+	fmt.Println("first 5:", string(data))
+
+	n, _ := io.CopyN(os.Stdout, strings.NewReader("abcdefghij"), 5)
+	fmt.Printf(" <- copied %d bytes\n", n)
+}
+```
+
+Output:
+
+```text
+first 5: abcde
+abcde <- copied 5 bytes
+```
+
+Notice that the original string had 10 letters, but both tools stopped politely at 5. `io.CopyN` is `io.Copy` with a limit: it copies exactly N bytes and reports how many it moved. (If the stream ends early, `CopyN` tells you with an `io.EOF` error — the river was shorter than you asked for.)
+
+---
+
+## 8. Two Clever Adapters: `io.TeeReader` and `io.MultiWriter`
+
+Because Readers and Writers are just interfaces, `io` can build little adapters that sit in the middle of a river and do something extra. Here are the two you will meet most often.
+
+**`io.TeeReader`** is a tap on the pipe. Everything read from the original Reader is *also* copied to a Writer you provide — like a secretary taking notes on everything that flows past:
+
+```go
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	var captured bytes.Buffer
+
+	r := io.TeeReader(strings.NewReader("logged data"), &captured)
+	data, _ := io.ReadAll(r)
+
+	fmt.Println("read:", string(data))
+	fmt.Println("captured:", captured.String())
+}
+```
+
+Output:
+
+```text
+read: logged data
+captured: logged data
+```
+
+Notice that we only read once, yet the text ended up in two places: our `data`, and the `captured` buffer that watched it pass. Teachers use this for logging; real programs use it for checksums, progress meters, and debugging.
+
+**`io.MultiWriter`** is the opposite trick: one Writer that is secretly many. Write once, and every destination receives the bytes — like speaking into several microphones at the same time:
+
+```go
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+)
+
+func main() {
+	var buf bytes.Buffer
+	w := io.MultiWriter(os.Stdout, &buf)
+
+	fmt.Fprintln(w, "one write, two places")
+	fmt.Printf("buffer got: %q\n", buf.String())
+}
+```
+
+Output:
+
+```text
+one write, two places
+buffer got: "one write, two places\n"
+```
+
+Notice that the sentence appeared on the screen *and* landed in the buffer — the `%q` output even reveals the hidden newline at the end. Writing a log to a file and the screen at the same time is exactly what `MultiWriter` was born for.
+
+---
+
+## 9. `io.Discard`: The Bin at the End of the River
+
+Every office needs a wastepaper bin. `io.Discard` is a Writer that accepts everything and keeps nothing — the Go version of `/dev/null`.
+
+Why would you write data just to throw it away? The classic reason: **counting**. Connect a Reader to `io.Discard` with `io.Copy`, and the return value tells you the size of the stream, without storing a single byte:
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	n, _ := io.Copy(io.Discard, strings.NewReader("count me but keep nothing"))
+	fmt.Println("threw away", n, "bytes")
+}
+```
+
+Output:
+
+```text
+threw away 25 bytes
+```
+
+Notice that `Copy` did all the work of reading; `Discard` simply nodded and let each box of bytes fall into the bin. Benchmarks also use `io.Discard` when they want to measure writing speed without any real destination slowing them down.
+
+---
+
+## 10. `io.Pipe`: A River Between Two Goroutines
+
+Every Reader so far already *had* its data. `io.Pipe` is different: it creates a connected pair — a Reader and a Writer — where whatever is written to one end comes out of the other, like two ends of a garden hose inside your own program.
+
+Because the hose has no storage, the writer and the reader must take turns, so the writing usually happens in its own goroutine:
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+)
+
+func main() {
+	r, w := io.Pipe()
+
+	go func() {
+		fmt.Fprint(w, "hello through the pipe")
+		w.Close()
+	}()
+
+	data, _ := io.ReadAll(r)
+	fmt.Println("received:", string(data))
+}
+```
+
+Output:
+
+```text
+received: hello through the pipe
+```
+
+Notice the `w.Close()` — that is how the writer says "the river ends here," which is what lets `ReadAll` on the other end finish instead of waiting forever. Forget the close, and the reader waits forever too. You will see `io.Pipe` again when programs glue together libraries that insist on opposite ends of a stream.
+
+---
+
+## 11. Build Your Own: A Writer That Shouts
+
+Time for the moment this whole lesson has been building toward. If a Writer is *anything* with a `Write` method — then **you** can invent new ones.
+
+Here is a Writer that converts everything passing through it to UPPERCASE, and hands the result to another Writer underneath:
+
+```go
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+type upperWriter struct {
+	w io.Writer
+}
+
+func (u upperWriter) Write(p []byte) (int, error) {
+	upper := bytes.ToUpper(p)
+	if _, err := u.w.Write(upper); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func main() {
+	loud := upperWriter{w: os.Stdout}
+
+	io.Copy(loud, strings.NewReader("make me loud"))
+	fmt.Println()
+}
+```
+
+Output:
+
+```text
+MAKE ME LOUD
+```
+
+Walk through it: `io.Copy` reads from the string and calls our `Write` method with each box of bytes. We uppercase the box, pass it down to the real Writer (the screen), and report how many of the *original* bytes we consumed — `len(p)`, as the Writer contract expects.
+
+Notice what we did **not** do: we did not change `io.Copy`, and we did not change the screen. We simply slipped a new link into the middle of the river, and the whole stream changed behaviour. Compressing Writers, encrypting Writers, counting Writers, Writers that split output across files — all of them are built exactly like this. *That* is the power of two tiny interfaces.
+
+---
+
+## 12. Putting It Together: A `copyFile` Helper
+
+Let's finish with the helper almost every Go programmer writes sooner or later: copy a file, properly, with errors checked and files closed.
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+)
+
+func copyFile(src, dst string) (int64, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+
+	out, err := os.Create(dst)
+	if err != nil {
+		return 0, err
+	}
+	defer out.Close()
+
+	return io.Copy(out, in)
+}
+
+func main() {
+	os.WriteFile("diary.txt", []byte("Dear diary, today I learned io."), 0644)
+	defer os.Remove("diary.txt")
+	defer os.Remove("diary-copy.txt")
+
+	n, err := copyFile("diary.txt", "diary-copy.txt")
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println("copied", n, "bytes")
+
+	data, _ := os.ReadFile("diary-copy.txt")
+	fmt.Println("copy says:", string(data))
+}
+```
+
+Output:
+
+```text
+copied 31 bytes
+copy says: Dear diary, today I learned io.
+```
+
+Notice the shape of `copyFile`, because you will see it in real code everywhere: open the source, create the destination, `defer` both closes so they happen no matter what, then hand the two ends to `io.Copy` and let it report the byte count and any error. Short, honest, and it works for a 10-byte note or a 10-gigabyte video — the river does not care.
+
+---
+
+## 13. Common Mistakes
+
+Every teacher sees the same handful of mistakes with `io`. Here they are, so you can skip them.
+
+### Mistake 1: Printing the whole box instead of `buf[:n]`
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	r := strings.NewReader("abcdefghij")
+	buf := make([]byte, 8)
+
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			fmt.Printf("chunk: %q\n", buf) // WRONG: whole box
+		}
+		if err == io.EOF {
+			break
+		}
+	}
+}
+```
+
+Output:
+
+```text
+chunk: "abcdefgh"
+chunk: "ijcdefgh"
+```
+
+**Why it's wrong:** the second read only delivered 2 fresh bytes, `"ij"`. The rest of the box still held the tail of the *previous* chunk — `"cdefgh"` — and printing the whole box glued them together.
+
+**The fix:** print `buf[:n]`. The output becomes `"abcdefgh"` and then `"ij"` — exactly what the river carried.
+
+### Mistake 2: Treating `io.EOF` as a real error
+
+```go
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+func main() {
+	r := strings.NewReader("hi")
+	buf := make([]byte, 8)
+
+	r.Read(buf)
+	_, err := r.Read(buf)
+	if err != nil {
+		fmt.Println("something went wrong:", err)
+	}
+}
+```
+
+Output:
+
+```text
+something went wrong: EOF
+```
+
+**Why it's wrong:** nothing went wrong. The second `Read` found the stream finished, and `io.EOF` is simply how a Reader *says* that. It is a signal, not a failure.
+
+**The fix:** check for EOF separately — `if err == io.EOF` means "finished, all good," and only other non-nil errors deserve alarm.
+
+### Mistake 3: Checking `err` before using `n`
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	r := strings.NewReader("Hello, Go!")
+	buf := make([]byte, 4)
+
+	for {
+		n, err := r.Read(buf)
+		if err != nil {
+			break // WRONG order: the last chunk dies here
+		}
+		fmt.Printf("got %q\n", buf[:n])
+	}
+}
+```
+
+Output:
+
+```text
+got "Hell"
+got "o, G"
+```
+
+**Why it's wrong:** where did `"o!"` go? On the final read, the data and `io.EOF` arrived *together* — and this loop checked the error first, broke out, and threw the last 2 bytes away.
+
+**The fix:** always handle `n > 0` first, *then* look at `err` — the order used in Section 2.
+
+### Mistake 4: Assuming one `Read` gets the whole message
+
+```go
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+func main() {
+	r := strings.NewReader("a much longer message")
+	buf := make([]byte, 4)
+
+	n, _ := r.Read(buf)
+	fmt.Println(string(buf[:n]))
+}
+```
+
+Output:
+
+```text
+a mu
+```
+
+**Why it's wrong:** a `Read` fills *at most* one box, and is allowed to return even less than that. One call is never a promise of the whole stream.
+
+**The fix:** loop until EOF (Section 2), or let `io.ReadAll` / `io.Copy` do the looping for you.
+
+### Mistake 5: Forgetting to close the files
+
+```go
+// WRONG version of copyFile — the closes are missing:
+func copyFile(src, dst string) (int64, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, err
+	}
+	out, err := os.Create(dst)
+	if err != nil {
+		return 0, err
+	}
+	return io.Copy(out, in) // both files left open!
+}
+```
+
+**Why it's wrong:** every open file holds an operating-system handle. Leave them open and a long-running program slowly leaks handles until the OS refuses to open anything at all — and with buffered writers (next lesson!), unclosed usually means unwritten.
+
+**The fix:** `defer in.Close()` and `defer out.Close()` immediately after each successful open, as in Section 12. The `defer` guarantees the close happens on every path out of the function.
+
+---
+
+## 14. Practice Exercises
+
+Try these yourself before peeking at the solutions.
+
+1. Use `io.ReadAll` to read `"practice makes perfect"` from a `strings.Reader`. Print the text and how many bytes it has.
+2. Print only the first 3 bytes of `"streaming"` to the screen, using `io.LimitReader` and `io.Copy`. Also print how many bytes were copied.
+3. Use `io.MultiWriter` to write the line `"both places"` to both the screen and a `bytes.Buffer`. Afterwards, print the buffer's contents using `%q`.
+4. Without storing anything, count the bytes in `"how many bytes am I?"` using `io.Copy` and `io.Discard`.
+5. Read `"secret message"` through an `io.TeeReader` that captures everything into a buffer (your "log"). Print what you read, then print what the log saw.
+
+### Solutions
+
+**Exercise 1:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	data, _ := io.ReadAll(strings.NewReader("practice makes perfect"))
+	fmt.Println(string(data))
+	fmt.Println("bytes:", len(data))
+}
+```
+
+Output:
+
+```text
+practice makes perfect
+bytes: 22
+```
+
+**Exercise 2:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+func main() {
+	first3 := io.LimitReader(strings.NewReader("streaming"), 3)
+	n, _ := io.Copy(os.Stdout, first3)
+	fmt.Printf("\ncopied %d bytes\n", n)
+}
+```
+
+Output:
+
+```text
+str
+copied 3 bytes
+```
+
+**Exercise 3:**
+
+```go
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"os"
+)
+
+func main() {
+	var buf bytes.Buffer
+	w := io.MultiWriter(os.Stdout, &buf)
+
+	fmt.Fprintln(w, "both places")
+	fmt.Printf("buffer: %q\n", buf.String())
+}
+```
+
+Output:
+
+```text
+both places
+buffer: "both places\n"
+```
+
+**Exercise 4:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	n, _ := io.Copy(io.Discard, strings.NewReader("how many bytes am I?"))
+	fmt.Println(n, "bytes")
+}
+```
+
+Output:
+
+```text
+20 bytes
+```
+
+**Exercise 5:**
+
+```go
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"strings"
+)
+
+func main() {
+	var log bytes.Buffer
+	r := io.TeeReader(strings.NewReader("secret message"), &log)
+
+	data, _ := io.ReadAll(r)
+	fmt.Println("main read:", string(data))
+	fmt.Println("log saw:", log.String())
+}
+```
+
+Output:
+
+```text
+main read: secret message
+log saw: secret message
+```
+
+---
+
+## Summary
+
+- The `io` package moves data as **streams of bytes** between a source and a destination.
+- A **Reader** is anything with `Read(p []byte) (n int, err error)`; a **Writer** is anything with `Write(p []byte) (n int, err error)`.
+- `Read` fills your box with **up to** `len(p)` bytes and reports the honest count in `n` — always work with `buf[:n]`.
+- **`io.EOF` is a signal, not a failure**: it means the stream is finished, and it can arrive together with the final bytes — so use the bytes first, then check the error.
+- `io.ReadAll` reads a whole stream into memory: perfect for small data, dangerous for huge or endless streams.
+- `io.Copy` moves a whole stream from any Reader to any Writer and reports the byte count; `io.CopyN` and `io.LimitReader` move only the first N bytes.
+- Adapters reshape a river without changing its ends: `io.TeeReader` copies what passes by, `io.MultiWriter` fans one write out to many destinations, and `io.Discard` throws everything away (great for counting).
+- `io.Pipe` connects a Writer and a Reader inside your program — remember to close the writer so the reader can finish.
+- Because the interfaces are tiny, **you can build your own** Readers and Writers — like the uppercase Writer — and every `io` tool works with them instantly.
+
+In the next lesson we meet **bufio**, the package that wraps Readers and Writers in a friendly buffer — so all this streaming becomes faster, and you gain handy tools like reading a whole line of text at a time.

@@ -1,38 +1,911 @@
 ---
 title: "path / filepath"
-description: "Learn about path / filepath in Go."
+description: "The path/filepath package builds, cleans, splits, and searches file paths the correct way on every operating system, so your program never glues path strings together by hand."
 order: 9
 section: "Go - Standard Library"
-slug: "path-filepath"
 ---
 
-path / filepath is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+A file path looks like a simple string:
 
-## Overview
+```text
+/home/siam/reports/sales.csv
+```
 
-path / filepath fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+So beginners treat it like a string. They glue pieces together with `+` and `"/"`:
 
-## Key Concepts
+```go
+path := folder + "/" + fileName
+```
 
-- Understand the core idea behind path / filepath.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+This works on your machine, today. Then it breaks:
 
-## Example
+- On Windows the separator is `\`, not `/`, so the glued path can be wrong.
+- If `folder` already ends with a slash, you get a double slash: `reports//sales.csv`.
+- If a piece is `..` or `.`, the string keeps the mess instead of cleaning it up: `a/b/../c`.
+- Taking the string apart again — "give me just the file name" — becomes fragile guesswork.
+
+Think of it like a home address. You *can* scribble "house 12 road 5 dhaka" on an envelope in any order you like, and the postman might still deliver it. But writing the address properly — house, road, city, each in its place — works every time, in every country. The `path/filepath` package is the "write it properly" tool for file paths: it treats a path as a **path**, not as a string.
+
+> **A note about the outputs in this lesson:** the examples are shown with Linux/macOS results, where the separator is `/`. On Windows, `filepath` uses `\` instead, so the same programs print paths like `home\siam\reports\sales.csv`. The code does not change at all — only the separator does. That is the whole point of the package.
+
+Let's learn it one tool at a time.
+
+---
+
+## 1. Two Packages: `path` and `path/filepath`
+
+Go actually has **two** path packages, and choosing the right one is the first lesson:
+
+| Package | Separator | Used for |
+|---------|-----------|----------|
+| `path` | Always `/` | Virtual paths: URLs, paths inside archives, anything that is *not* a real file on this computer |
+| `path/filepath` | The operating system's separator (`/` on Linux/macOS, `\` on Windows) | Real files and folders on disk |
+
+For a URL-style path, `path.Join` is the right tool:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"path"
+)
 
 func main() {
-	fmt.Println("Hello from path / filepath")
+	// A path inside a website address — always forward slashes.
+	fmt.Println(path.Join("blog", "2026", "hello-world"))
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying path / filepath to a small project.
+```text
+blog/2026/hello-world
+```
+
+Notice that the import is just `"path"`, and the result uses `/` no matter which operating system runs the program.
+
+From here on, this page is about **`path/filepath`** — the package you use for real files on a real disk, which is what almost all your programs need.
+
+---
+
+## 2. `Join`: Build Paths the Right Way
+
+`filepath.Join` takes any number of path pieces and joins them with the correct separator for the current operating system:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	fmt.Println(filepath.Join("home", "siam", "reports", "sales.csv"))
+	fmt.Println(filepath.Join("reports", "2026"))
+
+	p := filepath.Join("data", "backup")
+	fmt.Println(p)
+}
+```
+
+Output:
+
+```text
+home/siam/reports/sales.csv
+reports/2026
+data/backup
+```
+
+Notice that you never typed a separator yourself. `Join` inserted the right one between every pair of pieces. On Windows, the exact same code prints `home\siam\reports\sales.csv` — you change nothing.
+
+Here is the part students don't expect: **`Join` also cleans the result** (we will study `Clean` properly in the next section). Watch what it does to messy pieces:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	fmt.Println(filepath.Join("a//", "/b"))
+	fmt.Println(filepath.Join("a", "..", "b"))
+	fmt.Println(filepath.Join("reports", ".", "2026"))
+	fmt.Println(filepath.Join("a", "", "b"))
+	fmt.Println(filepath.Join())
+}
+```
+
+Output:
+
+```text
+a/b
+b
+reports/2026
+a/b
+
+```
+
+Read the outputs one by one:
+
+- `Join("a//", "/b")` became `a/b` — the double slash and the extra leading slash disappeared.
+- `Join("a", "..", "b")` became `b` — the `..` cancelled the `a`, exactly like walking into folder `a` and immediately walking back out.
+- The `.` piece and the empty piece were simply ignored.
+- The last line is **empty**: `Join()` with no pieces returns an empty string, so `Println` printed a blank line.
+
+> Rule of thumb: whenever you are building a path from pieces, use `filepath.Join`. Never glue pieces together yourself.
+
+---
+
+## 3. `Clean`: Tidy Up a Messy Path
+
+Sometimes a path arrives already built — typed by a user, read from a config file — and it is messy. `filepath.Clean` returns the shortest path that points to the same place:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	fmt.Println(filepath.Clean("a//b"))
+	fmt.Println(filepath.Clean("a/./b/../c"))
+	fmt.Println(filepath.Clean("a/b/"))
+	fmt.Println(filepath.Clean(""))
+	fmt.Println(filepath.Clean("/../../"))
+}
+```
+
+Output:
+
+```text
+a/b
+a/c
+a/b
+.
+/
+```
+
+Notice what `Clean` did each time:
+
+- Repeated slashes collapse into one, and `.` (which means "this folder") is removed.
+- `b/..` cancels out: going into `b` and straight back out is the same as never going in.
+- A trailing slash is removed.
+- An empty path becomes `"."` — "this folder" is the sensible meaning of "no path at all".
+- A path can never climb above the root: `/../../` cleans to just `/`.
+
+Because `Join` already calls `Clean` on its result, you mostly use `Clean` on paths that came from *outside* your program — user input, config files, other programs.
+
+---
+
+## 4. Taking a Path Apart: `Split`, `Dir`, `Base`, `Ext`
+
+Building paths is half the job. The other half is taking them apart — and `filepath` has a tool for each piece. Let's dissect one path completely:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	full := filepath.Join("/", "home", "siam", "reports", "sales.csv")
+	fmt.Println("Full:", full)
+
+	dir, file := filepath.Split(full)
+	fmt.Println("Split dir:", dir)
+	fmt.Println("Split file:", file)
+
+	fmt.Println("Dir:", filepath.Dir(full))
+	fmt.Println("Base:", filepath.Base(full))
+	fmt.Println("Ext:", filepath.Ext(full))
+}
+```
+
+Output:
+
+```text
+Full: /home/siam/reports/sales.csv
+Split dir: /home/siam/reports/
+Split file: sales.csv
+Dir: /home/siam/reports
+Base: sales.csv
+Ext: .csv
+```
+
+Four tools, four jobs:
+
+- `Split` cuts the path at the **last separator** and returns both halves. Notice the dir half keeps its trailing slash: `/home/siam/reports/`.
+- `Dir` returns the folder part **without** the trailing slash. Most of the time, `Dir` is the one you want.
+- `Base` returns the last piece — usually the file name.
+- `Ext` returns the extension, **including the dot**: `.csv`, not `csv`. Students lose marks on this every year — remember the dot is part of the answer.
+
+One common job is missing from the list: the file name *without* its extension. There is no single function for it, but it is a one-liner combining tools you already know — take the `Base`, then trim the `Ext` off the end:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+func main() {
+	full := filepath.Join("/", "home", "siam", "reports", "sales.csv")
+
+	base := filepath.Base(full)                       // sales.csv
+	name := strings.TrimSuffix(base, filepath.Ext(base))
+
+	fmt.Println("Base:", base)
+	fmt.Println("Name only:", name)
+}
+```
+
+Output:
+
+```text
+Base: sales.csv
+Name only: sales
+```
+
+Notice the pattern: `Ext` tells us exactly which suffix to remove, and `strings.TrimSuffix` (from the strings lesson) removes it. Small tools, combined — that is the Go way.
+
+---
+
+## 5. `IsAbs`: Does This Path Start at the Root?
+
+A path is either **absolute** (it starts at the root of the disk, like `/home/siam`) or **relative** (it starts wherever the program is currently standing, like `reports/sales.csv`). `filepath.IsAbs` tells you which kind you are holding:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	fmt.Println(filepath.IsAbs("/data"))
+	fmt.Println(filepath.IsAbs(filepath.Join("data", "x")))
+}
+```
+
+Output:
+
+```text
+true
+false
+```
+
+Notice how this matters: a relative path means different files depending on where the program was started from. An absolute path always means the same file. The next tool converts one kind into the other.
+
+---
+
+## 6. `Abs`: Make a Path Absolute
+
+`filepath.Abs` takes a relative path and makes it absolute by joining it onto the program's current working directory:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	abs, err := filepath.Abs(filepath.Join("reports", "sales.csv"))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(abs)
+}
+```
+
+Sample output (the beginning of the path depends on where the program runs — yours will differ):
+
+```text
+/home/siam/project/reports/sales.csv
+```
+
+Two things to notice. First, `Abs` returns **two** values — the path and an error — because it needs to ask the operating system for the working directory, and that question can fail. Always check the error. Second, if you give `Abs` a path that is already absolute, it simply returns it cleaned.
+
+---
+
+## 7. `Rel`: How Do I Get From Here to There?
+
+`filepath.Rel` answers a question: "Standing in the *base* folder, what path do I follow to reach the *target*?" The answer often needs `..` steps to climb out of the base first:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	base := filepath.Join("a", "b")
+	target := filepath.Join("a", "c", "d")
+
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(rel)
+
+	same, _ := filepath.Rel(filepath.Join("a", "b"), filepath.Join("a", "b"))
+	fmt.Println(same)
+}
+```
+
+Output:
+
+```text
+../c/d
+.
+```
+
+Read the first answer slowly: from `a/b`, climb out one level (`..`), then go into `c`, then into `d` — `../c/d`. Exactly right. And when base and target are the same folder, the answer is `.` — "you are already there."
+
+One warning: `Rel` refuses some questions. If one path is absolute and the other is relative, there is no honest answer, so `Rel` returns an error instead of guessing:
+
+```go
+rel, err := filepath.Rel(filepath.Join("a", "b"), "/x/y")
+fmt.Println("error happened:", err != nil) // error happened: true
+```
+
+Always check that error, just like with `Abs`.
+
+---
+
+## 8. `Match` and `Glob`: Finding Files by Pattern
+
+Sometimes you don't know a file's exact name — you know its *shape*: "all the text files", "any `.go` file". That shape is called a **pattern**:
+
+- `*` means "any run of characters, except the separator"
+- `?` means "exactly one character, except the separator"
+- `[a-z]` means "one character from this range"
+
+`filepath.Match` tests **one name** against a pattern:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	ok, _ := filepath.Match("*.txt", "notes.txt")
+	fmt.Println("*.txt vs notes.txt:", ok)
+
+	ok, _ = filepath.Match("*.txt", "notes.go")
+	fmt.Println("*.txt vs notes.go:", ok)
+
+	ok, _ = filepath.Match("file?.txt", "file1.txt")
+	fmt.Println("file?.txt vs file1.txt:", ok)
+
+	ok, _ = filepath.Match("*.txt", filepath.Join("sub", "notes.txt"))
+	fmt.Println("*.txt vs sub/notes.txt:", ok)
+}
+```
+
+Output:
+
+```text
+*.txt vs notes.txt: true
+*.txt vs notes.go: false
+file?.txt vs file1.txt: true
+*.txt vs sub/notes.txt: false
+```
+
+That last `false` surprises everyone the first time. The pattern must match the **whole** name, and `*` refuses to cross a separator — `sub/notes.txt` has a folder in front, so `*.txt` does not match it. This is deliberate: `Match` works on one name at a time, not on whole paths.
+
+`filepath.Glob` goes one step further: it searches a real folder and returns the **names of the files that match**. Let's build a small controlled folder so the result is predictable — three files, then ask for the Go files:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	dir, err := os.MkdirTemp("", "globdemo")
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer os.RemoveAll(dir) // clean up when main finishes
+
+	for _, name := range []string{"a.go", "b.go", "c.txt"} {
+		err := os.WriteFile(filepath.Join(dir, name), []byte("demo"), 0644)
+		if err != nil {
+			fmt.Println("error:", err)
+			return
+		}
+	}
+
+	matches, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+
+	for _, m := range matches {
+		fmt.Println(filepath.Base(m))
+	}
+}
+```
+
+Output:
+
+```text
+a.go
+b.go
+```
+
+Notice three things. `Glob` returned only the two matching files — `c.txt` was left out. The results came back **sorted** (Glob always sorts its answers). And we printed only the `Base` of each match, because the full paths contain the random temporary folder name — the interesting part is which files matched.
+
+---
+
+## 9. `Separator` and `ListSeparator`
+
+The package also exposes the two separator characters of the current operating system as constants, for the rare moments you truly need them:
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	fmt.Printf("Separator: %c\n", filepath.Separator)
+	fmt.Printf("List separator: %c\n", filepath.ListSeparator)
+}
+```
+
+Output (on Linux and macOS):
+
+```text
+Separator: /
+List separator: :
+```
+
+The **separator** is the character between folder names in a path. The **list separator** is the character between whole paths when several are stored in one string — you have seen it in the `PATH` environment variable, where folders are joined by `:` on Linux/macOS.
+
+On Windows these are `\` and `;` instead. That difference is exactly why this page exists: code that assumes `/` and `:` is code that breaks on Windows. Let `filepath` worry about it.
+
+Two relatives worth knowing by name: `filepath.ToSlash` converts a path to forward slashes, and `filepath.FromSlash` converts a forward-slash path into the operating system's form. You will rarely need them, but they are the right tools when a path must travel between systems — for example, stored in a file on one OS and read on another.
+
+---
+
+## 10. `WalkDir`: Visit Every File in a Tree
+
+Folders contain folders contain folders. To process *everything* inside a tree, you walk it. `filepath.WalkDir` starts at a root folder and calls **your function** once for the root and once for every file and folder inside it.
+
+Let's grow a small tree in a temporary folder, walk it, and print each path *relative to the root* — that keeps the output clean and identical on every machine:
+
+```go
+package main
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	root, err := os.MkdirTemp("", "walkdemo")
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer os.RemoveAll(root)
+
+	// Grow the tree: one file at the top, one subfolder with two files.
+	os.WriteFile(filepath.Join(root, "a.txt"), []byte("a"), 0644)
+	sub := filepath.Join(root, "sub")
+	os.MkdirAll(sub, 0755)
+	os.WriteFile(filepath.Join(sub, "b.txt"), []byte("b"), 0644)
+	os.WriteFile(filepath.Join(sub, "c.txt"), []byte("c"), 0644)
+
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		kind := "file"
+		if d.IsDir() {
+			kind = "dir"
+		}
+		fmt.Printf("%s (%s)\n", rel, kind)
+		return nil
+	})
+	if err != nil {
+		fmt.Println("error:", err)
+	}
+}
+```
+
+Output:
+
+```text
+. (dir)
+a.txt (file)
+sub (dir)
+sub/b.txt (file)
+sub/c.txt (file)
+```
+
+Walk through what happened — pun intended:
+
+- Your function was called **five times**: once for the root itself (its relative path is `.`), then once per entry.
+- Entries are visited in **lexical (alphabetical) order**, and a folder is always visited *before* its contents — `sub` comes before `sub/b.txt`. That fixed order is why this output is predictable.
+- Your function receives three things each time: the full `path`, a `d` describing the entry (`d.IsDir()`, `d.Name()`), and an `err` that is non-nil if that entry could not be read. Returning an error from your function stops the walk; returning `nil` continues it.
+
+Notice we never printed the random temporary root itself — `filepath.Rel` turned every full path into a tidy relative one. You just used three tools from this lesson in one real program.
+
+---
+
+## 11. A Practical Example: Find All Markdown Files
+
+Now let's combine the tools the way a real program would. Problem: given a docs folder, list every Markdown (`.md`) file inside it, at any depth.
+
+The plan writes itself with this lesson's tools: walk the tree with `WalkDir`, keep entries whose `Ext` is `.md`, and print their relative paths:
+
+```go
+package main
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	root, err := os.MkdirTemp("", "docs")
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer os.RemoveAll(root)
+
+	// A small docs tree: some markdown, some not.
+	files := []string{
+		"index.md",
+		"readme.md",
+		"notes.txt",
+		filepath.Join("guide", "start.md"),
+		filepath.Join("guide", "deep", "advanced.md"),
+	}
+	for _, f := range files {
+		full := filepath.Join(root, f)
+		os.MkdirAll(filepath.Dir(full), 0755)
+		os.WriteFile(full, []byte("demo"), 0644)
+	}
+
+	var found []string
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && filepath.Ext(path) == ".md" {
+			rel, _ := filepath.Rel(root, path)
+			found = append(found, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+
+	fmt.Printf("Found %d markdown files:\n", len(found))
+	for _, f := range found {
+		fmt.Println(f)
+	}
+}
+```
+
+Output:
+
+```text
+Found 4 markdown files:
+guide/deep/advanced.md
+guide/start.md
+index.md
+readme.md
+```
+
+Notice the details that made this short. The `!d.IsDir()` check skips folders (a folder could be *named* `something.md`). The comparison is `== ".md"` — with the dot, because that is what `Ext` returns. And because `WalkDir` visits entries in lexical order, the collected list is already sorted; no extra sorting step was needed. In a real program the temporary folder would be a real docs folder from `os.Args` — everything else stays the same.
+
+---
+
+## 12. Two More Tools to Know About
+
+Two `filepath` functions deserve a mention, even though beginners rarely need them. **`EvalSymlinks`** resolves a path completely, following every symbolic link until it reaches the real file, and returns that final path — useful when you must know where a path *truly* leads, for example in security checks. **`VolumeName`** returns the volume part of a path, such as `C:` on Windows; on Linux and macOS it returns an empty string, because those systems have no drive letters. You now know they exist; reach for them when a problem mentions links or drive letters.
+
+---
+
+## Common Mistakes
+
+### Mistake 1: Gluing paths together with `+` and `"/"`
+
+```go
+// Wrong
+path := folder + "/" + name
+```
+
+If `folder` ends with a slash you get `reports//sales.csv`, and on Windows the `/` is the wrong separator entirely. The fix is the tool from Section 2:
+
+```go
+// Right
+path := filepath.Join(folder, name)
+```
+
+### Mistake 2: Using `path.Join` for real files
+
+```go
+import "path"
+
+// Wrong for files on disk — path always uses "/", on every OS.
+p := path.Join("reports", "sales.csv")
+```
+
+`path` is for URLs and other virtual paths. For anything that lives on a disk, the import must be `"path/filepath"`, so the program uses the separator of the machine it runs on.
+
+### Mistake 3: Forgetting that `Ext` includes the dot
+
+```go
+// Wrong — this is never true, because Ext returns ".md", not "md".
+if filepath.Ext(name) == "md" {
+```
+
+```go
+// Right
+if filepath.Ext(name) == ".md" {
+```
+
+### Mistake 4: Cleaning a path that `Join` already cleaned
+
+```go
+// Redundant — Join already returns a clean path.
+p := filepath.Clean(filepath.Join("a", ".", "b"))
+```
+
+This is not harmful, just wasted motion — and a sign the code's author didn't know `Join` cleans. Save `Clean` for paths that arrived from outside your program.
+
+### Mistake 5: Splitting a path with `strings.Split`
+
+```go
+// Wrong — breaks on Windows, and on any path whose shape surprises you.
+parts := strings.Split(full, "/")
+name := parts[len(parts)-1]
+```
+
+A path is not "a string with slashes in it". Use the dissecting tools from Section 4 — `filepath.Base` for the name, `filepath.Dir` for the folder, `filepath.Split` when you need both halves at once.
+
+### Mistake 6: Comparing paths as raw strings
+
+```go
+a := "a/./b" // typed by a user, or built by other code
+b := "a/b"
+fmt.Println(a == b)
+```
+
+Output:
+
+```text
+false
+```
+
+Two different strings can name the **same** place — `a/./b` and `a/b` are one file. Comparing the raw strings says "different" and your program makes a wrong decision. Clean both sides first, then compare:
+
+```go
+same := filepath.Clean(a) == filepath.Clean(b)
+```
+
+---
+
+## Practice Exercises
+
+1. **Build it properly.** Using only `filepath.Join`, build the path for a file `siam.txt` inside a `users` folder inside a `data` folder. Print the path, then print its folder part with `Dir`.
+
+2. **Clean the mess.** A user typed this path: `photos//2026/./../2025/pic.jpg`. Print the cleaned version.
+
+3. **Take it apart.** For the path `/var/log/app/server.log`, print the folder, the file name, the extension, and the file name without its extension — four lines.
+
+4. **Find the way.** You are standing in the folder `project/docs`. Write the relative path that reaches `project/images/logo.png`, using `filepath.Rel`.
+
+5. **Pick the markdown.** Create a temporary folder containing `report.md`, `notes.txt`, and `todo.md`. Use `filepath.Glob` to find the Markdown files and print just their names.
+
+### Solutions
+
+**Solution 1:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	p := filepath.Join("data", "users", "siam.txt")
+	fmt.Println(p)
+	fmt.Println(filepath.Dir(p))
+}
+```
+
+Output:
+
+```text
+data/users/siam.txt
+data/users
+```
+
+**Solution 2:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	typed := "photos//2026/./../2025/pic.jpg"
+	fmt.Println(filepath.Clean(typed))
+}
+```
+
+Output:
+
+```text
+photos/2025/pic.jpg
+```
+
+The `2026` and the `..` cancelled each other — the user went into `2026` and came straight back out, so the real location is inside `2025`.
+
+**Solution 3:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+)
+
+func main() {
+	full := filepath.Join("/", "var", "log", "app", "server.log")
+
+	base := filepath.Base(full)
+	fmt.Println("Dir:", filepath.Dir(full))
+	fmt.Println("Base:", base)
+	fmt.Println("Ext:", filepath.Ext(full))
+	fmt.Println("Name:", strings.TrimSuffix(base, filepath.Ext(base)))
+}
+```
+
+Output:
+
+```text
+Dir: /var/log/app
+Base: server.log
+Ext: .log
+Name: server
+```
+
+**Solution 4:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"path/filepath"
+)
+
+func main() {
+	rel, err := filepath.Rel(
+		filepath.Join("project", "docs"),
+		filepath.Join("project", "images", "logo.png"),
+	)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(rel)
+}
+```
+
+Output:
+
+```text
+../images/logo.png
+```
+
+Climb out of `docs` (the `..`), then descend into `images`. If you got `images/logo.png` without the `..`, read Section 7 again — that path would look for an `images` folder *inside* `docs`.
+
+**Solution 5:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	dir, err := os.MkdirTemp("", "globex")
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	defer os.RemoveAll(dir)
+
+	for _, name := range []string{"report.md", "notes.txt", "todo.md"} {
+		os.WriteFile(filepath.Join(dir, name), []byte("demo"), 0644)
+	}
+
+	matches, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	for _, m := range matches {
+		fmt.Println(filepath.Base(m))
+	}
+}
+```
+
+Output:
+
+```text
+report.md
+todo.md
+```
+
+Sorted, as `Glob` promises — and `notes.txt` correctly left behind.
+
+---
+
+## Summary
+
+- A path is not a plain string. Gluing pieces with `+` and `"/"` breaks on Windows and leaves messes like `//` and `a/../b` behind.
+- `path` always uses `/` and is for virtual paths like URLs. `path/filepath` uses the operating system's separator and is for real files on disk.
+- `filepath.Join` builds a path from pieces, inserts the right separator, **and cleans the result**.
+- `filepath.Clean` tidies a messy path: it collapses repeated slashes, removes `.`, and resolves `..` where it can.
+- Take paths apart with `Split`, `Dir`, `Base`, and `Ext` — and remember `Ext` includes the dot. The name without the extension is `Base` minus `Ext`, via `strings.TrimSuffix`.
+- `IsAbs` tells absolute from relative; `Abs` makes a path absolute (check its error); `Rel` finds the path from a base to a target.
+- `Match` tests one name against a pattern (`*`, `?`, `[a-z]`), and `*` never crosses a separator. `Glob` searches a folder and returns matching names, sorted.
+- `WalkDir` visits a root and everything inside it, in lexical order, folders before their contents — combine it with `Ext` and `Rel` to build real tools like a Markdown finder.
+- Never compare two paths as raw strings; `Clean` them first.
+
+You can now build, clean, dissect, and search paths on any operating system. The next topic is **encoding/json** — how Go turns data into JSON and back again.
+

@@ -1,36 +1,840 @@
 ---
 title: "math"
-description: "Learn about math in Go."
+description: "The math package is Go's built-in calculator: powers, roots, rounding, trigonometry, and constants like Pi, plus the float traps every beginner must know."
 order: 4
 section: "Go - Standard Library"
-slug: "math"
 ---
 
-## Overview
+Think of the `math` package as the calculator built into Go — but not the small pocket calculator. It is the scientific one, with the extra buttons a normal calculator doesn't have: powers, square roots, rounding in several different ways, trigonometry, logarithms, and constants like Pi ready to use.
 
-math fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+You have actually needed this package already, even if you didn't know it. The moment a program must work out the area of a circle, the distance between two points, or whether a price should round up or down — that is `math` territory.
 
-## Key Concepts
+In this lesson we will press the buttons one at a time, in a sensible order. By the end you will also meet the two famous traps of decimal numbers — and learn how a good programmer avoids them.
 
-- Understand the core idea behind math.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. The Golden Rule: Everything Is `float64`
+
+Before the first example, learn the one rule that explains almost every beginner error with this package:
+
+> **Every function in the `math` package takes `float64` values and returns `float64` values.**
+
+Not `int`. Not `float32`. Always `float64`. So this natural first attempt does **not** compile:
+
+```go
+a := 10
+b := 3
+fmt.Println(math.Max(a, b)) // ERROR: cannot use a (type int) as float64
+```
+
+Go refuses to convert for you — it wants *you* to say the conversion out loud:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"math"
+)
 
 func main() {
-	fmt.Println("Hello from math")
+	a := 10
+	b := 3
+
+	bigger := math.Max(float64(a), float64(b))
+	fmt.Println(bigger)      // prints a float64
+	fmt.Println(int(bigger)) // convert back when you need an int
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying math to a small project.
+```text
+10
+10
+```
+
+Notice two things. First, `math.Max` returned the float64 value `10` — printed simply as `10`, without decimals. Second, converting back with `int(...)` is your job too.
+
+> **Good news for plain integers:** since Go 1.21 there are built-in `max` and `min` functions that work directly with `int` — `max(10, 3)` gives `10`, no conversion, no import. Reach for the `math` package when you are working with decimals, roots, powers, and angles.
+
+---
+
+## 2. The Constants: Pi, E, and Friends
+
+Some numbers appear so often in mathematics that Go keeps them ready-made, with far more decimal places than you would ever type by hand:
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	fmt.Println("Pi:", math.Pi)
+	fmt.Println("E:", math.E)
+}
+```
+
+Output:
+
+```text
+Pi: 3.141592653589793
+E: 2.718281828459045
+```
+
+`math.Pi` is the famous circle constant (circumference ÷ diameter). `math.E` is Euler's number, the base of natural logarithms — it will reappear when we meet `Exp` and `Log` later in this lesson.
+
+There are more constants waiting in the same cupboard:
+
+| Constant       | Value (approx.)    | What it is                           |
+|----------------|--------------------|--------------------------------------|
+| `math.Pi`      | 3.141592653589793  | Circumference ÷ diameter of a circle |
+| `math.E`       | 2.718281828459045  | Euler's number                       |
+| `math.Phi`     | 1.618033988749895  | The golden ratio                     |
+| `math.Sqrt2`   | 1.4142135623730951 | The square root of 2                 |
+| `math.SqrtE`   | 1.6487212707001282 | The square root of E                 |
+| `math.SqrtPi`  | 1.772453850905516  | The square root of Pi                |
+| `math.SqrtPhi` | 1.272019649514069  | The square root of Phi               |
+
+Let's use Pi for something real — the area of a circle is π × r²:
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	radius := 5.0
+	area := math.Pi * radius * radius
+
+	fmt.Println("Exact:", area)
+	fmt.Printf("Rounded: %.2f\n", area)
+}
+```
+
+Output:
+
+```text
+Exact: 78.53981633974483
+Rounded: 78.54
+```
+
+Notice the second line: when a long decimal would be noise for the reader, print it with `%.2f` (from the `fmt` lesson) and say so. We will do that often in this lesson — it keeps the outputs clean without hiding the real values.
+
+---
+
+## 3. Abs, Max, Min, and Dim
+
+Four small everyday tools. `Abs` removes a minus sign, `Max` and `Min` pick the bigger and smaller of two values, and `Dim` returns the difference — but never below zero.
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	fmt.Println("Abs(-7.5):", math.Abs(-7.5))
+	fmt.Println("Abs(7.5):", math.Abs(7.5))
+	fmt.Println("Max(3, 9):", math.Max(3, 9))
+	fmt.Println("Min(3, 9):", math.Min(3, 9))
+	fmt.Println("Dim(8, 3):", math.Dim(8, 3))
+	fmt.Println("Dim(3, 8):", math.Dim(3, 8))
+}
+```
+
+Output:
+
+```text
+Abs(-7.5): 7.5
+Abs(7.5): 7.5
+Max(3, 9): 9
+Min(3, 9): 3
+Dim(8, 3): 5
+Dim(3, 8): 0
+```
+
+Notice the last line: `Dim(3, 8)` would be `3 - 8 = -5`, but `Dim` stops at `0`. Think of it as "how much bigger is the first number — and if it isn't bigger, the answer is zero."
+
+`Abs` deserves a star in your notebook. Later in this lesson it becomes the hero that rescues us from the most famous floating-point trap in all of programming.
+
+---
+
+## 4. Powers and Roots: Pow, Sqrt, and Hypot
+
+`math.Pow(x, y)` means "x raised to the power y" — in school notation, xʸ. And `math.Sqrt` is the square root.
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	fmt.Println("2^10 =", math.Pow(2, 10))
+	fmt.Println("5^2 =", math.Pow(5, 2))
+	fmt.Println("9^0.5 =", math.Pow(9, 0.5)) // power 0.5 is another way to say square root
+	fmt.Println("Sqrt(16) =", math.Sqrt(16))
+	fmt.Println("Sqrt(2) =", math.Sqrt(2))
+	fmt.Println("Cbrt(27) =", math.Cbrt(27)) // cube root: 3 x 3 x 3 = 27
+	fmt.Println("Pow10(3) =", math.Pow10(3))
+}
+```
+
+Output:
+
+```text
+2^10 = 1024
+5^2 = 25
+9^0.5 = 3
+Sqrt(16) = 4
+Sqrt(2) = 1.4142135623730951
+Cbrt(27) = 3
+Pow10(3) = 1000
+```
+
+Notice `Pow10(3)`: it is simply a shortcut for `Pow(10, 3)` — handy because powers of ten are everywhere (thousands, millions, file sizes).
+
+Now a practical one. Pythagoras from school: for a right triangle, a² + b² = c². `math.Hypot(a, b)` gives you c directly — the length of the longest side:
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	// A ladder leans on a wall. Its foot is 3 m from the wall,
+	// and it touches the wall 4 m up. How long is the ladder?
+	distance := math.Hypot(3, 4)
+	fmt.Println("Ladder length:", distance, "m")
+}
+```
+
+Output:
+
+```text
+Ladder length: 5 m
+```
+
+The same function measures the distance between any two points on a screen or a map — that is why game programmers and map programmers use it daily.
+
+---
+
+## 5. The Rounding Family — Read This One Slowly
+
+Here is a question a teacher loves: *"What is 2.5 rounded to a whole number?"*
+
+Most students answer "3" without thinking. Go answers: **"It depends which kind of rounding you mean."** The `math` package has five rounding functions, and they genuinely disagree with each other:
+
+| Function              | What it does                                                             |
+|-----------------------|--------------------------------------------------------------------------|
+| `math.Floor(x)`       | Always rounds **down** (toward negative infinity)                        |
+| `math.Ceil(x)`        | Always rounds **up** (toward positive infinity)                          |
+| `math.Trunc(x)`       | Simply **cuts off** the decimal part (toward zero)                       |
+| `math.Round(x)`       | Rounds to **nearest**, halves go **away from zero** (2.5 → 3, -2.5 → -3) |
+| `math.RoundToEven(x)` | Rounds to **nearest**, halves go to the **even** neighbour (2.5 → 2, 3.5 → 4) |
+
+That last one surprises everyone. It is called **banker's rounding**: when a value sits exactly on the half, it rounds to whichever neighbour is even. Banks and statistics software use it because always rounding halves *up* slowly pushes totals upward over millions of calculations — rounding to even cancels the bias out.
+
+Let's put all five side by side on the three interesting test values, `2.5`, `3.5`, and `-2.5`:
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	values := []float64{2.5, 3.5, -2.5}
+
+	for _, v := range values {
+		fmt.Printf("x = %.1f -> Floor %.0f, Ceil %.0f, Trunc %.0f, Round %.0f, RoundToEven %.0f\n",
+			v, math.Floor(v), math.Ceil(v), math.Trunc(v), math.Round(v), math.RoundToEven(v))
+	}
+}
+```
+
+Output:
+
+```text
+x = 2.5 -> Floor 2, Ceil 3, Trunc 2, Round 3, RoundToEven 2
+x = 3.5 -> Floor 3, Ceil 4, Trunc 3, Round 4, RoundToEven 4
+x = -2.5 -> Floor -3, Ceil -2, Trunc -2, Round -3, RoundToEven -2
+```
+
+Study the negative row carefully — it is where students slip:
+
+- `Floor(-2.5)` is `-3`, not `-2`. "Down" means toward negative infinity, and -3 is below -2.5.
+- `Trunc(-2.5)` is `-2`. Trunc doesn't think about up or down at all; it just deletes the `.5`.
+- `RoundToEven(2.5)` is `2` but `RoundToEven(3.5)` is `4` — in both cases the result is the **even** number. That is the whole trick.
+
+A real-world rounding example — a shop that must charge whole numbers only:
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	price := 19.99
+
+	fmt.Println("Customer pays (Round):", math.Round(price))
+	fmt.Println("Discount price (Floor):", math.Floor(price))
+	fmt.Println("Boxes needed for 10 items, 4 per box (Ceil):", math.Ceil(10.0/4.0))
+}
+```
+
+Output:
+
+```text
+Customer pays (Round): 20
+Discount price (Floor): 19
+Boxes needed for 10 items, 4 per box (Ceil): 3
+```
+
+Notice the last line: `Ceil` is the natural choice whenever "a part still counts as a whole" — boxes, pages, or buses for a school trip.
+
+---
+
+## 6. Remainders: Mod and Remainder
+
+You already know the integer remainder operator `%`: `10 % 3` is `1`. But `%` does not work on `float64` values in Go. For decimals, the package gives you `math.Mod`:
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	fmt.Println("Mod(10, 3) =", math.Mod(10, 3))
+	fmt.Println("Mod(10.5, 3) =", math.Mod(10.5, 3))
+	fmt.Println("Mod(-10, 3) =", math.Mod(-10, 3))
+	fmt.Println("Remainder(10, 3) =", math.Remainder(10, 3))
+	fmt.Println("Remainder(13, 5) =", math.Remainder(13, 5))
+}
+```
+
+Output:
+
+```text
+Mod(10, 3) = 1
+Mod(10.5, 3) = 1.5
+Mod(-10, 3) = -1
+Remainder(10, 3) = 1
+Remainder(13, 5) = -2
+```
+
+Two things to notice. First, `Mod`'s result takes the sign of the **first** number, just like `%` does for integers — that is why `Mod(-10, 3)` is `-1`.
+
+Second, `Remainder(13, 5)` is `-2`, not `3`. `Remainder` follows the IEEE rule: it first rounds the division to the *nearest* whole number (13 ÷ 5 = 2.6, which rounds to 3), then subtracts: 13 − (3 × 5) = −2. It exists mostly for scientific work; in everyday code, `Mod` is the one you want.
+
+---
+
+## 7. Growing and Shrinking: Exp and the Logarithms
+
+`Exp` and `Log` are opposites, like multiplication and division. `math.Exp(x)` raises E to the power x. `math.Log(x)` asks the reverse question: "E to what power gives me x?"
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	fmt.Println("Exp(1) =", math.Exp(1))   // this is E itself
+	fmt.Println("Exp(2) =", math.Exp(2))   // E x E
+	fmt.Println("Log(E) =", math.Log(math.E))
+	fmt.Println("Log(100) =", math.Log(100))
+	fmt.Println("Log10(1000) =", math.Log10(1000))
+	fmt.Println("Log2(8) =", math.Log2(8))
+}
+```
+
+Output:
+
+```text
+Exp(1) = 2.718281828459045
+Exp(2) = 7.38905609893065
+Log(E) = 1
+Log(100) = 4.605170185988092
+Log10(1000) = 3
+Log2(8) = 3
+```
+
+The last two are the friendly ones to remember:
+
+- `Log10` counts in tens: 1000 is 10³, so the answer is `3`. Scientists use it for scales like pH and earthquakes.
+- `Log2` counts in twos: 8 is 2³, so the answer is `3`. Programmers meet it when they ask "how many times can I halve this?" — the heart of binary search.
+- Plain `Log` is the *natural* logarithm (base E). If you expected base 10 and used `Log`, your answer will look strange — a classic mix-up we will meet again in Common Mistakes.
+
+---
+
+## 8. Trigonometry — and the Radians Warning
+
+The package also has the school trigonometry functions: `Sin`, `Cos`, and `Tan`. They work exactly as you learned — with one big warning first:
+
+> **Go's trig functions expect angles in radians, not degrees.** A full circle is 2π radians (≈ 6.28), a half circle is π radians (180°), and a right angle is π/2 (90°). Feed a function `90` expecting degrees and you will get a nonsense answer with no error message.
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	fmt.Printf("Sin(Pi/2) = %.4f\n", math.Sin(math.Pi/2)) // sin of 90 degrees
+	fmt.Printf("Cos(Pi) = %.4f\n", math.Cos(math.Pi))     // cos of 180 degrees
+	fmt.Printf("Tan(Pi/4) = %.4f\n", math.Tan(math.Pi/4)) // tan of 45 degrees
+}
+```
+
+Output:
+
+```text
+Sin(Pi/2) = 1.0000
+Cos(Pi) = -1.0000
+Tan(Pi/4) = 1.0000
+```
+
+We printed with `%.4f` on purpose: the raw value of `math.Tan(math.Pi/4)` is actually `0.9999999999999999`, not exactly `1`. Hold that thought — Section 10 explains exactly why decimals behave this way.
+
+Since humans think in degrees, every graphics and game program keeps a tiny conversion helper. Radians = degrees × π ÷ 180:
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+// toRadians converts an angle from degrees to radians.
+func toRadians(degrees float64) float64 {
+	return degrees * math.Pi / 180
+}
+
+func main() {
+	fmt.Printf("Sin of 30 degrees = %.2f\n", math.Sin(toRadians(30)))
+	fmt.Printf("Cos of 60 degrees = %.2f\n", math.Cos(toRadians(60)))
+	fmt.Printf("180 degrees in radians = %.4f\n", toRadians(180))
+}
+```
+
+Output:
+
+```text
+Sin of 30 degrees = 0.50
+Cos of 60 degrees = 0.50
+180 degrees in radians = 3.1416
+```
+
+Notice the last line: 180 degrees converts to π itself, printed here to 4 decimal places. If your conversion helper ever disagrees with that, the helper is wrong — it is a built-in self-test.
+
+---
+
+## 9. Special Values: NaN and Infinity
+
+Decimal arithmetic can produce two strange results that integers never can.
+
+**Infinity** appears when a float division by zero happens (float division does *not* crash the way integer division does). **NaN** — "Not a Number" — appears when a calculation has no meaningful answer at all, like the square root of a negative number.
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	one := 1.0
+	zero := 0.0
+
+	infinity := one / zero
+	notANumber := math.Sqrt(-1)
+
+	fmt.Println("1.0 / 0.0 =", infinity)
+	fmt.Println("Sqrt(-1) =", notANumber)
+	fmt.Println("IsInf:", math.IsInf(infinity, 1))
+	fmt.Println("IsNaN:", math.IsNaN(notANumber))
+}
+```
+
+Output:
+
+```text
+1.0 / 0.0 = +Inf
+Sqrt(-1) = NaN
+IsInf: true
+IsNaN: true
+```
+
+`math.Inf(1)` creates positive infinity directly and `math.Inf(-1)` creates negative infinity; `math.IsInf(x, 1)` tests for positive, `math.IsInf(x, -1)` for negative, and `math.IsInf(x, 0)` for either.
+
+Now the surprise every programmer must see once. You might try to test for NaN like this: `x == math.NaN()`. **It will never be true.** By the rules of floating point, NaN is not equal to anything — not even itself:
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	x := math.NaN()
+
+	fmt.Println("x == x is", x == x)       // false! NaN is not even equal to itself
+	fmt.Println("math.IsNaN(x) is", math.IsNaN(x))
+}
+```
+
+Output:
+
+```text
+x == x is false
+math.IsNaN(x) is true
+```
+
+So the rule is simple: never compare with NaN — always ask `math.IsNaN`. The same goes for data arriving from calculations you don't control: check for NaN and infinity before the values poison the rest of your program.
+
+---
+
+## 10. The Famous Trap: 0.1 + 0.2 Is Not 0.3
+
+Time for the most famous surprise in all of programming. Run this in any language — Go, Python, JavaScript — and you get the same shock:
+
+```go
+package main
+
+import (
+	"fmt"
+)
+
+func main() {
+	sum := 0.1 + 0.2
+
+	fmt.Println("0.1 + 0.2 =", sum)
+	fmt.Println("Is it equal to 0.3?", sum == 0.3)
+}
+```
+
+Output:
+
+```text
+0.1 + 0.2 = 0.30000000000000004
+Is it equal to 0.3? false
+```
+
+Why? Computers store decimals in binary (base 2), and just as 1/3 cannot be written exactly in decimal (0.333… forever), the numbers 0.1 and 0.2 cannot be written exactly in binary. The computer stores the *closest possible* value instead — close, but not exact. Two almost-exact values added together can land a hair away from the almost-exact 0.3.
+
+This is not a Go bug, and no language can fix it. Professional programmers handle it with one habit: **never compare floats with `==`. Compare how *close* they are instead.** If the difference is smaller than a tiny tolerance (called an *epsilon*), treat them as equal:
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	sum := 0.1 + 0.2
+
+	const epsilon = 1e-9 // 0.000000001 — our "close enough" distance
+	fmt.Println("Close enough to 0.3?", math.Abs(sum-0.3) < epsilon)
+}
+```
+
+Output:
+
+```text
+Close enough to 0.3? true
+```
+
+Notice who does the work: `math.Abs`, from Section 3. It strips the sign from the difference, so the check works no matter which value is bigger.
+
+Two practical rules to carry with you:
+
+- Use the epsilon comparison for any float equality test — results of calculations, sensor readings, coordinates.
+- **Never store money in a `float64`.** Prices in real systems are stored as whole cents in an `int` (1999 instead of 19.99), precisely so this trap can never touch them.
+
+---
+
+## 11. A Quick Visit Next Door: math/rand
+
+Students often look for dice-rolling inside the `math` package. It isn't there — randomness lives in its own package, **`math/rand`**. Different package, different import. Here is the short tour:
+
+```go
+package main
+
+import (
+	"fmt"
+	"math/rand"
+)
+
+func main() {
+	fmt.Println("A whole number from 0 to 9:", rand.Intn(10))
+	fmt.Println("A decimal from 0.0 to 1.0:", rand.Float64())
+
+	coin := "heads"
+	if rand.Intn(2) == 1 {
+		coin = "tails"
+	}
+	fmt.Println("Coin flip:", coin)
+}
+```
+
+Output (your numbers will be different — that is the point of random):
+
+```text
+A whole number from 0 to 9: 7
+A decimal from 0.0 to 1.0: 0.41702200470269336
+Coin flip: heads
+```
+
+`rand.Intn(n)` returns a whole number from `0` up to — but not including — `n`. `rand.Shuffle` shuffles a slice in place, and `rand.Perm(n)` returns a random ordering of the numbers `0` to `n-1`; both are one-liners you can look up now that you know the package exists.
+
+Two things a teacher must tell you plainly:
+
+- **No seeding needed anymore.** In old Go code (before Go 1.20) you had to call `rand.Seed(...)` or every run produced the same "random" numbers. Modern Go seeds itself automatically, so those old tutorials' first step is now unnecessary.
+- **`math/rand` is not for security.** Its numbers are predictable to anyone who studies them. Never use it for passwords, tokens, or lottery money — that job belongs to the `crypto/rand` package.
+
+---
+
+## 12. Common Mistakes
+
+### Mistake 1: Passing an `int` to a math function
+
+```go
+n := 16
+fmt.Println(math.Sqrt(n)) // ERROR: cannot use n (type int) as float64
+```
+
+**Why it's wrong:** every `math` function speaks `float64` only (Section 1). **The fix:** convert on the way in, and convert back if you need an int: `math.Sqrt(float64(n))`.
+
+### Mistake 2: Expecting Floor to "just remove the decimals" for negatives
+
+```go
+fmt.Println(math.Floor(-2.5)) // student expects -2, gets -3
+```
+
+**Why it's wrong:** `Floor` always goes *down* the number line, and down from -2.5 is -3. The function that "just removes the decimals" is `Trunc`. **The fix:** choose by meaning — `Floor` for down, `Trunc` for chopping, `Round` for nearest.
+
+### Mistake 3: Using degrees with Sin and Cos
+
+```go
+fmt.Println(math.Sin(90)) // student expects 1 ... gets 0.8939966636005579
+```
+
+**Why it's wrong:** the argument is in *radians*. `90` radians is a real angle, just not the one the student meant, so Go happily computes the wrong thing — no error, only a wrong answer. **The fix:** convert first: `math.Sin(90 * math.Pi / 180)` gives `1`.
+
+### Mistake 4: Testing floats with `==`
+
+```go
+if 0.1+0.2 == 0.3 { // never true
+	fmt.Println("equal")
+}
+```
+
+**Why it's wrong:** binary storage makes most decimals slightly inexact (Section 10), so exact equality almost never holds after arithmetic. **The fix:** `math.Abs(a-b) < 1e-9`.
+
+### Mistake 5: Using `Log` when you meant `Log10`
+
+```go
+fmt.Println(math.Log(1000)) // student expects 3, gets 6.907755278982137
+```
+
+**Why it's wrong:** `Log` is base E, not base 10. The student computed "E to what power gives 1000" — a correct answer to the wrong question. **The fix:** pick the base by name: `Log10` for tens, `Log2` for twos, `Log` only when you truly mean natural log.
+
+### Mistake 6: Checking for NaN with `==`
+
+```go
+if result == math.NaN() { // never true, even when result IS NaN
+	fmt.Println("bad result")
+}
+```
+
+**Why it's wrong:** NaN is not equal to anything, including itself (Section 9). **The fix:** always ask `math.IsNaN(result)`.
+
+---
+
+## 13. Practice Exercises
+
+Try each one yourself before looking at the solutions. All of them use only what this lesson covered.
+
+1. **Circle and square.** A circle has radius `7`. Print its area, rounded to 2 decimal places.
+2. **The long wall.** A rectangular garden is 6 m by 8 m. Print the length of the diagonal path from one corner to the opposite corner.
+3. **Rounding a bill.** A bill is `49.5`. Print what the customer pays with `Round`, with `RoundToEven`, and with `Ceil`. (One of these will surprise you — explain to yourself why.)
+4. **Bigger of three.** Using only `math.Max`, print the largest of `12.5`, `7.9`, and `20.1`.
+5. **Float detective.** Write a program that checks, using an epsilon of `1e-9`, whether `math.Sqrt(2)` squared gives back `2`. Print the actual product first, so you can see how close it lands.
+
+### Solutions
+
+**Solution 1:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	radius := 7.0
+	area := math.Pi * radius * radius
+	fmt.Printf("Area: %.2f\n", area)
+}
+```
+
+Output:
+
+```text
+Area: 153.94
+```
+
+**Solution 2:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	diagonal := math.Hypot(6, 8)
+	fmt.Println("Diagonal:", diagonal, "m")
+}
+```
+
+Output:
+
+```text
+Diagonal: 10 m
+```
+
+**Solution 3:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	bill := 49.5
+
+	fmt.Println("Round:", math.Round(bill))
+	fmt.Println("RoundToEven:", math.RoundToEven(bill))
+	fmt.Println("Ceil:", math.Ceil(bill))
+}
+```
+
+Output:
+
+```text
+Round: 50
+RoundToEven: 50
+Ceil: 50
+```
+
+All three agree here — because 49.5 sits between 49 and 50, and 50 is both the even neighbour *and* the one away from zero. Now try the same program with `48.5`: `Round` and `Ceil` both answer `49`, but `RoundToEven` answers `48`, because 48 is the even neighbour. That one changed bill is the whole banker's-rounding lesson in miniature.
+
+**Solution 4:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	largest := math.Max(12.5, math.Max(7.9, 20.1))
+	fmt.Println("Largest:", largest)
+}
+```
+
+Output:
+
+```text
+Largest: 20.1
+```
+
+Notice the nesting: `math.Max` only ever compares two values, so compare two first, then compare the winner with the third. (The built-in `max` from Section 1 accepts any number of arguments at once — `max(12.5, 7.9, 20.1)` works too, since built-ins accept floats as happily as ints.)
+
+**Solution 5:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"math"
+)
+
+func main() {
+	root := math.Sqrt(2)
+	product := root * root
+
+	fmt.Println("Sqrt(2) squared is:", product)
+	fmt.Println("Close enough to 2?", math.Abs(product-2) < 1e-9)
+}
+```
+
+Output:
+
+```text
+Sqrt(2) squared is: 2.0000000000000004
+Close enough to 2? true
+```
+
+Even the square root of 2 — a value Go stores as precisely as a `float64` possibly can — misses its target by 0.0000000000000004 when squared. That tiny miss is exactly why the epsilon habit from Section 10 matters.
+
+---
+
+## Summary
+
+- Every `math` function works with `float64` — convert ints in with `float64(x)` and back with `int(x)`. (For plain ints, the built-in `max`/`min` need no import.)
+- Constants are ready-made: `math.Pi`, `math.E`, `math.Phi`, `math.Sqrt2`, and more.
+- `Abs` removes a sign; `Max`/`Min` pick extremes; `Dim` is a difference that never goes below zero.
+- `Pow` raises powers, `Sqrt`/`Cbrt` take roots, `Pow10` is the powers-of-ten shortcut, and `Hypot` applies Pythagoras for you.
+- Rounding is a family, not a function: `Floor` (down), `Ceil` (up), `Trunc` (chop), `Round` (nearest, halves away from zero), `RoundToEven` (nearest, halves to even — banker's rounding).
+- `Mod` is `%` for floats; `Exp`/`Log` are opposites; `Log10` counts tens and `Log2` counts twos.
+- Trig functions (`Sin`, `Cos`, `Tan`) take **radians** — convert degrees with `degrees * math.Pi / 180`.
+- Float division by zero gives `+Inf`/`-Inf`, impossible results give `NaN`, and NaN is never equal to anything — test with `math.IsNaN` and `math.IsInf`.
+- **Never compare floats with `==`.** Use `math.Abs(a-b) < 1e-9` — and keep money in integer cents, not floats.
+- Random numbers live in a different package, `math/rand` (auto-seeded since Go 1.20; use `crypto/rand` for anything security-related).
+
+You can now calculate almost anything a program needs. But programs also live in *time* — they wait, they schedule, they stamp records with dates. That is the next lesson: the **time** package.

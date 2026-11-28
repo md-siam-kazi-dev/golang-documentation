@@ -1,36 +1,1082 @@
 ---
 title: "os"
-description: "Learn about os in Go."
+description: "The os package lets a Go program work with the operating system: command-line arguments, environment variables, files, folders, and processes."
 order: 6
 section: "Go - Standard Library"
-slug: "os"
 ---
 
-## Overview
+Think of the `os` package as your program's hands.
 
-os fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Until now, your program has lived in its own little world — variables, loops, functions. But real programs need to touch the world outside themselves: read a file, create a folder, check a setting, or listen to what the user typed when starting the program.
 
-## Key Concepts
+That is exactly what the `os` package does. It is your program's connection to the **operating system** — Windows, macOS, or Linux.
 
-- Understand the core idea behind os.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+In this lesson we will use `os` to:
 
-## Example
+- Read command-line arguments
+- Read environment variables (settings)
+- Write and read files
+- Create folders and inspect files
+- Append to a log file, like real programs do
+
+Let's start with the simplest idea: talking to the person who started your program.
+
+---
+
+## 1. Command-Line Arguments: `os.Args`
+
+When you run a program, you can give it extra words on the command line:
+
+```bash
+go run main.go Siam
+```
+
+Here, `Siam` is a **command-line argument**. Your program can read all of these words from a slice called `os.Args`.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
 
 func main() {
-	fmt.Println("Hello from os")
+	fmt.Println(os.Args)
 }
 ```
 
-## Next Steps
+Run it with:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying os to a small project.
+```bash
+go run main.go hello world
+```
+
+Output (sample output — the first path will differ on your machine):
+
+```text
+[/tmp/go-build123456/b001/exe/main hello world]
+```
+
+Notice two things:
+
+- `os.Args` is a slice of strings: every word becomes one element.
+- The **first element, `os.Args[0]`, is the program's own name/path** — not your first real argument. Your arguments start at `os.Args[1]`.
+
+That second point surprises every beginner. Keep it in mind: `os.Args[1]` is the first thing the user actually gave you.
+
+---
+
+## 2. A Friendly Greeter Using Arguments
+
+Let's build something small: a program that greets the name given on the command line.
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Println("Please give me a name. Example: go run main.go Siam")
+		return
+	}
+
+	name := os.Args[1]
+	fmt.Println("Hello,", name)
+}
+```
+
+Run it with a name:
+
+```bash
+go run main.go Siam
+```
+
+Output:
+
+```text
+Hello, Siam
+```
+
+Run it with no name, and the `len` check protects you:
+
+```text
+Please give me a name. Example: go run main.go Siam
+```
+
+Notice the pattern: **always check `len(os.Args)` before touching `os.Args[1]`**. If the user gave nothing, `os.Args[1]` does not exist and your program would crash with an index out of range panic. We will meet this again in the Common Mistakes section.
+
+---
+
+## 3. Environment Variables: Settings From Outside
+
+Programs often need settings: which mode to run in, a folder path, a secret key. Hard-coding them is bad — you would have to rebuild the program for every change.
+
+Instead, programs read **environment variables**: named settings that live in the operating system, outside your code.
+
+Think of them like labels on switches in the room where your program runs. Your program looks up and reads the labels.
+
+The simplest reader is `os.Getenv`. It returns the value, or an empty string if the variable is not set:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	mode := os.Getenv("APP_MODE")
+	if mode == "" {
+		mode = "development" // default when not set
+	}
+
+	fmt.Println("Running in mode:", mode)
+}
+```
+
+Output (when `APP_MODE` is not set on your machine):
+
+```text
+Running in mode: development
+```
+
+Now set it before running (on macOS/Linux):
+
+```bash
+APP_MODE=production go run main.go
+```
+
+Output:
+
+```text
+Running in mode: production
+```
+
+Same program, different behaviour — no code change. That is the whole point of environment variables.
+
+---
+
+## 4. `Getenv` or `LookupEnv`? Empty Is Not the Same as Missing
+
+Here is a subtle question: if `Getenv` returns `""`, does it mean the variable is **not set**, or that it is set to an **empty value**?
+
+`Getenv` cannot tell you. When the difference matters, use `os.LookupEnv`. It returns two values: the value, and a `bool` that says whether the variable exists at all.
+
+This example also shows `os.Setenv` (create/change a variable for this program) and `os.Unsetenv` (remove it):
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	os.Setenv("APP_MODE", "") // set, but empty
+
+	value, exists := os.LookupEnv("APP_MODE")
+	fmt.Printf("APP_MODE: value=%q exists=%v\n", value, exists)
+
+	value, exists = os.LookupEnv("NO_SUCH_VARIABLE")
+	fmt.Printf("NO_SUCH_VARIABLE: value=%q exists=%v\n", value, exists)
+
+	os.Unsetenv("APP_MODE")
+	_, exists = os.LookupEnv("APP_MODE")
+	fmt.Println("After Unsetenv, APP_MODE exists:", exists)
+
+	fmt.Println("Total environment variables:", len(os.Environ()))
+}
+```
+
+Output (the total count is a sample — it depends on your machine):
+
+```text
+APP_MODE: value="" exists=true
+NO_SUCH_VARIABLE: value="" exists=false
+After Unsetenv, APP_MODE exists: false
+Total environment variables: 42
+```
+
+Notice that `%q` in the output. It prints a string with quotes, so an empty string shows as `""` instead of invisible nothing. Very useful when debugging.
+
+One more function to know: `os.Environ()` returns **all** environment variables as a slice of `"KEY=value"` strings. You just saw it used with `len`. You rarely need the whole list, but it is there.
+
+> Remember: `Setenv` only changes the variable for your running program (and any programs it starts). It does not change your computer's settings permanently.
+
+---
+
+## 5. Where Am I? Working Directory, Hostname, and Process ID
+
+Sometimes a program needs to know about itself and its surroundings. Four small functions cover the common questions:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	dir, err := os.Getwd()
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	fmt.Println("Working directory:", dir)
+
+	host, err := os.Hostname()
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	fmt.Println("Computer name:", host)
+
+	fmt.Println("Process ID:", os.Getpid())
+
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	fmt.Println("Home directory:", home)
+}
+```
+
+Output (sample output — every line will differ on your machine):
+
+```text
+Working directory: /home/siam/projects/hello
+Computer name: siams-laptop
+Process ID: 12345
+Home directory: /home/siam
+```
+
+Quick tour:
+
+- `os.Getwd()` — the **working directory**: the folder the program was started from. Relative file paths are measured from here.
+- `os.Hostname()` — the name of the computer.
+- `os.Getpid()` — the **process ID**: the number the operating system gave your running program. No error, no fuss — it just returns an `int`.
+- `os.UserHomeDir()` — the current user's home folder. Useful when you need a safe place to store your program's files.
+
+Notice that three of them return an error. Checking errors feels repetitive, but it is the Go way — the `os` package will make you practice it a lot in this lesson.
+
+---
+
+## 6. Stopping Right Now: `os.Exit`
+
+Sometimes a program hits a problem it cannot recover from, and the kindest thing to do is stop immediately with an error code.
+
+That is `os.Exit`:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "Error: missing file name")
+		os.Exit(1)
+	}
+
+	fmt.Println("Working with file:", os.Args[1])
+}
+```
+
+Run it with no arguments. Output:
+
+```text
+Error: missing file name
+```
+
+And the program exits with code 1. By convention, **exit code 0 means success, and any non-zero code means something went wrong**. Other programs and scripts check this code.
+
+Now the teacher's warning, and it is important:
+
+> **`defer` does NOT run when you call `os.Exit`.**
+
+`os.Exit` stops the program instantly — no cleanup, no deferred function calls, nothing. If you deferred closing a file and then call `os.Exit`, that file is never closed by your code.
+
+So use `os.Exit` carefully, and mostly in `main`. In other functions, it is usually better to return an error and let `main` decide what to do.
+
+---
+
+## 7. Writing a Whole File the Easy Way: `os.WriteFile`
+
+Time for files. The easiest way to write a file in Go is one function: `os.WriteFile`. Give it a name, the data as bytes, and a permission number:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	data := []byte("Hello, file!\nThis is my first file.\n")
+
+	err := os.WriteFile("hello.txt", data, 0644)
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Println("File written.")
+	defer os.Remove("hello.txt") // clean up the demo file when main ends
+}
+```
+
+Output:
+
+```text
+File written.
+```
+
+Notice three things:
+
+1. A Go `string` is not the same as file data. Files work with **bytes**, so we convert with `[]byte("...")`.
+2. `WriteFile` creates the file if it does not exist, and **overwrites it completely** if it does. No warning. Be careful.
+3. The demo cleans up after itself with `defer os.Remove(...)`, so no stray file is left behind. The examples in this lesson do this whenever they create a throwaway file.
+
+### What is that `0644` number?
+
+That is the file **permission** — who is allowed to do what with the file. You will see these numbers everywhere, so let's decode the common ones:
+
+- The number is written in a special form starting with `0` (like `0644` or `0755`). Always write the leading zero.
+- Read it as three digits: **owner, group, everyone else**.
+- Each digit is built from: read = 4, write = 2, execute = 1. Add them up.
+
+So `0644` means: owner can read+write (4+2 = 6), group can read (4), everyone else can read (4). That is the normal choice for regular files, and you will use it in almost every example.
+
+`0755` means the owner can do everything (4+2+1 = 7) and the others can read and execute (5). Use it for **folders** and for programs/scripts that need to be run — a folder must be "executable" for anyone to open it.
+
+Rule of thumb for this lesson: **files get `0644`, folders get `0755`**.
+
+---
+
+## 8. Reading a Whole File the Easy Way: `os.ReadFile`
+
+Reading is the mirror image. `os.ReadFile` gives you back the file's contents as bytes:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	// First, create a file to read.
+	os.WriteFile("poem.txt", []byte("Roses are red\nViolets are blue\n"), 0644)
+	defer os.Remove("poem.txt")
+
+	data, err := os.ReadFile("poem.txt")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Print(string(data)) // convert bytes to string to print them
+}
+```
+
+Output:
+
+```text
+Roses are red
+Violets are blue
+```
+
+Notice the conversion: `string(data)` turns the bytes back into text. Almost every beginner program uses `ReadFile` and `WriteFile` for small files — configuration, notes, small data. For huge files you would read in pieces instead (the `io` lesson comes next), because `ReadFile` loads the **whole file into memory at once**.
+
+### What if the file does not exist?
+
+Then you get an error, and you can ask *what kind* of error it was with `os.IsNotExist`:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	_, err := os.ReadFile("missing.txt")
+	if err != nil {
+		if os.IsNotExist(err) {
+			fmt.Println("That file does not exist.")
+		} else {
+			fmt.Println("Some other error:", err)
+		}
+	}
+}
+```
+
+Output:
+
+```text
+That file does not exist.
+```
+
+Notice the style: don't just print every error the same way. `os.IsNotExist` lets your program react kindly — for example, by creating the file instead of crashing.
+
+---
+
+## 9. Opening Files Properly: `os.Open`, `os.Create`, and `defer Close`
+
+`ReadFile` and `WriteFile` are convenient, but real programs often need a **file handle**: an open connection to a file that you read from or write to step by step.
+
+When you open a file, you must close it. An open file uses resources from the operating system, and there is a limit to how many files a program may hold open at once.
+
+The idiomatic Go pattern is: open, then immediately `defer` the close.
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"os"
+)
+
+func main() {
+	// Create a file and write to it through its handle.
+	out, err := os.Create("diary.txt")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	defer out.Close()             // runs when main ends
+	defer os.Remove("diary.txt")  // clean up (deferred calls run last-in, first-out)
+
+	out.WriteString("Dear diary,\n")
+	out.WriteString("Today I learned about files in Go.\n")
+
+	// Now open it again, this time for reading.
+	in, err := os.Open("diary.txt")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	defer in.Close()
+
+	data, err := io.ReadAll(in) // read everything from the open file
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+Dear diary,
+Today I learned about files in Go.
+```
+
+Let's walk through the new pieces:
+
+- `os.Create(name)` creates (or empties!) a file and returns a handle for **writing**. Notice: like `WriteFile`, it wipes an existing file of the same name.
+- `os.Open(name)` opens an existing file for **reading only**. It fails if the file does not exist.
+- Both return a `*os.File` — the handle. You write with methods like `WriteString`, and read with helpers like `io.ReadAll`.
+- `defer file.Close()` right after opening is the pattern you will see in every Go codebase. It guarantees the close happens even if you return early because of an error.
+
+Why does closing matter so much? Two reasons: the operating system limits open files, and for writing, closing **flushes** any last buffered data to disk. Forget to close, and in bigger programs you will eventually meet "too many open files" errors.
+
+---
+
+## 10. Appending: Adding to a File Without Erasing It
+
+A log file has a special need: every new line should be **added to the end**, never erasing what came before.
+
+`WriteFile` and `Create` both erase. For appending, you need `os.OpenFile` — the most flexible opener, where you describe exactly what you want with **flags**:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func addLog(message string) error {
+	file, err := os.OpenFile("app.log",
+		os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	_, err = file.WriteString(message + "\n")
+	return err
+}
+
+func main() {
+	addLog("Program started")
+	addLog("User logged in")
+
+	data, _ := os.ReadFile("app.log")
+	fmt.Print(string(data))
+
+	os.Remove("app.log") // clean up
+}
+```
+
+Output:
+
+```text
+Program started
+User logged in
+```
+
+Now let's decode that flag combination, because you will copy-paste it for the rest of your Go career. The `|` symbol combines flags:
+
+- `os.O_APPEND` — every write goes to the **end** of the file.
+- `os.O_CREATE` — **create** the file if it does not exist yet.
+- `os.O_WRONLY` — open for **writing only**.
+
+Together they say: "Open this log for writing, create it if needed, and always add to the end." If you ran this program twice *without* the cleanup line, the file would keep growing — two runs, four lines. That is appending working exactly as intended.
+
+Other flags exist (`os.O_RDONLY` for read-only, `os.O_RDWR` for read+write, `os.O_TRUNC` to erase on open), but the append trio above is the one to memorize.
+
+---
+
+## 11. Working With Folders
+
+Files live in folders (directories). The `os` package handles those too.
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	// Mkdir creates ONE folder. It fails if the parent does not exist.
+	err := os.Mkdir("photos", 0755)
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	// MkdirAll creates a whole nested path at once,
+	// and it does NOT fail if the folders already exist.
+	err = os.MkdirAll("photos/2026/november", 0755)
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	os.WriteFile("photos/2026/november/trip.txt", []byte("Beach photos"), 0644)
+
+	// ReadDir lists what is inside a folder.
+	entries, err := os.ReadDir("photos/2026/november")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	for _, entry := range entries {
+		fmt.Println("Found:", entry.Name(), "| is a folder:", entry.IsDir())
+	}
+
+	os.RemoveAll("photos") // clean up the whole demo tree
+}
+```
+
+Output:
+
+```text
+Found: trip.txt | is a folder: false
+```
+
+Key differences to remember:
+
+- `os.Mkdir` makes exactly one folder. `os.MkdirAll` makes a whole chain like `photos/2026/november`, creating parents as needed — and it is safe to call when the folders already exist. When in doubt, `MkdirAll` is the friendlier choice.
+- `os.ReadDir` returns the entries inside a folder. Each entry can tell you its `Name()` and whether it `IsDir()`.
+- Removing has two versions, and the difference matters: `os.Remove` deletes **one file or one empty folder** (it refuses a non-empty folder), while `os.RemoveAll` deletes a folder **and everything inside it, recursively**.
+
+> Teacher's warning: `RemoveAll` is powerful and permanent. There is no recycle bin and no undo. Double-check the path before you call it — a variable holding the wrong folder name here can ruin your day.
+
+---
+
+## 12. Asking Questions About a File: `os.Stat` and `os.Rename`
+
+Before working with a file, you often want facts about it: How big is it? Is it a folder? When was it last changed? `os.Stat` answers all of these:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	os.WriteFile("report.txt", []byte("Sales report"), 0644)
+
+	info, err := os.Stat("report.txt")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Println("Name:", info.Name())
+	fmt.Println("Size in bytes:", info.Size())
+	fmt.Println("Is a folder:", info.IsDir())
+	fmt.Println("Last changed:", info.ModTime().Format("2006-01-02 15:04"))
+
+	// Rename moves a file — or just gives it a new name in the same folder.
+	err = os.Rename("report.txt", "report-2026.txt")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	_, err = os.Stat("report-2026.txt")
+	fmt.Println("New name exists:", err == nil)
+
+	os.Remove("report-2026.txt") // clean up
+}
+```
+
+Output (the time is a sample — it will be the moment you run it):
+
+```text
+Name: report.txt
+Size in bytes: 12
+Is a folder: false
+Last changed: 2026-11-29 10:15
+New name exists: true
+```
+
+Notice the strange date format, `2006-01-02 15:04`. Go formats times using a fixed reference date instead of codes like `YYYY-MM-DD`. It looks odd the first time; the `time` page in this section explains why. For now, just copy the pattern when you need a tidy date.
+
+And notice what `Rename` really does: it **moves** the file. Same folder with a new name is a rename; a different folder in the path is a move. One function, both jobs.
+
+---
+
+## 13. The Standard Streams: `os.Stdout` and `os.Stderr`
+
+Your program is born with three streams already open:
+
+- `os.Stdin` — standard **input** (the keyboard, usually). You met reading from it on the `fmt` page with `Scan`.
+- `os.Stdout` — standard **output**: where normal results go.
+- `os.Stderr` — standard **error**: a separate stream just for error messages.
+
+Why separate errors from normal output? Because tools can then redirect them independently — save the results to a file, but still see the errors on screen.
+
+You write to these streams with `fmt.Fprintf`, which is `Printf` with a destination first:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	fmt.Fprintln(os.Stdout, "This is a normal result.")
+	fmt.Fprintln(os.Stderr, "This is an error message.")
+	fmt.Fprintf(os.Stderr, "Failed to open %s\n", "data.csv")
+}
+```
+
+Output (both streams appear on your screen, which is why they look mixed together here):
+
+```text
+This is a normal result.
+This is an error message.
+Failed to open data.csv
+```
+
+In fact, `fmt.Println` is really just a shortcut for printing to `os.Stdout`. And remember Section 6: error messages belong on `os.Stderr`, often right before an `os.Exit(1)`.
+
+---
+
+## 14. Practical Example: A Tiny Note Saver
+
+Let's combine everything — arguments, appending, timestamps, and reading back — into one small but real tool: a note saver. You type a note on the command line, and the program appends it, with the time, to `notes.txt`.
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "Usage: note <your note here>")
+		os.Exit(1)
+	}
+
+	note := strings.Join(os.Args[1:], " ")
+	line := time.Now().Format("2006-01-02 15:04") + " - " + note + "\n"
+
+	file, err := os.OpenFile("notes.txt",
+		os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
+	defer file.Close()
+
+	if _, err := file.WriteString(line); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
+
+	fmt.Println("Note saved. Your notes so far:")
+
+	data, err := os.ReadFile("notes.txt")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
+	fmt.Print(string(data))
+}
+```
+
+Run it twice (this example deliberately keeps `notes.txt`, so you can watch it grow — delete the file when you are done playing):
+
+```bash
+go run main.go Buy milk and eggs
+go run main.go Call Rakib about the match
+```
+
+Output of the second run (the timestamps are samples — yours will show your current time):
+
+```text
+Note saved. Your notes so far:
+2026-11-29 10:20 - Buy milk and eggs
+2026-11-29 10:21 - Call Rakib about the match
+```
+
+See how the pieces fit? `os.Args` collected the words, `strings.Join` glued them into one note, `OpenFile` with the append flags added the line without erasing the old note, and `ReadFile` showed the result. That is a complete, useful program in about 40 lines — built entirely from this lesson.
+
+---
+
+## 15. Common Mistakes
+
+Every student makes these. Let's fix them before they bite you.
+
+### Mistake 1: Reading `os.Args[1]` without checking
+
+```go
+name := os.Args[1] // PANIC if the user gave no argument
+```
+
+**Why it's wrong:** if the program runs with no arguments, the slice has only one element (the program name), and index 1 does not exist.
+
+**The fix:** check the length first, like in Section 2:
+
+```go
+if len(os.Args) < 2 {
+	fmt.Println("Please give me a name.")
+	return
+}
+name := os.Args[1]
+```
+
+### Mistake 2: Forgetting to close a file
+
+```go
+file, _ := os.Open("big.txt")
+// ... read, read, read ... and never close
+```
+
+**Why it's wrong:** open files are limited resources. A long-running program that keeps opening without closing eventually fails with "too many open files" — usually at the worst moment.
+
+**The fix:** `defer file.Close()` on the very next line after a successful open. Make it a reflex.
+
+### Mistake 3: Expecting `defer` to save you before `os.Exit`
+
+```go
+defer file.Close()
+os.Exit(1) // the deferred Close NEVER runs
+```
+
+**Why it's wrong:** `os.Exit` halts the program instantly; deferred calls are skipped entirely.
+
+**The fix:** close things yourself before exiting, or better — return an error up to `main` and exit only when there is nothing left to clean up.
+
+### Mistake 4: Using `WriteFile` when you meant to append
+
+**Why it's wrong:** `WriteFile` (and `Create`) erase the existing file first. Students "add a line to the log" and discover yesterday's log is gone.
+
+**The fix:** for logs and anything that must grow, use `OpenFile` with `os.O_APPEND|os.O_CREATE|os.O_WRONLY` from Section 10.
+
+### Mistake 5: Ignoring the error from `os` functions
+
+```go
+data, _ := os.ReadFile("important.txt")
+fmt.Print(string(data)) // prints nothing, and you never learn why
+```
+
+**Why it's wrong:** the blank identifier throws the error away. A missing file and an empty file look exactly the same, and you will debug for an hour.
+
+**The fix:** check the error, and use `os.IsNotExist` when "file missing" deserves its own friendly message (Section 8).
+
+### Mistake 6: Writing permissions without the leading zero
+
+```go
+os.WriteFile("a.txt", data, 644) // wrong: this is not the permission you think it is
+```
+
+**Why it's wrong:** `0644` is a special number format. Plain `644` is a completely different (and wrong) permission value.
+
+**The fix:** always write permissions as `0644` for files and `0755` for folders.
+
+---
+
+## 16. Practice Exercises
+
+Try these yourself before opening the solutions. Each one uses only ideas from this lesson.
+
+### Exercise 1: Personal Greeter
+
+Write a program that takes a first name and a last name as two arguments and prints `Hello, First Last!`. If fewer than two names are given, print a friendly usage message instead of crashing.
+
+### Exercise 2: Mode Checker
+
+Read the environment variable `APP_ENV`. If it is not set, print `Environment: not set`. If it is set, print `Environment: ` followed by its value. Use `LookupEnv` so you can tell the two cases apart. Then set it from the command line (`APP_ENV=test go run main.go`) and run again.
+
+### Exercise 3: File Creator and Reader
+
+Write a program that writes your name and your city, each on its own line, into `about.txt` using `WriteFile`. Then read the file back with `ReadFile` and print its contents. Clean up the file at the end.
+
+### Exercise 4: Line Appender
+
+Write a helper function `addLine(text string)` that appends one line to `lines.txt` using `OpenFile` with the append flags. Call it three times from `main` with three different sentences, then print the whole file. Clean up at the end.
+
+### Exercise 5: Folder Inspector
+
+Create the folder path `data/backup` with `MkdirAll`. Write a small file inside it. Use `ReadDir` on `data` and on `data/backup` to print what each folder contains, and `Stat` to print the size of your file. Clean up with `RemoveAll`.
+
+---
+
+### Solutions
+
+**Solution 1**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	if len(os.Args) < 3 {
+		fmt.Println("Usage: go run main.go <first> <last>")
+		return
+	}
+	fmt.Printf("Hello, %s %s!\n", os.Args[1], os.Args[2])
+}
+```
+
+Run with `go run main.go Siam Kazi`. Output:
+
+```text
+Hello, Siam Kazi!
+```
+
+**Solution 2**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	value, exists := os.LookupEnv("APP_ENV")
+	if !exists {
+		fmt.Println("Environment: not set")
+		return
+	}
+	fmt.Println("Environment:", value)
+}
+```
+
+Output without setting it:
+
+```text
+Environment: not set
+```
+
+Output with `APP_ENV=test go run main.go`:
+
+```text
+Environment: test
+```
+
+**Solution 3**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	err := os.WriteFile("about.txt", []byte("Siam\nDhaka\n"), 0644)
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	defer os.Remove("about.txt")
+
+	data, err := os.ReadFile("about.txt")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+Siam
+Dhaka
+```
+
+**Solution 4**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func addLine(text string) error {
+	file, err := os.OpenFile("lines.txt",
+		os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	_, err = file.WriteString(text + "\n")
+	return err
+}
+
+func main() {
+	addLine("First line")
+	addLine("Second line")
+	addLine("Third line")
+
+	data, err := os.ReadFile("lines.txt")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	fmt.Print(string(data))
+
+	os.Remove("lines.txt")
+}
+```
+
+Output:
+
+```text
+First line
+Second line
+Third line
+```
+
+**Solution 5**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	if err := os.MkdirAll("data/backup", 0755); err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	defer os.RemoveAll("data")
+
+	os.WriteFile("data/backup/note.txt", []byte("Backup me"), 0644)
+
+	for _, folder := range []string{"data", "data/backup"} {
+		entries, err := os.ReadDir(folder)
+		if err != nil {
+			fmt.Println("Error:", err)
+			return
+		}
+		for _, entry := range entries {
+			fmt.Println(folder, "contains:", entry.Name())
+		}
+	}
+
+	info, err := os.Stat("data/backup/note.txt")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+	fmt.Println("note.txt size:", info.Size(), "bytes")
+}
+```
+
+Output:
+
+```text
+data contains: backup
+data/backup contains: note.txt
+note.txt size: 9 bytes
+```
+
+---
+
+## Summary
+
+- The `os` package connects your program to the operating system: arguments, settings, files, folders, and the process itself.
+- `os.Args` holds the command-line words; `os.Args[0]` is the program name, your real arguments start at index 1 — always check `len(os.Args)` first.
+- `os.Getenv` reads an environment variable; `os.LookupEnv` also tells you whether it exists at all. `os.Setenv` and `os.Unsetenv` change variables for the running program, and `os.Environ` lists them all.
+- `os.Getwd`, `os.Hostname`, `os.Getpid`, and `os.UserHomeDir` describe the program's surroundings.
+- `os.Exit(code)` stops the program immediately — and deferred functions do **not** run, so exit carefully.
+- `os.WriteFile` and `os.ReadFile` handle whole small files in one call. Permissions: `0644` for files, `0755` for folders — and never drop the leading zero.
+- For step-by-step work, use `os.Open` / `os.Create` and `defer file.Close()` immediately. For appending, use `os.OpenFile` with `os.O_APPEND|os.O_CREATE|os.O_WRONLY`.
+- `os.Mkdir` makes one folder, `os.MkdirAll` makes a whole path, `os.ReadDir` lists a folder, and `os.RemoveAll` deletes recursively — powerful, so check the path twice.
+- `os.Stat` reports a file's name, size, type, and modification time; `os.Rename` renames or moves it; `os.IsNotExist` identifies the "file missing" error.
+- Normal output goes to `os.Stdout`, error messages to `os.Stderr` — write to them with `fmt.Fprintf`.
+
+You can now make programs that interact with the real world. But reading and writing byte-by-byte through open files deserves its own careful look — and that is exactly where we go next, with the **io** package.

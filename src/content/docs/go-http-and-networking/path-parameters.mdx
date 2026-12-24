@@ -1,38 +1,1831 @@
 ---
 title: "Path Parameters"
-description: "Learn about path parameters in Go."
 order: 9
 section: "Go - HTTP & Networking"
-slug: "path-parameters"
+description: "Learn how to define dynamic URL path parameters, extract values, and handle route matching in Go using Go 1.22+ ServeMux."
 ---
 
-Path Parameters is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine a library where every book has its own shelf number. If someone asks for book number 42, the librarian uses that number to find the exact book instead of searching through the entire library.
 
-## Overview
+Path parameters work in a similar way. They allow a URL to identify a specific resource using dynamic values inside the URL path. In Go 1.22 and later, the standard `net/http` ServeMux supports path patterns such as `GET /users/{id}`, making it straightforward to build dynamic HTTP routes.
 
-Path Parameters fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+---
 
-## Key Concepts
+## 1. What Are Path Parameters?
 
-- Understand the core idea behind path parameters.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+A path parameter is a variable value included directly in a URL path.
 
-## Example
+Consider this URL:
+
+```text
+https://example.com/users/42
+```
+
+The path is `/users/42`. Here, `42` identifies a particular user.
+
+An API might use the following routes:
+
+```text
+GET /users/10
+GET /users/25
+GET /users/42
+```
+
+Instead of creating a separate handler for every user ID, you can define one dynamic route:
+
+```go
+mux.HandleFunc("GET /users/{id}", userHandler)
+```
+
+The value inside `{id}` is a path parameter. Go extracts the actual value from the incoming request.
+
+### Why Use Path Parameters?
+
+Path parameters are useful when a request targets a specific resource.
+
+Common examples include:
+
+- `/users/42` identifies a user.
+- `/products/100` identifies a product.
+- `/orders/500` identifies an order.
+- `/posts/25/comments` identifies comments belonging to a post.
+- `/categories/electronics` identifies a category.
+
+They make API URLs readable and provide a consistent way to identify resources.
+
+### Path Parameters vs Query Parameters
+
+Both path parameters and query parameters can pass information through URLs, but they serve different purposes.
+
+Path parameter:
+
+```text
+GET /users/42
+```
+
+This identifies a particular user.
+
+Query parameter:
+
+```text
+GET /users?role=admin&page=2
+```
+
+This requests a filtered and paginated collection of users.
+
+A useful rule is:
+
+- Use path parameters to identify a resource.
+- Use query parameters to filter, search, sort, or paginate resources.
+
+You can also combine both:
+
+```text
+GET /users/42/orders?page=2
+```
+
+Here, `42` identifies the user, while `page=2` controls which page of that user's orders should be returned.
+
+---
+
+## 2. Go 1.22+ ServeMux Patterns
+
+Before Go 1.22, the standard `http.ServeMux` mainly matched URL paths using static patterns and prefixes.
+
+Go 1.22 introduced enhanced routing patterns that support HTTP methods, wildcards, and more specific matching rules.
+
+A dynamic route can now be written as:
+
+```go
+mux.HandleFunc("GET /users/{id}", userHandler)
+```
+
+This pattern means:
+
+- `GET` restricts the route to GET requests.
+- `/users/` is the static path prefix.
+- `{id}` captures one path segment.
+- `userHandler` handles matching requests.
+
+The wildcard name becomes the key you use to retrieve the captured value.
+
+### Your First Dynamic Route
+
+Create a file named `basic-path.go`:
 
 ```go
 package main
 
-import "fmt"
+import (
+    "fmt"
+    "net/http"
+)
+
+func userHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    id := r.PathValue("id")
+
+    fmt.Fprintf(w, "User ID: %s\n", id)
+}
 
 func main() {
-	fmt.Println("Hello from Path Parameters")
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /users/{id}", userHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    if err := http.ListenAndServe(":8080", mux); err != nil {
+        fmt.Println("Server error:", err)
+    }
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying path parameters to a small project.
+```bash
+go run basic-path.go
+```
+
+Expected startup output:
+
+```text
+Server running at http://localhost:8080
+```
+
+Open:
+
+```text
+http://localhost:8080/users/42
+```
+
+Expected response:
+
+```text
+User ID: 42
+```
+
+Try another ID:
+
+```text
+http://localhost:8080/users/100
+```
+
+Expected response:
+
+```text
+User ID: 100
+```
+
+The same handler handles both requests. Only the value captured by `{id}` changes.
+
+### Understanding the Wildcard Name
+
+In this pattern:
+
+```go
+mux.HandleFunc("GET /products/{productID}", productHandler)
+```
+
+The wildcard name is `productID`.
+
+Read it with:
+
+```go
+productID := r.PathValue("productID")
+```
+
+The name passed to `PathValue` must match the wildcard name in the route pattern.
+
+For example, `r.PathValue("id")` would return an empty string if the route uses `{productID}` instead.
+
+---
+
+## 3. Reading Path Values with r.PathValue
+
+Go provides the `PathValue` method on `http.Request`.
+
+Its signature is:
+
+```go
+func (r *Request) PathValue(name string) string
+```
+
+It returns the value captured by the wildcard with the specified name.
+
+For example:
+
+```go
+id := r.PathValue("id")
+```
+
+The returned value is always a string. Go does not automatically convert it into an integer or verify that it represents an existing database record.
+
+### Example: Read a Product ID
+
+Create a file named `product-path.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func productHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    productID := r.PathValue("productID")
+
+    fmt.Fprintf(
+        w,
+        "Requested product: %s\n",
+        productID,
+    )
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc(
+        "GET /products/{productID}",
+        productHandler,
+    )
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run product-path.go
+```
+
+Visit:
+
+```text
+http://localhost:8080/products/125
+```
+
+Expected output:
+
+```text
+Requested product: 125
+```
+
+The value `125` is extracted from the URL and passed to your handler through `PathValue`.
+
+### Important Behavior
+
+`PathValue` does not perform validation.
+
+For example, this request:
+
+```text
+GET /products/abc
+```
+
+can still match the route `/products/{productID}`.
+
+The handler receives `"abc"` as a string. If your application expects a numeric ID, you must validate and convert it yourself.
+
+---
+
+## 4. Using Multiple Path Parameters
+
+A route can contain more than one wildcard.
+
+For example:
+
+```go
+mux.HandleFunc(
+    "GET /users/{userID}/orders/{orderID}",
+    orderHandler,
+)
+```
+
+This route captures two values:
+
+- `userID` identifies the user.
+- `orderID` identifies the order.
+
+Read both values with `PathValue`.
+
+```go
+userID := r.PathValue("userID")
+orderID := r.PathValue("orderID")
+```
+
+### Example: User Orders
+
+Create a file named `multiple-path.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func orderHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    userID := r.PathValue("userID")
+    orderID := r.PathValue("orderID")
+
+    fmt.Fprintf(w, "User ID: %s\n", userID)
+    fmt.Fprintf(w, "Order ID: %s\n", orderID)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc(
+        "GET /users/{userID}/orders/{orderID}",
+        orderHandler,
+    )
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run multiple-path.go
+```
+
+Visit:
+
+```text
+http://localhost:8080/users/42/orders/900
+```
+
+Expected output:
+
+```text
+User ID: 42
+Order ID: 900
+```
+
+Both wildcard values are extracted independently.
+
+### Naming Multiple Parameters
+
+Use clear names that describe the resources.
+
+Good examples:
+
+```go
+"userID"
+"orderID"
+"productID"
+"categoryID"
+```
+
+Avoid unclear names when a route has multiple values.
+
+The wildcard names must be unique within a single pattern. A route cannot declare the same wildcard name more than once.
+
+---
+
+## 5. Rest-of-Path Wildcards: `{path...}`
+
+Sometimes a route needs to capture more than one path segment.
+
+For example, imagine a file server where users can request nested files:
+
+```text
+/files/documents/projects/go/notes.txt
+```
+
+A normal wildcard such as `{path}` captures only one path segment. It cannot capture the entire remaining path.
+
+Go 1.22+ supports a remainder wildcard using three dots:
+
+```go
+mux.HandleFunc("GET /files/{path...}", fileHandler)
+```
+
+The `{path...}` wildcard captures the remaining path, including multiple segments.
+
+### Example: Capture a Nested File Path
+
+Create a file named `rest-wildcard.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func fileHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    filePath := r.PathValue("path")
+
+    fmt.Fprintf(
+        w,
+        "Requested file path: %s\n",
+        filePath,
+    )
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc(
+        "GET /files/{path...}",
+        fileHandler,
+    )
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run rest-wildcard.go
+```
+
+Visit:
+
+```text
+http://localhost:8080/files/documents/projects/go/notes.txt
+```
+
+Expected output:
+
+```text
+Requested file path: documents/projects/go/notes.txt
+```
+
+The wildcard captures the remaining path as one string.
+
+### Difference Between `{path}` and `{path...}`
+
+Consider these two patterns:
+
+```go
+mux.HandleFunc("GET /files/{path}", singleFileHandler)
+mux.HandleFunc("GET /files/{path...}", nestedFileHandler)
+```
+
+The first pattern captures exactly one path segment.
+
+The second captures the remaining path, which can contain multiple segments.
+
+For example:
+
+| Request path | `{path}` | `{path...}` |
+|---|---|---|
+| `/files/a.txt` | `a.txt` | `a.txt` |
+| `/files/docs/a.txt` | No match | `docs/a.txt` |
+| `/files/a/b/c.txt` | No match | `a/b/c.txt` |
+
+A remainder wildcard must be the final part of the pattern. You cannot place another route segment after it.
+
+### Important: Empty Remainder
+
+A remainder wildcard can match an empty remainder when the route is requested with its trailing slash.
+
+For example, `/files/` can match `/files/{path...}` with an empty captured value.
+
+Your handler should decide whether an empty path is acceptable.
+
+```go
+filePath := r.PathValue("path")
+
+if filePath == "" {
+    http.Error(
+        w,
+        "File path is required",
+        http.StatusBadRequest,
+    )
+    return
+}
+```
+
+Do not assume a remainder wildcard always contains a filename.
+
+---
+
+## 6. Method Patterns and Automatic 405 Responses
+
+Go 1.22+ ServeMux patterns can include HTTP methods.
+
+This lets you register different handlers for different operations on the same resource.
+
+For example:
+
+```go
+mux.HandleFunc("GET /users/{id}", getUser)
+mux.HandleFunc("PUT /users/{id}", updateUser)
+mux.HandleFunc("DELETE /users/{id}", deleteUser)
+```
+
+Each route matches the same path but handles a different HTTP method.
+
+### Common REST Routes
+
+A typical user API might define:
+
+| Method | Pattern | Purpose |
+|---|---|---|
+| GET | `/users/{id}` | Retrieve a user. |
+| PUT | `/users/{id}` | Replace a user. |
+| PATCH | `/users/{id}` | Partially update a user. |
+| DELETE | `/users/{id}` | Delete a user. |
+
+You can also define a collection route:
+
+```go
+mux.HandleFunc("GET /users", listUsers)
+mux.HandleFunc("POST /users", createUser)
+```
+
+The collection route and the individual-user route represent different resources.
+
+### Automatic 405 Method Not Allowed
+
+Suppose your server registers:
+
+```go
+mux.HandleFunc("GET /users/{id}", getUser)
+```
+
+A client requests:
+
+```http
+POST /users/42
+```
+
+The path matches, but the method does not.
+
+When a path matches a registered method-specific pattern but the method is unsupported, Go's ServeMux automatically responds with:
+
+```text
+405 Method Not Allowed
+```
+
+It also sets an `Allow` response header describing the methods supported for that path.
+
+This means you usually do not need to manually check every unsupported method inside each handler.
+
+### Example: Multiple Methods
+
+Create a file named `method-patterns.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func getUser(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    id := r.PathValue("id")
+
+    fmt.Fprintf(w, "Getting user %s\n", id)
+}
+
+func updateUser(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    id := r.PathValue("id")
+
+    fmt.Fprintf(w, "Updating user %s\n", id)
+}
+
+func deleteUser(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    id := r.PathValue("id")
+
+    fmt.Fprintf(w, "Deleting user %s\n", id)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /users/{id}", getUser)
+    mux.HandleFunc("PUT /users/{id}", updateUser)
+    mux.HandleFunc("DELETE /users/{id}", deleteUser)
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run method-patterns.go
+```
+
+Test GET:
+
+```bash
+curl -i http://localhost:8080/users/42
+```
+
+Expected response body:
+
+```text
+Getting user 42
+```
+
+Test PUT:
+
+```bash
+curl -i -X PUT http://localhost:8080/users/42
+```
+
+Expected response body:
+
+```text
+Updating user 42
+```
+
+Test DELETE:
+
+```bash
+curl -i -X DELETE http://localhost:8080/users/42
+```
+
+Expected response body:
+
+```text
+Deleting user 42
+```
+
+Test an unsupported method:
+
+```bash
+curl -i -X POST http://localhost:8080/users/42
+```
+
+Expected status:
+
+```text
+HTTP/1.1 405 Method Not Allowed
+```
+
+The exact response headers and body may vary with the Go version.
+
+### The Special Role of HEAD and GET
+
+A `GET` pattern also matches `HEAD` requests.
+
+For example:
+
+```go
+mux.HandleFunc("GET /users/{id}", getUser)
+```
+
+A HEAD request can match this route. The HTTP server suppresses the response body for HEAD requests while preserving the response headers.
+
+This is useful when a client wants to inspect resource headers without downloading the response body.
+
+### Method-Agnostic Patterns
+
+You can register a route without specifying a method:
+
+```go
+mux.HandleFunc("/health", healthHandler)
+```
+
+This pattern matches requests to `/health` regardless of their HTTP method.
+
+If your handler should only support specific methods, method-qualified patterns are usually clearer.
+
+---
+
+## 7. Validating and Converting Path IDs
+
+Path parameters are strings, but database identifiers are often integers.
+
+Consider:
+
+```text
+GET /users/42
+```
+
+The value from:
+
+```go
+idText := r.PathValue("id")
+```
+
+is the string `"42"`.
+
+If you want to use it as an integer, convert it with `strconv.Atoi`.
+
+```go
+id, err := strconv.Atoi(idText)
+```
+
+However, conversion alone is not enough. You should also check that the ID is within an acceptable range.
+
+### Invalid ID vs Missing Resource
+
+These are different situations:
+
+**Invalid ID**
+
+```text
+GET /users/abc
+```
+
+The value cannot be converted into an integer. This is a malformed request, so return `400 Bad Request`.
+
+**Valid but nonexistent ID**
+
+```text
+GET /users/9999
+```
+
+The value is a valid integer, but the requested user does not exist. Return `404 Not Found`.
+
+This distinction makes your API easier for clients to understand.
+
+### Example: Validate a User ID
+
+Create a file named `validate-id.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "strconv"
+)
+
+func getUser(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    idText := r.PathValue("id")
+
+    id, err := strconv.Atoi(idText)
+
+    if err != nil || id < 1 {
+        http.Error(
+            w,
+            "Invalid user ID",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    if id != 42 {
+        http.Error(
+            w,
+            "User not found",
+            http.StatusNotFound,
+        )
+        return
+    }
+
+    fmt.Fprintf(
+        w,
+        "User found: %d\n",
+        id,
+    )
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /users/{id}", getUser)
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run validate-id.go
+```
+
+Test a valid existing user:
+
+```bash
+curl -i http://localhost:8080/users/42
+```
+
+Expected response body:
+
+```text
+User found: 42
+```
+
+Test an invalid ID:
+
+```bash
+curl -i http://localhost:8080/users/abc
+```
+
+Expected status:
+
+```text
+400 Bad Request
+```
+
+Expected response body:
+
+```text
+Invalid user ID
+```
+
+Test a valid but nonexistent user:
+
+```bash
+curl -i http://localhost:8080/users/9999
+```
+
+Expected status:
+
+```text
+404 Not Found
+```
+
+Expected response body:
+
+```text
+User not found
+```
+
+### Why Return 400 for Invalid IDs?
+
+A `400 Bad Request` response means the request contains invalid input that the server cannot process as requested.
+
+A nonnumeric value is not a valid user ID when the API requires an integer.
+
+Returning a `400` response tells the client to correct its request rather than retrying the same invalid URL.
+
+### Why Return 404 for Missing Resources?
+
+A `404 Not Found` response means the requested resource does not exist or cannot be found.
+
+The ID may be perfectly valid, but the database lookup returns no matching user.
+
+This is a resource lookup failure, not an input conversion failure.
+
+---
+
+## 8. Handling IDs with a Database
+
+In a real backend, path parameters commonly identify database records.
+
+For example, a handler might retrieve a user from PostgreSQL using an ID from the URL.
+
+A simplified database query looks like this:
+
+```go
+row := db.QueryRow(
+    "SELECT id, name FROM users WHERE id = $1",
+    id,
+)
+```
+
+The `$1` placeholder keeps the ID as a parameter instead of concatenating it into SQL.
+
+You should handle database errors separately:
+
+- Invalid path value: return `400`.
+- No matching database record: return `404`.
+- Database connection or query failure: return `500`.
+
+### Example: Database Lookup Handler
+
+The following handler demonstrates the structure using `database/sql`. It assumes the application has already opened a database connection and assigned it to `db`.
+
+```go
+package main
+
+import (
+    "database/sql"
+    "errors"
+    "fmt"
+    "net/http"
+    "strconv"
+)
+
+type User struct {
+    ID   int
+    Name string
+}
+
+func getUser(
+    db *sql.DB,
+) http.HandlerFunc {
+    return func(w http.ResponseWriter, r *http.Request) {
+        id, err := strconv.Atoi(r.PathValue("id"))
+
+        if err != nil || id < 1 {
+            http.Error(
+                w,
+                "Invalid user ID",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        var user User
+
+        err = db.QueryRow(
+            "SELECT id, name FROM users WHERE id = $1",
+            id,
+        ).Scan(
+            &user.ID,
+            &user.Name,
+        )
+
+        if errors.Is(err, sql.ErrNoRows) {
+            http.Error(
+                w,
+                "User not found",
+                http.StatusNotFound,
+            )
+            return
+        }
+
+        if err != nil {
+            http.Error(
+                w,
+                "Database error",
+                http.StatusInternalServerError,
+            )
+            return
+        }
+
+        fmt.Fprintf(
+            w,
+            "User: %s (ID: %d)\n",
+            user.Name,
+            user.ID,
+        )
+    }
+}
+```
+
+The handler uses `sql.ErrNoRows` to distinguish a missing record from another database error.
+
+The query uses a parameterized placeholder. Never build SQL by directly concatenating an untrusted path parameter.
+
+---
+
+## 9. Route Precedence and Conflicts
+
+A server may have many routes, and some patterns can overlap.
+
+For example:
+
+```go
+mux.HandleFunc("GET /users/{id}", userHandler)
+mux.HandleFunc("GET /users/me", currentUserHandler)
+```
+
+Both patterns could appear to match `/users/me`.
+
+Which handler should Go choose?
+
+Go's ServeMux uses pattern specificity to determine the most specific matching route.
+
+A pattern that matches a smaller set of requests takes precedence over a broader pattern.
+
+Therefore, `/users/me` matches the literal route instead of treating `me` as an ID.
+
+### More Specific Patterns Win
+
+Consider:
+
+```go
+mux.HandleFunc("GET /users/{id}", userHandler)
+mux.HandleFunc("GET /users/me", currentUserHandler)
+```
+
+For this request:
+
+```text
+GET /users/me
+```
+
+The literal pattern `/users/me` wins because it is more specific than `/users/{id}`.
+
+For this request:
+
+```text
+GET /users/42
+```
+
+The wildcard pattern handles the request.
+
+### Example: Static and Dynamic Routes
+
+Create a file named `route-precedence.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func currentUserHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    fmt.Fprintln(w, "Current user profile")
+}
+
+func userHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    id := r.PathValue("id")
+
+    fmt.Fprintf(w, "User ID: %s\n", id)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /users/{id}", userHandler)
+    mux.HandleFunc("GET /users/me", currentUserHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run route-precedence.go
+```
+
+Visit:
+
+```text
+http://localhost:8080/users/me
+```
+
+Expected output:
+
+```text
+Current user profile
+```
+
+Visit:
+
+```text
+http://localhost:8080/users/42
+```
+
+Expected output:
+
+```text
+User ID: 42
+```
+
+The static route is more specific, so it wins for `/users/me`.
+
+### Understanding Conflicting Patterns
+
+Some route patterns can overlap without one being more specific than the other.
+
+For example:
+
+```go
+mux.HandleFunc("GET /users/{id}/posts", userPostsHandler)
+mux.HandleFunc("GET /users/me/{section}", mySectionHandler)
+```
+
+Both patterns match:
+
+```text
+GET /users/me/posts
+```
+
+The first pattern treats `me` as an ID. The second treats `posts` as a section.
+
+Neither pattern is strictly more specific across all matching requests. They overlap, but neither is a subset of the other.
+
+Go considers this a conflicting pattern.
+
+When conflicting patterns are registered, ServeMux panics rather than choosing an arbitrary handler.
+
+### Example: A Route Conflict
+
+Create a file named `route-conflict.go`:
+
+```go
+package main
+
+import (
+    "net/http"
+)
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc(
+        "GET /users/{id}/posts",
+        func(w http.ResponseWriter, r *http.Request) {},
+    )
+
+    mux.HandleFunc(
+        "GET /users/me/{section}",
+        func(w http.ResponseWriter, r *http.Request) {},
+    )
+}
+```
+
+Run:
+
+```bash
+go run route-conflict.go
+```
+
+Expected behavior:
+
+```text
+panic: pattern "GET /users/me/{section}" conflicts with pattern "GET /users/{id}/posts"
+```
+
+The exact panic message may vary with the Go version.
+
+The conflict happens during route registration, before the server starts accepting requests.
+
+### How to Avoid Route Conflicts
+
+Use route patterns that clearly describe different resources.
+
+For example, change the routes to:
+
+```go
+mux.HandleFunc("GET /users/{id}/posts", userPostsHandler)
+mux.HandleFunc("GET /account/{section}", mySectionHandler)
+```
+
+Now the patterns do not overlap.
+
+You can also use more descriptive static segments:
+
+```go
+mux.HandleFunc("GET /users/me", currentUserHandler)
+mux.HandleFunc("GET /users/{id}", userHandler)
+```
+
+These patterns are valid because the literal route is more specific.
+
+### Important Routing Rules
+
+Remember these principles:
+
+- A literal path segment is more specific than a wildcard segment.
+- A method-specific pattern is more specific than an otherwise equivalent method-agnostic pattern.
+- A longer matching path pattern can be more specific than a shorter one.
+- A remainder wildcard matches the rest of the path and must be at the end.
+- Patterns that overlap without a clear specificity relationship conflict.
+- Conflicting registrations cause a panic.
+
+These rules help you design predictable API routes.
+
+---
+
+## 10. Testing Path Parameters with httptest
+
+Go's `net/http/httptest` package allows you to test handlers without running a real HTTP server.
+
+You can create a request with a path, pass it to a handler, and inspect the response.
+
+When testing a ServeMux route, use the mux itself so that Go performs the actual route matching and populates path values.
+
+### Example: Test a Dynamic Route
+
+Create a file named `path_test.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "net/http/httptest"
+    "testing"
+)
+
+func userHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    id := r.PathValue("id")
+
+    fmt.Fprintf(w, "User ID: %s", id)
+}
+
+func TestUserRoute(t *testing.T) {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /users/{id}", userHandler)
+
+    request := httptest.NewRequest(
+        http.MethodGet,
+        "/users/42",
+        nil,
+    )
+
+    recorder := httptest.NewRecorder()
+
+    mux.ServeHTTP(recorder, request)
+
+    if recorder.Code != http.StatusOK {
+        t.Fatalf(
+            "expected status 200, got %d",
+            recorder.Code,
+        )
+    }
+
+    expected := "User ID: 42"
+
+    if recorder.Body.String() != expected {
+        t.Fatalf(
+            "expected %q, got %q",
+            expected,
+            recorder.Body.String(),
+        )
+    }
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestUserRoute
+--- PASS: TestUserRoute (0.00s)
+PASS
+ok      example/path
+```
+
+The package path and timing may differ depending on your project.
+
+### Testing Invalid IDs
+
+You can test validation separately.
+
+```go
+func TestInvalidUserID(t *testing.T) {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /users/{id}", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        id, err := strconv.Atoi(r.PathValue("id"))
+
+        if err != nil || id < 1 {
+            http.Error(
+                w,
+                "Invalid user ID",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        fmt.Fprintf(w, "User ID: %d", id)
+    })
+
+    request := httptest.NewRequest(
+        http.MethodGet,
+        "/users/abc",
+        nil,
+    )
+
+    recorder := httptest.NewRecorder()
+
+    mux.ServeHTTP(recorder, request)
+
+    if recorder.Code != http.StatusBadRequest {
+        t.Fatalf(
+            "expected status 400, got %d",
+            recorder.Code,
+        )
+    }
+}
+```
+
+This verifies that a nonnumeric path value produces a `400` response.
+
+### Testing Automatic 405 Responses
+
+You can also verify that a route rejects unsupported methods.
+
+```go
+func TestMethodNotAllowed(t *testing.T) {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc(
+        "GET /users/{id}",
+        func(w http.ResponseWriter, r *http.Request) {
+            w.Write([]byte("User found"))
+        },
+    )
+
+    request := httptest.NewRequest(
+        http.MethodPost,
+        "/users/42",
+        nil,
+    )
+
+    recorder := httptest.NewRecorder()
+
+    mux.ServeHTTP(recorder, request)
+
+    if recorder.Code != http.StatusMethodNotAllowed {
+        t.Fatalf(
+            "expected status 405, got %d",
+            recorder.Code,
+        )
+    }
+}
+```
+
+This test confirms that the method-qualified route is enforced by ServeMux.
+
+---
+
+## 11. Common Mistakes
+
+### 1. Forgetting That Path Values Are Strings
+
+`r.PathValue("id")` always returns a string. It does not automatically convert an ID into an integer.
+
+**Better approach:** Use `strconv.Atoi` or another appropriate conversion function, and handle conversion errors.
+
+### 2. Using the Wrong Wildcard Name
+
+If your route is `/users/{userID}`, reading `r.PathValue("id")` will not return the captured value.
+
+**Better approach:** Use the exact wildcard name from the route pattern.
+
+### 3. Expecting a Single Wildcard to Capture Multiple Segments
+
+A pattern such as `/files/{path}` captures one path segment only.
+
+**Better approach:** Use `/files/{path...}` when you need to capture the remaining path.
+
+### 4. Returning 404 for Every Invalid ID
+
+A nonnumeric ID and a valid but nonexistent ID are different problems.
+
+**Better approach:** Return `400` when the ID cannot be parsed or fails validation. Return `404` when the database lookup finds no resource.
+
+### 5. Ignoring HTTP Methods in Route Patterns
+
+Registering a method-agnostic pattern can allow requests using methods that your endpoint was not designed to support.
+
+**Better approach:** Use method-qualified patterns such as `GET /users/{id}` and `DELETE /users/{id}` when the endpoint has a defined HTTP method.
+
+### 6. Assuming Every Unsupported Method Reaches Your Handler
+
+When a method-specific pattern matches the path but not the method, ServeMux can generate a `405` response automatically.
+
+**Better approach:** Understand ServeMux method matching and register the methods your API actually supports.
+
+### 7. Creating Conflicting Route Patterns
+
+Two patterns may overlap without one being more specific than the other.
+
+**Better approach:** Design routes with clear static segments and test route registration during development. Conflicts cause a panic.
+
+### 8. Trusting Path Values in SQL Queries
+
+A path parameter is user-controlled input. Concatenating it into SQL can introduce SQL injection vulnerabilities.
+
+**Better approach:** Validate the ID and use parameterized database queries.
+
+### 9. Assuming a Matched Route Means a Resource Exists
+
+A route such as `/users/{id}` can match `/users/9999` even if user `9999` does not exist.
+
+**Better approach:** Treat route matching and database lookup as separate steps. Return `404` when the resource cannot be found.
+
+### 10. Forgetting to Validate Remainder Wildcards
+
+A route such as `/files/{path...}` can match a trailing slash with an empty remainder.
+
+**Better approach:** Check that the captured path is nonempty when a filename or resource path is required. Apply additional validation before using it to access files.
+
+---
+
+## 12. Practice Exercises
+
+### Exercise 1: Build a User Details Route
+
+Create a GET endpoint at `/users/{id}`.
+
+Requirements:
+
+- Use Go 1.22+ ServeMux method patterns.
+- Read the ID with `r.PathValue("id")`.
+- Convert the ID to an integer.
+- Return `400` for invalid or non-positive IDs.
+- Return the user details when the ID is `42`.
+- Return `404` for other valid IDs.
+
+Expected response for `/users/42`:
+
+```text
+User found: 42
+```
+
+Expected status for `/users/abc`:
+
+```text
+400 Bad Request
+```
+
+Expected status for `/users/100`:
+
+```text
+404 Not Found
+```
+
+### Exercise 2: Build a Nested File Route
+
+Create a GET endpoint at `/files/{path...}`.
+
+Requirements:
+
+- Capture the remaining path using `r.PathValue("path")`.
+- Reject an empty path with `400`.
+- Display the requested path.
+- Support nested paths containing several segments.
+
+Example request:
+
+```text
+GET /files/documents/go/notes.txt
+```
+
+Expected response:
+
+```text
+Requested path: documents/go/notes.txt
+```
+
+### Exercise 3: Build a User Orders API
+
+Create routes for a user and their orders.
+
+Requirements:
+
+- Register `GET /users/{userID}/orders/{orderID}`.
+- Read both path parameters.
+- Convert both values to positive integers.
+- Return `400` if either value is invalid.
+- Return an order response when the user ID is `42` and the order ID is `900`.
+- Return `404` for other valid combinations.
+- Register a separate `GET /users/me` route and verify that it takes precedence over `/users/{id}`.
+
+Expected response for `/users/42/orders/900`:
+
+```text
+Order 900 belongs to user 42
+```
+
+Expected response for `/users/me`:
+
+```text
+Current user profile
+```
+
+### Solutions
+
+#### Solution 1: User Details Route
+
+Create a file named `solution1.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "strconv"
+)
+
+func userHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    id, err := strconv.Atoi(r.PathValue("id"))
+
+    if err != nil || id < 1 {
+        http.Error(
+            w,
+            "Invalid user ID",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    if id != 42 {
+        http.Error(
+            w,
+            "User not found",
+            http.StatusNotFound,
+        )
+        return
+    }
+
+    fmt.Fprintf(w, "User found: %d\n", id)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /users/{id}", userHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run solution1.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/users/42
+```
+
+Expected output:
+
+```text
+User found: 42
+```
+
+#### Solution 2: Nested File Route
+
+Create a file named `solution2.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func fileHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    path := r.PathValue("path")
+
+    if path == "" {
+        http.Error(
+            w,
+            "File path is required",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    fmt.Fprintf(
+        w,
+        "Requested path: %s\n",
+        path,
+    )
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc(
+        "GET /files/{path...}",
+        fileHandler,
+    )
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run solution2.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/files/documents/go/notes.txt
+```
+
+Expected output:
+
+```text
+Requested path: documents/go/notes.txt
+```
+
+#### Solution 3: User Orders API
+
+Create a file named `solution3.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "strconv"
+)
+
+func orderHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    userID, err := strconv.Atoi(
+        r.PathValue("userID"),
+    )
+
+    if err != nil || userID < 1 {
+        http.Error(
+            w,
+            "Invalid user ID",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    orderID, err := strconv.Atoi(
+        r.PathValue("orderID"),
+    )
+
+    if err != nil || orderID < 1 {
+        http.Error(
+            w,
+            "Invalid order ID",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    if userID != 42 || orderID != 900 {
+        http.Error(
+            w,
+            "Order not found",
+            http.StatusNotFound,
+        )
+        return
+    }
+
+    fmt.Fprintf(
+        w,
+        "Order %d belongs to user %d\n",
+        orderID,
+        userID,
+    )
+}
+
+func currentUserHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    fmt.Fprintln(w, "Current user profile")
+}
+
+func userHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    fmt.Fprintf(
+        w,
+        "User ID: %s\n",
+        r.PathValue("id"),
+    )
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc(
+        "GET /users/{userID}/orders/{orderID}",
+        orderHandler,
+    )
+
+    mux.HandleFunc(
+        "GET /users/{id}",
+        userHandler,
+    )
+
+    mux.HandleFunc(
+        "GET /users/me",
+        currentUserHandler,
+    )
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run solution3.go
+```
+
+Test the order route:
+
+```bash
+curl http://localhost:8080/users/42/orders/900
+```
+
+Expected output:
+
+```text
+Order 900 belongs to user 42
+```
+
+Test the static route:
+
+```bash
+curl http://localhost:8080/users/me
+```
+
+Expected output:
+
+```text
+Current user profile
+```
+
+The literal `/users/me` route takes precedence over the wildcard `/users/{id}` route.
+
+---
+
+## Summary
+
+- Path parameters are dynamic values inside URL paths that identify specific resources.
+- Use path parameters for resource identification and query parameters for filtering, searching, sorting, and pagination.
+- Go 1.22+ ServeMux supports method-aware patterns such as `GET /users/{id}`.
+- Use `r.PathValue("id")` to retrieve a captured wildcard value.
+- Path parameter values are strings and must be converted when your application expects integers or other types.
+- Multiple wildcards allow routes such as `/users/{userID}/orders/{orderID}`.
+- Use `{path...}` to capture the remaining path, including multiple segments.
+- Method patterns allow separate handlers for GET, POST, PUT, PATCH, and DELETE operations.
+- ServeMux automatically returns `405 Method Not Allowed` when a path matches a method-specific route but the requested method is unsupported.
+- A GET route also matches HEAD requests.
+- Return `400` for invalid path values and `404` when a valid resource identifier does not exist.
+- Use parameterized SQL queries when looking up records from path IDs.
+- ServeMux gives precedence to more specific matching patterns, such as literal paths over wildcards.
+- Conflicting route patterns cause a panic during registration.
+- Use `httptest` to verify path matching, parameter extraction, validation, and HTTP method behavior.

@@ -1,36 +1,2007 @@
 ---
 title: "Query Parameters"
-description: "Learn about query parameters in Go."
 order: 8
 section: "Go - HTTP & Networking"
-slug: "query-parameters"
+description: "Learn how to read, validate, and safely build URL query parameters in Go using the net/url package."
 ---
 
-## Overview
+Imagine visiting an online shop and asking to see only shoes under a certain price. You do not need a completely different page for every possible filter; you simply add a few details to the URL describing what you want.
 
-Query Parameters fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Query parameters work like those details. They let clients send optional information through a URL so a server can filter results, search for data, control pagination, or choose a sorting order. In Go, you can read them with `r.URL.Query()` and build them safely with `url.Values`.
 
-## Key Concepts
+---
 
-- Understand the core idea behind query parameters.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Are Query Parameters?
 
-## Example
+Query parameters are key-value pairs included in the query portion of a URL. They usually appear after a question mark and are separated from each other by ampersands.
+
+Consider this URL:
+
+```text
+https://example.com/products?category=shoes&sort=price&page=2
+```
+
+It contains three query parameters:
+
+- `category` has the value `shoes`.
+- `sort` has the value `price`.
+- `page` has the value `2`.
+
+The path identifies the resource being requested. The query parameters provide additional information about how the client wants that resource.
+
+### URL Structure
+
+A URL can contain several parts:
+
+```text
+https://example.com/products?category=shoes&page=2
+```
+
+- `https` is the scheme.
+- `example.com` is the host.
+- `/products` is the path.
+- `category=shoes&page=2` is the query string.
+
+The query string starts after `?`. Individual parameters are normally separated by `&`, and each parameter uses `=` to separate its key from its value.
+
+### When Should You Use Query Parameters?
+
+Query parameters are useful when a client wants to modify or narrow down a resource without changing the main URL path.
+
+Common use cases include:
+
+**Filtering**
+
+```text
+/products?category=electronics&brand=samsung
+```
+
+The server returns products matching the selected category and brand.
+
+**Searching**
+
+```text
+/products?search=keyboard
+```
+
+The server searches for products related to the supplied keyword.
+
+**Pagination**
+
+```text
+/products?page=2&limit=20
+```
+
+The server returns the second page with up to twenty items.
+
+**Sorting**
+
+```text
+/products?sort=price&order=asc
+```
+
+The server sorts products by price in ascending order.
+
+**Combining options**
+
+```text
+/products?category=books&search=golang&page=1&limit=10
+```
+
+A client can combine multiple filters and pagination options in one request.
+
+### Query Parameters vs Path Parameters
+
+Path parameters identify a particular resource or resource hierarchy. Query parameters usually describe optional filtering, searching, or presentation choices.
+
+For example:
+
+```text
+/users/42
+```
+
+This path identifies a user with ID 42.
+
+```text
+/users?role=admin
+```
+
+This query asks for users filtered by the admin role.
+
+Use path parameters when identifying a specific resource. Use query parameters when changing how a collection is searched, filtered, sorted, or paginated.
+
+---
+
+## 2. Reading Query Parameters with r.URL.Query()
+
+Go provides `r.URL.Query()` to parse the query string from an incoming HTTP request.
+
+It returns a `url.Values` value, which is a map of parameter names to lists of values.
+
+Basic usage:
+
+```go
+query := r.URL.Query()
+```
+
+You can then read an individual parameter with `Get`:
+
+```go
+search := query.Get("search")
+```
+
+If the parameter exists, `Get` returns its first value. If it does not exist, `Get` returns an empty string.
+
+### Example: Read a Search Parameter
+
+Create a file named `read-query.go`:
 
 ```go
 package main
 
-import "fmt"
+import (
+    "fmt"
+    "net/http"
+)
+
+func searchHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    query := r.URL.Query()
+
+    search := query.Get("search")
+
+    if search == "" {
+        fmt.Fprintln(w, "No search keyword provided.")
+        return
+    }
+
+    fmt.Fprintf(w, "Searching for: %s\n", search)
+}
 
 func main() {
-	fmt.Println("Hello from Query Parameters")
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /products", searchHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying query parameters to a small project.
+```bash
+go run read-query.go
+```
+
+Expected startup output:
+
+```text
+Server running at http://localhost:8080
+```
+
+Open:
+
+```text
+http://localhost:8080/products?search=keyboard
+```
+
+Expected response:
+
+```text
+Searching for: keyboard
+```
+
+If you visit `/products` without a search parameter, the response will be:
+
+```text
+No search keyword provided.
+```
+
+### Understanding r.URL.Query()
+
+The expression:
+
+```go
+query := r.URL.Query()
+```
+
+parses the URL query string and returns a `url.Values` map.
+
+For this URL:
+
+```text
+/products?search=keyboard&category=electronics
+```
+
+The resulting map contains values equivalent to:
+
+```go
+url.Values{
+    "search":   {"keyboard"},
+    "category": {"electronics"},
+}
+```
+
+You do not need to manually split the query string or decode its values. Go handles standard URL query parsing for you.
+
+---
+
+## 3. Reading Repeated Parameters with Values()
+
+A URL can contain the same query parameter more than once.
+
+For example:
+
+```text
+/products?category=books&category=electronics&category=clothing
+```
+
+This is useful when a client selects multiple categories or multiple values for a filter.
+
+Because `url.Values` stores a list of strings for each key, you can retrieve every value using `Values()`.
+
+```go
+categories := r.URL.Query().Values("category")
+```
+
+The returned value is a slice of strings.
+
+### Example: Multiple Categories
+
+Create a file named `repeated-query.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func productsHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    categories := r.URL.Query().Values("category")
+
+    if len(categories) == 0 {
+        fmt.Fprintln(w, "No categories selected.")
+        return
+    }
+
+    fmt.Fprintln(w, "Selected categories:")
+
+    for _, category := range categories {
+        fmt.Fprintln(w, "-", category)
+    }
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /products", productsHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run repeated-query.go
+```
+
+Visit:
+
+```text
+http://localhost:8080/products?category=books&category=electronics&category=clothing
+```
+
+Expected output:
+
+```text
+Selected categories:
+- books
+- electronics
+- clothing
+```
+
+### Get vs Values
+
+These two methods serve different purposes:
+
+```go
+query := r.URL.Query()
+
+first := query.Get("category")
+all := query.Values("category")
+```
+
+For a URL containing:
+
+```text
+?category=books&category=electronics
+```
+
+`Get("category")` returns the first value, while `Values("category")` returns both values.
+
+Use `Get` for parameters expected to have one value. Use `Values` when repeated values are part of your API design.
+
+---
+
+## 4. Checking Whether a Parameter Exists
+
+An empty string does not always mean a parameter is missing.
+
+Consider these two URLs:
+
+```text
+/products
+/products?search=
+```
+
+Both produce an empty string when you call:
+
+```go
+search := r.URL.Query().Get("search")
+```
+
+However, the first URL does not contain the parameter, while the second contains it with an empty value.
+
+If your application needs to distinguish these cases, check the map directly.
+
+### Using Map Lookup
+
+Go maps support a second return value that indicates whether a key exists.
+
+```go
+query := r.URL.Query()
+
+search, exists := query["search"]
+
+if !exists {
+    fmt.Fprintln(w, "Search parameter is missing.")
+    return
+}
+
+fmt.Fprintln(w, "Search parameter exists:", search)
+```
+
+The variable `exists` is true when the key is present, even if its value is empty.
+
+The value is a slice because a query parameter can appear multiple times.
+
+### Example: Check Parameter Presence
+
+Create a file named `check-query.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func handler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    query := r.URL.Query()
+
+    searchValues, exists := query["search"]
+
+    if !exists {
+        fmt.Fprintln(w, "Search parameter is missing.")
+        return
+    }
+
+    if len(searchValues) == 0 || searchValues[0] == "" {
+        http.Error(
+            w,
+            "Search parameter cannot be empty",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    fmt.Fprintf(
+        w,
+        "Search value: %s\n",
+        searchValues[0],
+    )
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /search", handler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run check-query.go
+```
+
+Test a missing parameter:
+
+```bash
+curl -i "http://localhost:8080/search"
+```
+
+Expected response body:
+
+```text
+Search parameter is missing.
+```
+
+Test an empty parameter:
+
+```bash
+curl -i "http://localhost:8080/search?search="
+```
+
+Expected response body:
+
+```text
+Search parameter cannot be empty
+```
+
+Test a valid parameter:
+
+```bash
+curl "http://localhost:8080/search?search=golang"
+```
+
+Expected output:
+
+```text
+Search value: golang
+```
+
+Checking presence is especially useful for APIs where an empty value has a different meaning from an omitted value.
+
+---
+
+## 5. Parsing and Validating Integer Parameters
+
+Query parameters are received as strings. Even when a URL contains a number, Go does not automatically convert it into an integer.
+
+For example:
+
+```text
+/products?page=3
+```
+
+The value returned by `Get("page")` is the string `"3"`, not the integer `3`.
+
+Use `strconv.Atoi` to convert a string into an integer.
+
+```go
+page, err := strconv.Atoi("3")
+```
+
+If conversion succeeds, `page` contains the integer. If the input is invalid, `err` contains an error.
+
+### Using strconv.Atoi
+
+Create a file named `parse-integer.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "strconv"
+)
+
+func productsHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    pageText := r.URL.Query().Get("page")
+
+    page := 1
+
+    if pageText != "" {
+        parsedPage, err := strconv.Atoi(pageText)
+
+        if err != nil {
+            http.Error(
+                w,
+                "Page must be an integer",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        page = parsedPage
+    }
+
+    if page < 1 {
+        http.Error(
+            w,
+            "Page must be greater than zero",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    fmt.Fprintf(w, "Current page: %d\n", page)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /products", productsHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run parse-integer.go
+```
+
+Without a page parameter:
+
+```bash
+curl "http://localhost:8080/products"
+```
+
+Expected output:
+
+```text
+Current page: 1
+```
+
+With a valid page:
+
+```bash
+curl "http://localhost:8080/products?page=3"
+```
+
+Expected output:
+
+```text
+Current page: 3
+```
+
+With an invalid page:
+
+```bash
+curl -i "http://localhost:8080/products?page=abc"
+```
+
+Expected response body:
+
+```text
+Page must be an integer
+```
+
+With a negative page:
+
+```bash
+curl -i "http://localhost:8080/products?page=-2"
+```
+
+Expected response body:
+
+```text
+Page must be greater than zero
+```
+
+### Why Use a Default Value?
+
+Many query parameters are optional. A client should not always have to provide every possible option.
+
+For example, an API can use page 1 when the client does not provide a page number.
+
+A default makes the API easier to use while keeping behavior predictable.
+
+### Validate Numeric Ranges
+
+Successful conversion does not mean a value is valid for your application.
+
+For example, a page number of `-5` is a valid integer, but it is not a valid page number.
+
+Likewise, a client might request an extremely large page size. Always validate both conversion and the allowed range.
+
+```go
+limit, err := strconv.Atoi(limitText)
+
+if err != nil {
+    http.Error(w, "Limit must be an integer", http.StatusBadRequest)
+    return
+}
+
+if limit < 1 || limit > 100 {
+    http.Error(w, "Limit must be between 1 and 100", http.StatusBadRequest)
+    return
+}
+```
+
+A clear range prevents unreasonable requests and makes API behavior easier to understand.
+
+---
+
+## 6. Parsing and Validating Boolean Parameters
+
+Boolean query parameters are useful for optional switches.
+
+For example:
+
+```text
+/products?featured=true
+```
+
+The client wants only featured products.
+
+Use `strconv.ParseBool` to convert a string into a boolean.
+
+```go
+featured, err := strconv.ParseBool("true")
+```
+
+It accepts several representations, including `1`, `t`, `T`, `TRUE`, `true`, and their false equivalents.
+
+Invalid strings return an error.
+
+### Example: Featured Products
+
+Create a file named `parse-boolean.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "strconv"
+)
+
+func productsHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    query := r.URL.Query()
+
+    featured := false
+
+    featuredText, exists := query["featured"]
+
+    if exists {
+        if len(featuredText) == 0 {
+            http.Error(
+                w,
+                "Featured must be true or false",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        parsed, err := strconv.ParseBool(featuredText[0])
+
+        if err != nil {
+            http.Error(
+                w,
+                "Featured must be true or false",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        featured = parsed
+    }
+
+    fmt.Fprintf(w, "Featured only: %t\n", featured)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /products", productsHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run parse-boolean.go
+```
+
+Without a parameter:
+
+```bash
+curl "http://localhost:8080/products"
+```
+
+Expected output:
+
+```text
+Featured only: false
+```
+
+With a true value:
+
+```bash
+curl "http://localhost:8080/products?featured=true"
+```
+
+Expected output:
+
+```text
+Featured only: true
+```
+
+With an invalid value:
+
+```bash
+curl -i "http://localhost:8080/products?featured=yes"
+```
+
+Expected response body:
+
+```text
+Featured must be true or false
+```
+
+### Choosing Boolean Defaults
+
+Decide what should happen when a boolean parameter is omitted.
+
+For example:
+
+- `featured` might default to `false`.
+- `includeArchived` might default to `false`.
+- `available` might default to `true`.
+
+The correct default depends on the endpoint's purpose. Make the default explicit in your handler rather than relying on accidental behavior.
+
+---
+
+## 7. Building a Filtering and Pagination Endpoint
+
+Now combine query reading, integer parsing, defaults, and validation into one practical endpoint.
+
+Imagine an API that returns products. Clients can choose a category, page, and page size.
+
+Example request:
+
+```text
+/products?category=books&page=2&limit=10
+```
+
+The handler should:
+
+- Read the optional category.
+- Default the page to 1.
+- Default the limit to 20.
+- Reject invalid integer values.
+- Reject page values below 1.
+- Reject limits outside the range of 1 to 100.
+
+### Complete Example
+
+Create a file named `pagination.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "strconv"
+)
+
+func parsePositiveInt(
+    query map[string][]string,
+    key string,
+    defaultValue int,
+    minValue int,
+    maxValue int,
+) (int, error) {
+    values, exists := query[key]
+
+    if !exists {
+        return defaultValue, nil
+    }
+
+    if len(values) == 0 || values[0] == "" {
+        return 0, fmt.Errorf("%s cannot be empty", key)
+    }
+
+    value, err := strconv.Atoi(values[0])
+
+    if err != nil {
+        return 0, fmt.Errorf("%s must be an integer", key)
+    }
+
+    if value < minValue || value > maxValue {
+        return 0, fmt.Errorf(
+            "%s must be between %d and %d",
+            key,
+            minValue,
+            maxValue,
+        )
+    }
+
+    return value, nil
+}
+
+func productsHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    query := r.URL.Query()
+
+    category := query.Get("category")
+
+    page, err := parsePositiveInt(
+        query,
+        "page",
+        1,
+        1,
+        100000,
+    )
+
+    if err != nil {
+        http.Error(
+            w,
+            err.Error(),
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    limit, err := parsePositiveInt(
+        query,
+        "limit",
+        20,
+        1,
+        100,
+    )
+
+    if err != nil {
+        http.Error(
+            w,
+            err.Error(),
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    offset := (page - 1) * limit
+
+    fmt.Fprintf(w, "Category: %s\n", category)
+    fmt.Fprintf(w, "Page: %d\n", page)
+    fmt.Fprintf(w, "Limit: %d\n", limit)
+    fmt.Fprintf(w, "Offset: %d\n", offset)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /products", productsHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run pagination.go
+```
+
+Visit:
+
+```text
+http://localhost:8080/products?category=books&page=2&limit=10
+```
+
+Expected output:
+
+```text
+Category: books
+Page: 2
+Limit: 10
+Offset: 10
+```
+
+### Understanding Pagination Offset
+
+Pagination commonly uses a page number and a page size.
+
+The offset tells a database how many records to skip before returning the requested page.
+
+The formula is:
+
+```go
+offset := (page - 1) * limit
+```
+
+For page 1 with a limit of 10, the offset is 0.
+
+For page 2 with a limit of 10, the offset is 10.
+
+For page 3 with a limit of 10, the offset is 20.
+
+This is useful when working with SQL queries such as:
+
+```sql
+SELECT id, name
+FROM products
+ORDER BY id
+LIMIT 10 OFFSET 10;
+```
+
+Always validate pagination values before using them in database queries. For very large datasets, consider cursor-based pagination because large offsets can become inefficient.
+
+---
+
+## 8. Reading and Validating Sorting Parameters
+
+Sorting parameters let clients choose how results should be ordered.
+
+For example:
+
+```text
+/products?sort=price&order=asc
+```
+
+The server can sort products by price in ascending order.
+
+However, never accept arbitrary SQL column names or SQL fragments directly from a query parameter. Instead, allow only known fields and known sort directions.
+
+### Example: Validate Sort Options
+
+Create a file named `sorting.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func productsHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    query := r.URL.Query()
+
+    sortBy := query.Get("sort")
+    order := query.Get("order")
+
+    if sortBy == "" {
+        sortBy = "name"
+    }
+
+    if order == "" {
+        order = "asc"
+    }
+
+    allowedSortFields := map[string]bool{
+        "name":  true,
+        "price": true,
+        "date":  true,
+    }
+
+    if !allowedSortFields[sortBy] {
+        http.Error(
+            w,
+            "Invalid sort field",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    if order != "asc" && order != "desc" {
+        http.Error(
+            w,
+            "Order must be asc or desc",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    fmt.Fprintf(w, "Sort by: %s\n", sortBy)
+    fmt.Fprintf(w, "Order: %s\n", order)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /products", productsHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run sorting.go
+```
+
+Test:
+
+```bash
+curl "http://localhost:8080/products?sort=price&order=desc"
+```
+
+Expected output:
+
+```text
+Sort by: price
+Order: desc
+```
+
+Try an invalid field:
+
+```bash
+curl -i "http://localhost:8080/products?sort=password"
+```
+
+Expected response body:
+
+```text
+Invalid sort field
+```
+
+### Why Use an Allowlist?
+
+A client controls query parameters. If you insert an untrusted value directly into an SQL statement, you can introduce SQL injection vulnerabilities.
+
+An allowlist restricts the accepted values to options your application understands.
+
+When building dynamic SQL sorting, map validated options to fixed SQL column names. Continue using parameterized SQL for user-provided values in filters and conditions.
+
+---
+
+## 9. Building URLs with url.Values
+
+Reading query parameters is only half of the job. Sometimes your Go application needs to construct a URL containing query parameters.
+
+For example, your application might call an external API with a search keyword and page number.
+
+You could manually concatenate strings:
+
+```go
+url := "https://example.com/search?q=" + search
+```
+
+But this approach becomes unsafe when values contain spaces, ampersands, question marks, or other special characters.
+
+Use `url.Values` instead.
+
+### What Is url.Values?
+
+`url.Values` is a type from the `net/url` package.
+
+It represents query parameters as a map of keys to lists of values.
+
+You can create one with:
+
+```go
+values := url.Values{}
+```
+
+Add a parameter with `Set`:
+
+```go
+values.Set("search", "golang")
+```
+
+Add another parameter:
+
+```go
+values.Set("page", "2")
+```
+
+Finally, call `Encode()` to produce a properly encoded query string:
+
+```go
+queryString := values.Encode()
+```
+
+The result is suitable for placing in a URL query.
+
+### Example: Build a Search URL
+
+Create a file named `build-url.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/url"
+)
+
+func main() {
+    values := url.Values{}
+
+    values.Set("search", "Go programming")
+    values.Set("page", "2")
+    values.Set("limit", "10")
+
+    fullURL := "https://example.com/products?" + values.Encode()
+
+    fmt.Println(fullURL)
+}
+```
+
+Run:
+
+```bash
+go run build-url.go
+```
+
+Expected output:
+
+```text
+https://example.com/products?limit=10&page=2&search=Go+programming
+```
+
+The order of encoded keys is sorted by key, so the output is deterministic.
+
+The space in `Go programming` is encoded as `+`, which is valid in form-style URL query encoding.
+
+### Set vs Add
+
+`Set` replaces all existing values for a key.
+
+```go
+values.Set("category", "books")
+values.Set("category", "electronics")
+```
+
+The final value is `electronics`.
+
+`Add` appends another value without removing existing ones.
+
+```go
+values.Add("category", "books")
+values.Add("category", "electronics")
+```
+
+The resulting query contains both categories.
+
+This distinction matters when constructing URLs with repeated parameters.
+
+### Example: Repeated Query Parameters
+
+Create a file named `build-repeated-url.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/url"
+)
+
+func main() {
+    values := url.Values{}
+
+    values.Add("category", "books")
+    values.Add("category", "electronics")
+    values.Add("category", "clothing")
+
+    values.Set("page", "1")
+
+    fmt.Println(values.Encode())
+}
+```
+
+Run:
+
+```bash
+go run build-repeated-url.go
+```
+
+Expected output:
+
+```text
+category=books&category=electronics&category=clothing&page=1
+```
+
+Use `Add` when a parameter should appear multiple times. Use `Set` when it should have only one value.
+
+---
+
+## 10. URL Escaping and Safe URL Construction
+
+Query parameter values can contain characters that have special meaning in URLs.
+
+Consider this search keyword:
+
+```text
+C++ & Go programming
+```
+
+If you concatenate it directly into a URL, the ampersand may be interpreted as a separator between query parameters.
+
+For example:
+
+```go
+search := "C++ & Go programming"
+
+fullURL := "https://example.com/search?q=" + search
+```
+
+This does not safely encode the search value. The resulting URL may be interpreted differently from what you intended.
+
+### Let url.Values Encode Values
+
+The safer approach is:
+
+```go
+values := url.Values{}
+values.Set("q", "C++ & Go programming")
+
+fullURL := "https://example.com/search?" + values.Encode()
+```
+
+The `Encode` method escapes special characters correctly for a query string.
+
+This preserves the search keyword as one parameter value instead of allowing its characters to change the URL structure.
+
+### QueryEscape
+
+The `url.QueryEscape` function encodes a single value for use in a URL query.
+
+```go
+escaped := url.QueryEscape("C++ & Go programming")
+```
+
+Use it when you need to encode one query value manually. For building a complete query string with multiple parameters, `url.Values.Encode()` is usually easier and less error-prone.
+
+### PathEscape vs QueryEscape
+
+These functions have different purposes.
+
+- `url.QueryEscape` encodes a value for a query string.
+- `url.PathEscape` encodes a value intended for a URL path segment.
+
+For example, a search keyword belongs in a query parameter, while a user-provided identifier that forms one path segment needs path escaping.
+
+Do not use query escaping as a substitute for path escaping.
+
+### Example: Safely Build a URL with Special Characters
+
+Create a file named `safe-url.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/url"
+)
+
+func main() {
+    baseURL := "https://example.com/search"
+
+    values := url.Values{}
+
+    values.Set("q", "C++ & Go programming")
+    values.Set("category", "backend development")
+    values.Set("page", "1")
+
+    fullURL := baseURL + "?" + values.Encode()
+
+    fmt.Println(fullURL)
+}
+```
+
+Run:
+
+```bash
+go run safe-url.go
+```
+
+Expected output:
+
+```text
+https://example.com/search?category=backend+development&page=1&q=C%2B%2B+%26+Go+programming
+```
+
+The plus signs and ampersands inside the search value are encoded. They will not be mistaken for query separators.
+
+### Constructing URLs with url.URL
+
+When building URLs that may already contain a query string, use the `url.URL` type instead of blindly appending another question mark.
+
+```go
+endpoint, err := url.Parse("https://example.com/products")
+
+if err != nil {
+    return err
+}
+
+query := endpoint.Query()
+query.Set("category", "books")
+query.Set("page", "2")
+
+endpoint.RawQuery = query.Encode()
+
+fmt.Println(endpoint.String())
+```
+
+This approach preserves the existing URL structure and updates its query parameters safely.
+
+---
+
+## 11. Making an HTTP Request with Built Query Parameters
+
+A common backend task is calling another HTTP API with query parameters.
+
+For example, your Go service might need to request products from an external catalog service.
+
+You can build the query string with `url.Values`, attach it to a URL, and send the request using `http.NewRequest`.
+
+### Complete HTTP Client Example
+
+Create a file named `client-query.go`:
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "io"
+    "net/http"
+    "net/url"
+    "time"
+)
+
+func main() {
+    endpoint, err := url.Parse(
+        "https://example.com/products",
+    )
+
+    if err != nil {
+        panic(err)
+    }
+
+    query := endpoint.Query()
+
+    query.Set("category", "books")
+    query.Set("search", "Go programming")
+    query.Set("page", "2")
+    query.Set("limit", "10")
+
+    endpoint.RawQuery = query.Encode()
+
+    ctx, cancel := context.WithTimeout(
+        context.Background(),
+        10*time.Second,
+    )
+    defer cancel()
+
+    request, err := http.NewRequestWithContext(
+        ctx,
+        http.MethodGet,
+        endpoint.String(),
+        nil,
+    )
+
+    if err != nil {
+        panic(err)
+    }
+
+    client := &http.Client{
+        Timeout: 12 * time.Second,
+    }
+
+    response, err := client.Do(request)
+
+    if err != nil {
+        panic(err)
+    }
+    defer response.Body.Close()
+
+    fmt.Println("Status:", response.Status)
+
+    body, err := io.ReadAll(
+        io.LimitReader(response.Body, 1<<20),
+    )
+
+    if err != nil {
+        panic(err)
+    }
+
+    fmt.Println("Response:")
+    fmt.Println(string(body))
+}
+```
+
+Run:
+
+```bash
+go run client-query.go
+```
+
+This example sends a request to `example.com`, which is used here as a demonstration endpoint. A real API integration should use an endpoint that supports the requested parameters.
+
+The example includes both a request context deadline and a client timeout. It also closes the response body and limits how much response data is read.
+
+### Why Build the URL Before Sending the Request?
+
+The URL should be complete and correctly encoded before the HTTP request is created.
+
+This makes it easier to inspect the final request URL, test the query values, and avoid accidentally changing the meaning of special characters.
+
+The same technique works when calling REST APIs, internal microservices, or external services.
+
+---
+
+## 12. Testing Query Parameters with httptest
+
+You do not need a public API to test query parameter handling. Go's `net/http/httptest` package can create test requests and response recorders.
+
+A test can verify that:
+
+- A parameter is read correctly.
+- Repeated parameters are handled.
+- Missing values use defaults.
+- Invalid values produce a `400 Bad Request` response.
+- URL encoding preserves special characters.
+
+### Example: Testing a Query Handler
+
+Create a file named `query_test.go`:
+
+```go
+package main
+
+import (
+    "net/http"
+    "net/http/httptest"
+    "testing"
+)
+
+func searchHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    query := r.URL.Query()
+
+    search := query.Get("search")
+
+    if search == "" {
+        http.Error(
+            w,
+            "Search is required",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    w.Write([]byte(search))
+}
+
+func TestSearchHandler(t *testing.T) {
+    request := httptest.NewRequest(
+        http.MethodGet,
+        "/products?search=golang",
+        nil,
+    )
+
+    recorder := httptest.NewRecorder()
+
+    searchHandler(recorder, request)
+
+    if recorder.Code != http.StatusOK {
+        t.Fatalf(
+            "expected status 200, got %d",
+            recorder.Code,
+        )
+    }
+
+    if recorder.Body.String() != "golang" {
+        t.Fatalf(
+            "expected golang, got %q",
+            recorder.Body.String(),
+        )
+    }
+}
+
+func TestSearchHandlerMissingParameter(t *testing.T) {
+    request := httptest.NewRequest(
+        http.MethodGet,
+        "/products",
+        nil,
+    )
+
+    recorder := httptest.NewRecorder()
+
+    searchHandler(recorder, request)
+
+    if recorder.Code != http.StatusBadRequest {
+        t.Fatalf(
+            "expected status 400, got %d",
+            recorder.Code,
+        )
+    }
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestSearchHandler
+--- PASS: TestSearchHandler (0.00s)
+=== RUN   TestSearchHandlerMissingParameter
+--- PASS: TestSearchHandlerMissingParameter (0.00s)
+PASS
+ok      example/query
+```
+
+The exact package name and timing may differ depending on your project.
+
+### Testing Repeated Parameters
+
+You can also test repeated values by including them directly in the test URL.
+
+```go
+func TestRepeatedCategories(t *testing.T) {
+    request := httptest.NewRequest(
+        http.MethodGet,
+        "/products?category=books&category=electronics",
+        nil,
+    )
+
+    categories := request.URL.Query().Values("category")
+
+    if len(categories) != 2 {
+        t.Fatalf(
+            "expected 2 categories, got %d",
+            len(categories),
+        )
+    }
+
+    if categories[0] != "books" {
+        t.Errorf(
+            "expected books, got %s",
+            categories[0],
+        )
+    }
+
+    if categories[1] != "electronics" {
+        t.Errorf(
+            "expected electronics, got %s",
+            categories[1],
+        )
+    }
+}
+```
+
+This test checks the parsing behavior without starting an HTTP server.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Treating Query Parameters as Integers Automatically
+
+Values returned by `r.URL.Query().Get()` are always strings.
+
+**Better approach:** Use `strconv.Atoi` for integers and `strconv.ParseBool` for booleans. Handle conversion errors before using the values.
+
+### 2. Using Get When Repeated Values Are Expected
+
+`Get` returns only the first value for a parameter.
+
+**Better approach:** Use `Values` when your API accepts multiple values for the same key.
+
+### 3. Assuming an Empty Value Means a Missing Parameter
+
+A missing parameter and a parameter with an empty value both return an empty string through `Get`.
+
+**Better approach:** Use map lookup to check whether the key exists when the distinction matters.
+
+### 4. Accepting Invalid Pagination Values
+
+A number can be successfully parsed but still be outside the range your API supports.
+
+**Better approach:** Validate minimum and maximum values after parsing. Set reasonable limits for page size.
+
+### 5. Concatenating Query Values Directly into URLs
+
+Manual string concatenation can break URLs when values contain spaces, ampersands, or other reserved characters.
+
+**Better approach:** Use `url.Values` and `Encode()` to build query strings safely.
+
+### 6. Confusing QueryEscape and PathEscape
+
+Query values and URL path segments follow different escaping rules.
+
+**Better approach:** Use `QueryEscape` for query values and `PathEscape` for individual path segments.
+
+### 7. Trusting Client-Supplied Sorting Fields
+
+A client can send any string as a sorting option. Passing it directly into an SQL query can create a security vulnerability.
+
+**Better approach:** Validate sort fields and directions against an allowlist, then map them to fixed SQL identifiers.
+
+### 8. Ignoring Repeated Parameters
+
+A client may send the same key several times, intentionally or accidentally.
+
+**Better approach:** Decide whether each parameter should accept repeated values. Use `Get` for single-value parameters and reject unexpected duplicates when necessary.
+
+### 9. Forgetting Default Values
+
+An optional page or limit parameter may be absent.
+
+**Better approach:** Define defaults explicitly so clients receive predictable behavior.
+
+### 10. Using Query Parameters for Sensitive Information
+
+URLs can appear in browser history, access logs, analytics systems, and referrer information.
+
+**Better approach:** Do not put passwords, secret tokens, or other sensitive credentials in query strings. Use appropriate request headers or request bodies instead.
+
+---
+
+## 14. Practice Exercises
+
+### Exercise 1: Build a Search Endpoint
+
+Create a GET endpoint at `/search`.
+
+Requirements:
+
+- Read a query parameter named `q`.
+- Return a `400 Bad Request` response if it is missing or empty.
+- Return the search keyword when it is valid.
+- Use `r.URL.Query()` and `Get`.
+
+Example request:
+
+```text
+/search?q=golang
+```
+
+Expected response:
+
+```text
+Searching for: golang
+```
+
+A request without `q` should return:
+
+```text
+Search query is required
+```
+
+### Exercise 2: Build a Pagination Endpoint
+
+Create a GET endpoint at `/products`.
+
+Requirements:
+
+- Read `page` and `limit`.
+- Default `page` to 1.
+- Default `limit` to 20.
+- Reject non-integer values with a `400` response.
+- Require `page` to be at least 1.
+- Require `limit` to be between 1 and 100.
+- Calculate the database offset.
+
+Use:
+
+```go
+offset := (page - 1) * limit
+```
+
+Example request:
+
+```text
+/products?page=3&limit=10
+```
+
+Expected output:
+
+```text
+Page: 3
+Limit: 10
+Offset: 20
+```
+
+### Exercise 3: Build a Safe URL
+
+Create a small Go program that builds a search URL.
+
+Requirements:
+
+- Use the `net/url` package.
+- Start with `https://example.com/search`.
+- Add a query parameter named `q`.
+- Set its value to `C++ & Go programming`.
+- Add a parameter named `page` with the value `2`.
+- Encode the query with `url.Values.Encode()`.
+- Print the final URL.
+
+Expected URL:
+
+```text
+https://example.com/search?page=2&q=C%2B%2B+%26+Go+programming
+```
+
+### Solutions
+
+#### Solution 1: Search Endpoint
+
+Create a file named `solution1.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func searchHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    query := r.URL.Query()
+
+    search := query.Get("q")
+
+    if search == "" {
+        http.Error(
+            w,
+            "Search query is required",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    fmt.Fprintf(
+        w,
+        "Searching for: %s\n",
+        search,
+    )
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /search", searchHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run solution1.go
+```
+
+Test:
+
+```bash
+curl "http://localhost:8080/search?q=golang"
+```
+
+Expected output:
+
+```text
+Searching for: golang
+```
+
+#### Solution 2: Pagination Endpoint
+
+Create a file named `solution2.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "strconv"
+)
+
+func parseInt(
+    value string,
+    defaultValue int,
+    name string,
+) (int, error) {
+    if value == "" {
+        return defaultValue, nil
+    }
+
+    parsed, err := strconv.Atoi(value)
+
+    if err != nil {
+        return 0, fmt.Errorf(
+            "%s must be an integer",
+            name,
+        )
+    }
+
+    return parsed, nil
+}
+
+func productsHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    query := r.URL.Query()
+
+    page, err := parseInt(
+        query.Get("page"),
+        1,
+        "Page",
+    )
+
+    if err != nil {
+        http.Error(w, err.Error(), http.StatusBadRequest)
+        return
+    }
+
+    limit, err := parseInt(
+        query.Get("limit"),
+        20,
+        "Limit",
+    )
+
+    if err != nil {
+        http.Error(w, err.Error(), http.StatusBadRequest)
+        return
+    }
+
+    if page < 1 {
+        http.Error(
+            w,
+            "Page must be at least 1",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    if limit < 1 || limit > 100 {
+        http.Error(
+            w,
+            "Limit must be between 1 and 100",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    offset := (page - 1) * limit
+
+    fmt.Fprintf(w, "Page: %d\n", page)
+    fmt.Fprintf(w, "Limit: %d\n", limit)
+    fmt.Fprintf(w, "Offset: %d\n", offset)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /products", productsHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run solution2.go
+```
+
+Test:
+
+```bash
+curl "http://localhost:8080/products?page=3&limit=10"
+```
+
+Expected output:
+
+```text
+Page: 3
+Limit: 10
+Offset: 20
+```
+
+#### Solution 3: Safe URL Construction
+
+Create a file named `solution3.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/url"
+)
+
+func main() {
+    endpoint, err := url.Parse(
+        "https://example.com/search",
+    )
+
+    if err != nil {
+        panic(err)
+    }
+
+    query := url.Values{}
+
+    query.Set("q", "C++ & Go programming")
+    query.Set("page", "2")
+
+    endpoint.RawQuery = query.Encode()
+
+    fmt.Println(endpoint.String())
+}
+```
+
+Run:
+
+```bash
+go run solution3.go
+```
+
+Expected output:
+
+```text
+https://example.com/search?page=2&q=C%2B%2B+%26+Go+programming
+```
+
+---
+
+## Summary
+
+- Query parameters are key-value pairs in the query portion of a URL, beginning after `?`.
+- Use query parameters for filtering, searching, pagination, and sorting.
+- Use path parameters to identify resources and query parameters to modify how collections are retrieved.
+- Use `r.URL.Query()` to parse incoming query parameters.
+- Use `Get` to retrieve the first value and `Values` to retrieve all repeated values.
+- Use map lookup to distinguish a missing parameter from one containing an empty value.
+- Use `strconv.Atoi` to parse integers and `strconv.ParseBool` to parse booleans.
+- Define defaults for optional parameters and return HTTP `400` for invalid input.
+- Validate numeric ranges and sorting options instead of trusting client-supplied values.
+- Calculate pagination offsets with `(page - 1) * limit`.
+- Use `url.Values`, `Set`, and `Add` to construct query parameters.
+- Use `url.Values.Encode()` to safely encode complete query strings.
+- Use `url.QueryEscape` for individual query values and `url.PathEscape` for individual path segments.
+- Use `url.URL` to safely update existing URLs.
+- Test query parsing, validation, and handler responses with `httptest`.

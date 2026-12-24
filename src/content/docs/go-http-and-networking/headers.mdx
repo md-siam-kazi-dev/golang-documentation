@@ -1,36 +1,2008 @@
 ---
 title: "Headers"
-description: "Learn about headers in Go."
 order: 6
 section: "Go - HTTP & Networking"
-slug: "headers"
+description: "Learn how to read, set, modify, and manage HTTP headers in Go client requests and server responses."
 ---
 
-## Overview
+Imagine sending a package through a delivery service. The package contains the actual item, but the label provides additional information: who sent it, who should receive it, how it should be handled, and whether special care is required.
 
-Headers fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+HTTP headers work in a similar way. They carry metadata about an HTTP request or response, helping clients and servers understand how to exchange and process data.
 
-## Key Concepts
+In Go, headers are managed through the `http.Header` type from the `net/http` package. You can read incoming request headers, configure outgoing client headers, and add response headers inside your HTTP handlers.
 
-- Understand the core idea behind headers.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Understanding HTTP Headers
+
+HTTP headers are key-value pairs sent between an HTTP client and server. They provide additional information about the request or response without being part of the main message body.
+
+For example, a client sending JSON data might include:
+
+```http
+POST /users HTTP/1.1
+Host: api.example.com
+Content-Type: application/json
+Accept: application/json
+Authorization: Bearer example-token
+
+{"name":"Alex"}
+```
+
+The headers describe the request:
+
+- Content-Type tells the server that the body contains JSON.
+- Accept tells the server which response format the client prefers.
+- Authorization carries authentication information.
+- Host identifies the requested host.
+
+The server can also return headers:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json
+Cache-Control: no-store
+X-Content-Type-Options: nosniff
+
+{"id":101,"name":"Alex"}
+```
+
+These response headers tell the client how to interpret and handle the returned data.
+
+### Headers versus body
+
+Headers and bodies have different responsibilities.
+
+| Part | Purpose | Example |
+|---|---|---|
+| Headers | Describe request or response metadata | Content-Type: application/json |
+| Request body | Contains submitted data | `{"name":"Alex"}` |
+| Response body | Contains returned data | `{"id":101}` |
+
+Not every HTTP request has a body. A simple GET request commonly sends headers without a request body.
+
+### Where headers are used
+
+Headers are useful for many HTTP operations:
+
+- Identifying the format of submitted data.
+- Requesting a preferred response format.
+- Sending authentication credentials.
+- Controlling caching behavior.
+- Managing cookies and sessions.
+- Providing security-related instructions.
+- Redirecting clients to another URL.
+
+Understanding headers is important when building REST APIs, authentication systems, browser applications, and HTTP clients.
+
+---
+
+## 2. Understanding http.Header
+
+Go represents HTTP headers using the `http.Header` type.
+
+Internally, it is a map-like structure:
+
+```go
+type Header map[string][]string
+```
+
+Each header name maps to a slice of values. This is important because some headers can contain multiple values.
+
+You can access headers through the request or response objects.
+
+For an incoming request:
+
+```go
+r.Header
+```
+
+For an outgoing response:
+
+```go
+w.Header()
+```
+
+For an outgoing client request:
+
+```go
+req.Header
+```
+
+All three use the same `http.Header` type.
+
+### Example: header-basic.go
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	fmt.Println("Accept:", r.Header.Get("Accept"))
+	fmt.Println("User-Agent:", r.Header.Get("User-Agent"))
+
+	w.WriteHeader(http.StatusOK)
+	fmt.Fprintln(w, "Headers received")
+}
 
 func main() {
-	fmt.Println("Hello from Headers")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /headers", handler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	req, err := http.NewRequest(
+		http.MethodGet,
+		server.URL+"/headers",
+		nil,
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "GoHeaderClient/1.0")
+
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.Status)
 }
 ```
 
-## Next Steps
+Run the program:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying headers to a small project.
+```bash
+go run header-basic.go
+```
+
+Expected output:
+
+```text
+Accept: application/json
+User-Agent: GoHeaderClient/1.0
+Status: 200 OK
+```
+
+The client adds two headers before sending the request. The server reads those values through `r.Header`.
+
+---
+
+## 3. Header Canonical Form
+
+HTTP header names are case-insensitive.
+
+This means these names refer to the same header:
+
+```text
+Content-Type
+content-type
+CONTENT-TYPE
+CoNtEnT-TyPe
+```
+
+However, Go uses a canonical form when working with its standard header methods.
+
+The canonical form capitalizes the first letter and the first letter after each hyphen. For example:
+
+```text
+content-type       -> Content-Type
+authorization      -> Authorization
+x-request-id       -> X-Request-Id
+cache-control      -> Cache-Control
+```
+
+Go provides the `textproto.CanonicalMIMEHeaderKey` function to convert header names into this canonical form.
+
+### Using CanonicalMIMEHeaderKey
+
+The function belongs to the `net/textproto` package.
+
+```go
+canonical := textproto.CanonicalMIMEHeaderKey("content-type")
+```
+
+The result is:
+
+```text
+Content-Type
+```
+
+This is useful when you need to normalize a header name before working with it.
+
+### Example: canonical-header.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/textproto"
+)
+
+func main() {
+	names := []string{
+		"content-type",
+		"authorization",
+		"x-request-id",
+		"cache-control",
+	}
+
+	for _, name := range names {
+		fmt.Println(
+			name,
+			"=>",
+			textproto.CanonicalMIMEHeaderKey(name),
+		)
+	}
+}
+```
+
+Run the program:
+
+```bash
+go run canonical-header.go
+```
+
+Expected output:
+
+```text
+content-type => Content-Type
+authorization => Authorization
+x-request-id => X-Request-Id
+cache-control => Cache-Control
+```
+
+### Why does canonical form matter?
+
+Go's standard `http.Header` methods canonicalize header names when accessing the map.
+
+For example:
+
+```go
+header.Set("content-type", "application/json")
+```
+
+The header is stored using the canonical key:
+
+```text
+Content-Type
+```
+
+You can retrieve it using a different capitalization:
+
+```go
+value := header.Get("CONTENT-TYPE")
+```
+
+The lookup still works because the standard header methods normalize the key.
+
+### An important exception
+
+Header names containing invalid characters are not necessarily normalized. The canonicalization function returns such names unchanged when they are invalid according to its rules.
+
+For ordinary HTTP header names, you can generally rely on Go's standard header methods to handle capitalization correctly.
+
+---
+
+## 4. Reading Headers with Header.Get
+
+The `Get` method retrieves the first value associated with a header name.
+
+Its basic usage is:
+
+```go
+value := header.Get("Content-Type")
+```
+
+If the header does not exist, `Get` returns an empty string.
+
+For example:
+
+```go
+contentType := r.Header.Get("Content-Type")
+```
+
+This is one of the most common ways to read incoming request headers.
+
+### Example: header-get.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	contentType := r.Header.Get("Content-Type")
+	authorization := r.Header.Get("Authorization")
+
+	fmt.Println("Content-Type:", contentType)
+	fmt.Println("Authorization:", authorization)
+
+	fmt.Fprintln(w, "Request inspected")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /inspect", handler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	req, err := http.NewRequest(
+		http.MethodPost,
+		server.URL+"/inspect",
+		nil,
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer example-token")
+
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.Status)
+}
+```
+
+Run:
+
+```bash
+go run header-get.go
+```
+
+Expected output:
+
+```text
+Content-Type: application/json
+Authorization: Bearer example-token
+Status: 200 OK
+```
+
+The handler reads the two values using `Header.Get`.
+
+### Checking whether a header exists
+
+Because `Get` returns an empty string when a header is missing, it is often enough for simple checks.
+
+```go
+if r.Header.Get("Authorization") == "" {
+	http.Error(w, "Authorization required", http.StatusUnauthorized)
+	return
+}
+```
+
+However, an empty header value and a missing header can be different situations. If you need to distinguish them, inspect the underlying map.
+
+```go
+values, exists := r.Header["Authorization"]
+```
+
+The `exists` value indicates whether the exact map key exists. When using the map directly, remember that the key must use the correct canonical form.
+
+---
+
+## 5. Setting Headers with Header.Set
+
+The `Set` method assigns a value to a header.
+
+If the header already has values, `Set` replaces them with the new value.
+
+Basic usage:
+
+```go
+header.Set("Content-Type", "application/json")
+```
+
+This is useful when you want a header to have one specific value.
+
+### Example: header-set.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-App-Name", "Go API")
+	w.Header().Set("X-API-Version", "1.0")
+
+	fmt.Fprintln(w, `{"message":"Hello"}`)
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /info", handler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	resp, err := server.Client().Get(server.URL + "/info")
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Content-Type:", resp.Header.Get("Content-Type"))
+	fmt.Println("App Name:", resp.Header.Get("X-App-Name"))
+	fmt.Println("API Version:", resp.Header.Get("X-API-Version"))
+}
+```
+
+Run:
+
+```bash
+go run header-set.go
+```
+
+Expected output:
+
+```text
+Content-Type: application/json
+App Name: Go API
+API Version: 1.0
+```
+
+The handler sets three response headers before writing the response body.
+
+### Set replaces previous values
+
+Consider:
+
+```go
+header.Set("Accept", "application/json")
+header.Set("Accept", "text/plain")
+```
+
+The final value is:
+
+```text
+text/plain
+```
+
+The second call replaces the first value.
+
+Use `Set` when you want to assign or replace a header value rather than add another value.
+
+---
+
+## 6. Adding Multiple Header Values with Header.Add
+
+Some headers can contain multiple values.
+
+The `Add` method appends a value instead of replacing existing values.
+
+For example:
+
+```go
+header.Add("Accept", "application/json")
+header.Add("Accept", "text/plain")
+```
+
+Now the header contains two values.
+
+This is different from `Set`, which replaces existing values.
+
+### Set versus Add
+
+| Method | Behavior |
+|---|---|
+| Get | Returns the first value |
+| Set | Replaces all existing values |
+| Add | Appends another value |
+| Del | Removes the header |
+
+### Example: header-add.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func main() {
+	header := make(http.Header)
+
+	header.Add("Accept", "application/json")
+	header.Add("Accept", "text/plain")
+
+	fmt.Println("Get:", header.Get("Accept"))
+	fmt.Println("All values:", header.Values("Accept"))
+
+	header.Set("Accept", "application/xml")
+
+	fmt.Println("After Set:", header.Values("Accept"))
+}
+```
+
+Run:
+
+```bash
+go run header-add.go
+```
+
+Expected output:
+
+```text
+Get: application/json
+All values: [application/json text/plain]
+After Set: [application/xml]
+```
+
+The `Values` method returns all values associated with a header name. It is useful when a header may contain more than one value.
+
+### Important note about multiple values
+
+Not every header should be combined or repeated in the same way. HTTP defines different rules for different header fields.
+
+For example, `Set-Cookie` is special because multiple cookies are normally sent as separate header fields. Do not combine multiple `Set-Cookie` values into one comma-separated string.
+
+Use the appropriate helper methods and follow the rules for the specific header you are working with.
+
+---
+
+## 7. Removing Headers with Header.Del
+
+The `Del` method removes a header and all its associated values.
+
+For example:
+
+```go
+header.Del("Authorization")
+```
+
+After this operation, the header is no longer present.
+
+This can be useful when modifying a request before sending it or removing a response header that should not be included.
+
+### Example: header-delete.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func main() {
+	header := make(http.Header)
+
+	header.Set("Authorization", "Bearer example-token")
+	header.Set("Content-Type", "application/json")
+	header.Set("Accept", "application/json")
+
+	fmt.Println("Before deletion:")
+	fmt.Println("Authorization:", header.Get("Authorization"))
+
+	header.Del("Authorization")
+
+	fmt.Println("After deletion:")
+	fmt.Println("Authorization:", header.Get("Authorization"))
+	fmt.Println("Content-Type:", header.Get("Content-Type"))
+}
+```
+
+Run:
+
+```bash
+go run header-delete.go
+```
+
+Expected output:
+
+```text
+Before deletion:
+Authorization: Bearer example-token
+After deletion:
+Authorization:
+Content-Type: application/json
+```
+
+The authorization header is removed, while the other headers remain unchanged.
+
+---
+
+## 8. Common Request Headers
+
+Request headers provide information from the client to the server.
+
+Some headers are used frequently in APIs and browser applications. Understanding their purpose helps you build clients that communicate correctly with different services.
+
+### Accept
+
+The `Accept` header tells the server which response media types the client can process.
+
+For example:
+
+```http
+Accept: application/json
+```
+
+This tells the server that the client prefers a JSON response.
+
+You can read it in Go:
+
+```go
+accept := r.Header.Get("Accept")
+```
+
+A client can also accept more than one media type:
+
+```http
+Accept: application/json, text/plain
+```
+
+The server can use this information when selecting a response format.
+
+### Authorization
+
+The `Authorization` header carries credentials used to authenticate a request.
+
+A common format for token-based authentication is:
+
+```http
+Authorization: Bearer example-token
+```
+
+You can read it using:
+
+```go
+authorization := r.Header.Get("Authorization")
+```
+
+In real applications, the token must be verified before granting access. Checking only whether the header exists does not prove that the credentials are valid.
+
+Never log passwords, access tokens, or other sensitive authorization values.
+
+### Content-Type
+
+The `Content-Type` header describes the media type of the request body.
+
+For JSON:
+
+```http
+Content-Type: application/json
+```
+
+For URL-encoded forms:
+
+```http
+Content-Type: application/x-www-form-urlencoded
+```
+
+For plain text:
+
+```http
+Content-Type: text/plain
+```
+
+A server can inspect this value to determine how incoming data should be processed.
+
+### User-Agent
+
+The `User-Agent` header identifies the client software making the request.
+
+For example:
+
+```http
+User-Agent: MyGoApplication/1.0
+```
+
+You can read it with:
+
+```go
+userAgent := r.Header.Get("User-Agent")
+```
+
+This can help with debugging and traffic analysis. However, a user agent is supplied by the client and should not be trusted as proof of identity.
+
+### Cookie
+
+The `Cookie` header sends cookies from the client to the server.
+
+For example:
+
+```http
+Cookie: session_id=abc123
+```
+
+In Go, you can read a specific cookie using:
+
+```go
+cookie, err := r.Cookie("session_id")
+if err != nil {
+	// Cookie is missing or unavailable.
+	return
+}
+
+fmt.Println(cookie.Value)
+```
+
+Using `r.Cookie` is generally more convenient than manually parsing the entire `Cookie` header.
+
+### Quick reference
+
+| Header | Direction | Purpose |
+|---|---|---|
+| Accept | Request | Preferred response format |
+| Authorization | Request | Authentication credentials |
+| Content-Type | Request or response | Describes the message body |
+| User-Agent | Request | Identifies client software |
+| Cookie | Request | Sends stored cookies |
+
+---
+
+## 9. Common Response Headers
+
+Response headers provide information from the server to the client.
+
+They help the client understand the returned content, control caching, handle redirects, and store cookies.
+
+### Content-Type
+
+The `Content-Type` response header describes the response body.
+
+For JSON responses:
+
+```go
+w.Header().Set("Content-Type", "application/json")
+```
+
+For plain text:
+
+```go
+w.Header().Set("Content-Type", "text/plain")
+```
+
+Setting the correct content type helps clients interpret the response properly.
+
+### Cache-Control
+
+The `Cache-Control` header defines caching rules for browsers and intermediary caches.
+
+For example:
+
+```http
+Cache-Control: no-store
+```
+
+This tells caches not to store the response.
+
+Another example is:
+
+```http
+Cache-Control: public, max-age=3600
+```
+
+This allows shared caches to store the response for up to 3600 seconds, subject to the other applicable caching rules.
+
+In Go:
+
+```go
+w.Header().Set("Cache-Control", "no-store")
+```
+
+This is particularly important for sensitive responses containing private user information.
+
+### Location
+
+The `Location` header identifies another URL associated with the response.
+
+It is commonly used with redirect responses.
+
+For example:
+
+```http
+HTTP/1.1 302 Found
+Location: /login
+```
+
+In Go:
+
+```go
+http.Redirect(w, r, "/login", http.StatusFound)
+```
+
+The `http.Redirect` helper handles the redirect response, including the `Location` header.
+
+You can also set the header manually, but you must choose the appropriate redirect status and complete the response correctly.
+
+### Set-Cookie
+
+The `Set-Cookie` header tells the client to store a cookie.
+
+For example:
+
+```http
+Set-Cookie: session_id=abc123; HttpOnly; Secure; SameSite=Lax
+```
+
+Go provides the `http.SetCookie` helper.
+
+```go
+http.SetCookie(w, &http.Cookie{
+	Name:     "session_id",
+	Value:    "abc123",
+	Path:     "/",
+	HttpOnly: true,
+	Secure:   true,
+	SameSite: http.SameSiteLaxMode,
+})
+```
+
+The browser can send the cookie back in later requests when its domain, path, security, and expiration rules allow it.
+
+For production applications, cookie security settings should match the deployment environment. A `Secure` cookie is intended for HTTPS connections.
+
+### Quick reference
+
+| Header | Purpose |
+|---|---|
+| Content-Type | Describes the response body |
+| Cache-Control | Controls caching behavior |
+| Location | Identifies a redirect destination or related resource |
+| Set-Cookie | Instructs the client to store a cookie |
+
+---
+
+## 10. Reading Request Headers in a Handler
+
+When a client sends an HTTP request, Go makes its headers available through `r.Header`.
+
+You can read individual values using `Get`, inspect all values using `Values`, or check whether a particular header exists.
+
+For example, an API may require the client to send an `Accept` header and an authorization token.
+
+A handler can inspect these values before processing the request.
+
+### Example: read-request-headers.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	accept := r.Header.Get("Accept")
+	userAgent := r.Header.Get("User-Agent")
+	authorization := r.Header.Get("Authorization")
+
+	fmt.Println("Accept:", accept)
+	fmt.Println("User-Agent:", userAgent)
+
+	if authorization == "" {
+		http.Error(
+			w,
+			"Authorization required",
+			http.StatusUnauthorized,
+		)
+		return
+	}
+
+	fmt.Fprintln(w, "Headers received")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /private", handler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	req, err := http.NewRequest(
+		http.MethodGet,
+		server.URL+"/private",
+		nil,
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "GoClient/1.0")
+	req.Header.Set("Authorization", "Bearer example-token")
+
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.Status)
+}
+```
+
+Run:
+
+```bash
+go run read-request-headers.go
+```
+
+Expected output:
+
+```text
+Accept: application/json
+User-Agent: GoClient/1.0
+Status: 200 OK
+```
+
+The handler reads the headers and checks whether the authorization header is present.
+
+This is only a basic demonstration. Real authentication requires validating the credential, checking its expiration and permissions, and applying the application's authorization rules.
+
+### Reading multiple values
+
+If a header has multiple values, use `Values`.
+
+```go
+languages := r.Header.Values("Accept-Language")
+```
+
+This returns a slice containing the values associated with that header.
+
+For example, a request might contain:
+
+```http
+Accept-Language: en
+Accept-Language: bn
+```
+
+The handler can inspect both values instead of retrieving only the first one.
+
+---
+
+## 11. Setting Response Headers in a Handler
+
+A server can add response headers through `w.Header()`.
+
+This method returns the response header map, allowing you to configure values before the response is committed.
+
+For example:
+
+```go
+w.Header().Set("Content-Type", "application/json")
+w.Header().Set("Cache-Control", "no-store")
+w.Header().Set("X-App-Name", "Go API")
+```
+
+You should normally set headers before calling `WriteHeader` or writing the response body.
+
+### Example: response-headers.go
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+type Response struct {
+	Message string `json:"message"`
+}
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-App-Name", "Go API")
+
+	w.WriteHeader(http.StatusOK)
+
+	if err := json.NewEncoder(w).Encode(Response{
+		Message: "Hello from the server",
+	}); err != nil {
+		fmt.Println("Write error:", err)
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /info", handler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	resp, err := server.Client().Get(server.URL + "/info")
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.Status)
+	fmt.Println("Content-Type:", resp.Header.Get("Content-Type"))
+	fmt.Println("Cache-Control:", resp.Header.Get("Cache-Control"))
+	fmt.Println("App:", resp.Header.Get("X-App-Name"))
+}
+```
+
+Run:
+
+```bash
+go run response-headers.go
+```
+
+Expected output:
+
+```text
+Status: 200 OK
+Content-Type: application/json
+Cache-Control: no-store
+App: Go API
+```
+
+The handler configures three response headers before encoding the JSON response.
+
+### Why does the order matter?
+
+The first call to `WriteHeader` commits the response headers and status code. If you write the response body first, Go automatically sends a `200 OK` status.
+
+After that point, changing the header map does not change the headers already sent to the client.
+
+Always decide which headers and status code are needed before writing the response.
+
+---
+
+## 12. Setting Headers on a Client Request
+
+Headers are not only used by servers. Your Go application can also set headers when sending requests to another API.
+
+The typical process is:
+
+1. Create an HTTP request.
+2. Set the required headers.
+3. Send the request using an HTTP client.
+4. Read the response.
+
+You can configure request headers using `req.Header.Set`.
+
+### Example: client-headers.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func apiHandler(w http.ResponseWriter, r *http.Request) {
+	fmt.Println("Accept:", r.Header.Get("Accept"))
+	fmt.Println("Authorization:", r.Header.Get("Authorization"))
+	fmt.Println("User-Agent:", r.Header.Get("User-Agent"))
+
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintln(w, `{"message":"Request accepted"}`)
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api", apiHandler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	req, err := http.NewRequest(
+		http.MethodGet,
+		server.URL+"/api",
+		nil,
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer example-token")
+	req.Header.Set("User-Agent", "MyGoClient/1.0")
+
+	client := &http.Client{}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.Status)
+	fmt.Println("Response Content-Type:", resp.Header.Get("Content-Type"))
+}
+```
+
+Run:
+
+```bash
+go run client-headers.go
+```
+
+Expected output:
+
+```text
+Accept: application/json
+Authorization: Bearer example-token
+User-Agent: MyGoClient/1.0
+Status: 200 OK
+Response Content-Type: application/json
+```
+
+The client sends three request headers. The local server reads them and returns a JSON response with its own response header.
+
+### Avoid exposing sensitive headers
+
+Authorization headers often contain access tokens or other credentials.
+
+Do not print complete authorization values in production logs. If you need to debug authentication, log whether a credential is present or use a carefully controlled redacted representation.
+
+---
+
+## 13. Working with Cookies
+
+Cookies are a common part of browser-based authentication and session management.
+
+A server sends cookies using `Set-Cookie`. A browser or HTTP client stores them and may send them back using the `Cookie` request header.
+
+Go provides helper functions for working with cookies.
+
+### Setting a cookie
+
+Use `http.SetCookie` to add a cookie to a response.
+
+```go
+http.SetCookie(w, &http.Cookie{
+	Name:     "session_id",
+	Value:    "abc123",
+	Path:     "/",
+	HttpOnly: true,
+	Secure:   true,
+	SameSite: http.SameSiteLaxMode,
+})
+```
+
+Important cookie fields include:
+
+- Name: The cookie name.
+- Value: The cookie value.
+- Path: The URL path where the cookie is available.
+- HttpOnly: Prevents ordinary JavaScript access to the cookie.
+- Secure: Restricts transmission to secure connections.
+- SameSite: Controls some cross-site cookie sending behavior.
+- MaxAge and Expires: Control how long the cookie remains valid.
+
+A session cookie should generally contain an opaque session identifier rather than sensitive user information.
+
+### Reading a cookie
+
+Inside a handler, use `r.Cookie`:
+
+```go
+cookie, err := r.Cookie("session_id")
+if err != nil {
+	http.Error(w, "Session missing", http.StatusUnauthorized)
+	return
+}
+
+fmt.Println(cookie.Value)
+```
+
+This returns the requested cookie or an error if it cannot be found.
+
+### Example: cookies.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func setCookieHandler(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "session_id",
+		Value:    "abc123",
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+
+	fmt.Fprintln(w, "Cookie created")
+}
+
+func readCookieHandler(w http.ResponseWriter, r *http.Request) {
+	cookie, err := r.Cookie("session_id")
+	if err != nil {
+		http.Error(w, "Cookie not found", http.StatusUnauthorized)
+		return
+	}
+
+	fmt.Fprintln(w, "Session:", cookie.Value)
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /set-cookie", setCookieHandler)
+	mux.HandleFunc("GET /read-cookie", readCookieHandler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := server.Client()
+
+	// Request a cookie.
+	resp, err := client.Get(server.URL + "/set-cookie")
+	if err != nil {
+		panic(err)
+	}
+	resp.Body.Close()
+
+	// The test client's cookie jar stores and sends cookies.
+	resp, err = client.Get(server.URL + "/read-cookie")
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.Status)
+}
+```
+
+Run:
+
+```bash
+go run cookies.go
+```
+
+Expected output:
+
+```text
+Status: 200 OK
+```
+
+The test server's client has a cookie jar configured, so it stores the cookie from the first response and sends it with the second request.
+
+The cookie's value is available inside `readCookieHandler`. This example demonstrates the cookie exchange without requiring a browser.
+
+For production authentication, configure cookies carefully. HTTPS, secure cookie attributes, session expiration, and appropriate cross-site protections all matter.
+
+---
+
+## 14. Security Response Headers
+
+HTTP response headers can also help protect web applications.
+
+Some headers instruct browsers to apply security restrictions when displaying or processing a response.
+
+Three useful examples are:
+
+- X-Content-Type-Options
+- X-Frame-Options
+- Content-Security-Policy
+
+These headers are not a replacement for secure application design, but they provide important browser-side protections.
+
+### X-Content-Type-Options
+
+This header helps prevent browsers from interpreting a response as a different content type from the one declared by the server.
+
+The commonly used value is:
+
+```http
+X-Content-Type-Options: nosniff
+```
+
+In Go:
+
+```go
+w.Header().Set("X-Content-Type-Options", "nosniff")
+```
+
+This is particularly useful when serving scripts, stylesheets, and other resources where MIME type interpretation matters.
+
+### X-Frame-Options
+
+This header controls whether a browser can display a page inside a frame.
+
+For example:
+
+```http
+X-Frame-Options: DENY
+```
+
+This tells compatible browsers not to display the page inside a frame.
+
+Another value is:
+
+```http
+X-Frame-Options: SAMEORIGIN
+```
+
+This allows framing by pages from the same origin.
+
+These settings can help reduce clickjacking risks, where an attacker attempts to trick users into interacting with an embedded page.
+
+### Content-Security-Policy
+
+Content Security Policy, commonly called CSP, allows a server to define which sources a browser may use for resources such as scripts, stylesheets, and images.
+
+For example:
+
+```http
+Content-Security-Policy: default-src 'self'
+```
+
+This establishes a default policy that permits resources from the page's own origin.
+
+A more specific policy might be:
+
+```http
+Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'
+```
+
+This policy allows same-origin resources by default, permits images from the same origin and data URLs, blocks embedded objects, and prevents the page from being framed.
+
+CSP needs to match the application's actual frontend requirements. A policy that is too restrictive may break legitimate scripts, styles, images, or other resources.
+
+### Example: security-headers.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func securityHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+
+	w.Header().Set(
+		"Content-Security-Policy",
+		"default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+	)
+
+	w.Header().Set("Content-Type", "text/plain")
+
+	fmt.Fprintln(w, "Security headers configured")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /secure", securityHandler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	resp, err := server.Client().Get(server.URL + "/secure")
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println(
+		"X-Content-Type-Options:",
+		resp.Header.Get("X-Content-Type-Options"),
+	)
+
+	fmt.Println(
+		"X-Frame-Options:",
+		resp.Header.Get("X-Frame-Options"),
+	)
+
+	fmt.Println(
+		"Content-Security-Policy:",
+		resp.Header.Get("Content-Security-Policy"),
+	)
+}
+```
+
+Run:
+
+```bash
+go run security-headers.go
+```
+
+Expected output:
+
+```text
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Content-Security-Policy: default-src 'self'; object-src 'none'; frame-ancestors 'none'
+```
+
+### Choosing security headers
+
+Security headers should be configured based on how your application works.
+
+For example, a public API that returns JSON may not need the same framing or content security policy as a browser application serving HTML.
+
+Do not copy a restrictive CSP into production without testing it against your frontend. Also remember that `X-Frame-Options` and CSP's `frame-ancestors` directive overlap, so the framing policy should be designed consistently.
+
+---
+
+## 15. Combining Headers in a Practical API
+
+Now combine request header reading, response header configuration, JSON responses, and basic security headers.
+
+Imagine an API endpoint that expects a JSON request. It checks the content type, reads a client identifier, and returns a JSON response with caching and security headers.
+
+### Example: complete-headers.go
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+type APIResponse struct {
+	Message string `json:"message"`
+	Client  string `json:"client"`
+}
+
+type APIError struct {
+	Error string `json:"error"`
+}
+
+func writeJSON(
+	w http.ResponseWriter,
+	status int,
+	data any,
+) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+
+	w.WriteHeader(status)
+
+	return json.NewEncoder(w).Encode(data)
+}
+
+func apiHandler(w http.ResponseWriter, r *http.Request) {
+	contentType := r.Header.Get("Content-Type")
+
+	if contentType != "application/json" {
+		err := writeJSON(w, http.StatusUnsupportedMediaType, APIError{
+			Error: "Content-Type must be application/json",
+		})
+		if err != nil {
+			fmt.Println("Response error:", err)
+		}
+		return
+	}
+
+	clientName := r.Header.Get("X-Client-Name")
+	if clientName == "" {
+		clientName = "Unknown"
+	}
+
+	response := APIResponse{
+		Message: "Request accepted",
+		Client:  clientName,
+	}
+
+	if err := writeJSON(w, http.StatusOK, response); err != nil {
+		fmt.Println("Response error:", err)
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api", apiHandler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	req, err := http.NewRequest(
+		http.MethodPost,
+		server.URL+"/api",
+		nil,
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Client-Name", "GoApplication/1.0")
+
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	var result APIResponse
+
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		panic(err)
+	}
+
+	fmt.Println("Status:", resp.StatusCode)
+	fmt.Println("Message:", result.Message)
+	fmt.Println("Client:", result.Client)
+	fmt.Println("Cache-Control:", resp.Header.Get("Cache-Control"))
+	fmt.Println(
+		"X-Content-Type-Options:",
+		resp.Header.Get("X-Content-Type-Options"),
+	)
+}
+```
+
+Run:
+
+```bash
+go run complete-headers.go
+```
+
+Expected output:
+
+```text
+Status: 200
+Message: Request accepted
+Client: GoApplication/1.0
+Cache-Control: no-store
+X-Content-Type-Options: nosniff
+```
+
+### Understanding the structure
+
+The handler reads the request's `Content-Type` and `X-Client-Name` headers. It rejects requests with an unsupported content type and uses a default client name when the optional header is missing.
+
+The `writeJSON` helper centralizes response configuration. It sets the content type, caching behavior, and security headers before writing the status code and JSON body.
+
+This approach makes response behavior consistent across endpoints. In a larger API, you can move shared header configuration into middleware so that every relevant handler receives the same protections.
+
+---
+
+## 16. Common Mistakes
+
+### 1. Confusing Set and Add
+
+`Set` replaces existing values, while `Add` appends another value.
+
+Incorrect when multiple values are intended:
+
+```go
+header.Set("Accept", "application/json")
+header.Set("Accept", "text/plain")
+```
+
+Only the second value remains.
+
+Better approach: Use `Add` when the header supports multiple values and you need to preserve them.
+
+```go
+header.Add("Accept", "application/json")
+header.Add("Accept", "text/plain")
+```
+
+### 2. Assuming header names are case-sensitive
+
+HTTP header names are case-insensitive.
+
+These names represent the same header:
+
+```text
+Content-Type
+content-type
+CONTENT-TYPE
+```
+
+Better approach: Use standard methods such as `Get`, `Set`, `Add`, and `Del`. They handle canonicalization for ordinary valid header names.
+
+### 3. Setting response headers after writing the body
+
+Incorrect:
+
+```go
+fmt.Fprintln(w, "Hello")
+w.Header().Set("Content-Type", "application/json")
+```
+
+The response has already been committed by the first write.
+
+Better approach: Set the headers before writing the status or body.
+
+```go
+w.Header().Set("Content-Type", "application/json")
+fmt.Fprintln(w, `{"message":"Hello"}`)
+```
+
+### 4. Treating the Authorization header as proof of authentication
+
+A request containing an authorization header is not automatically authenticated.
+
+The value may be missing, expired, malformed, or invalid.
+
+Better approach: Verify the credential and check whether the authenticated identity has permission to perform the requested operation.
+
+### 5. Combining multiple Set-Cookie values
+
+Cookies are normally sent as separate `Set-Cookie` header fields.
+
+Do not manually combine multiple cookies into a single comma-separated value.
+
+Better approach: Call `http.SetCookie` separately for each cookie.
+
+```go
+http.SetCookie(w, &http.Cookie{
+	Name:  "theme",
+	Value: "dark",
+})
+
+http.SetCookie(w, &http.Cookie{
+	Name:  "language",
+	Value: "en",
+})
+```
+
+### 6. Confusing request Content-Type and Accept
+
+These headers have different meanings.
+
+`Content-Type` describes the body being sent.
+
+`Accept` describes the response format the client prefers.
+
+Better approach: Set both when your API request sends JSON and expects JSON in return.
+
+```go
+req.Header.Set("Content-Type", "application/json")
+req.Header.Set("Accept", "application/json")
+```
+
+### 7. Logging sensitive header values
+
+Authorization headers and session cookies may contain credentials.
+
+Logging them directly can expose private information.
+
+Better approach: Redact sensitive values and avoid printing complete credentials in production logs.
+
+### 8. Assuming security headers replace application security
+
+Headers such as CSP and `X-Frame-Options` provide browser-side protections, but they do not fix insecure authentication, authorization, input validation, or database queries.
+
+Better approach: Treat security headers as one layer of a broader application security strategy.
+
+---
+
+## 17. Practice Exercises
+
+Use these exercises to test your understanding of HTTP headers in Go.
+
+### Exercise 1: Read Request Headers
+
+Create a GET endpoint at `/inspect`.
+
+Your handler should:
+
+- Read the `Accept` header.
+- Read the `User-Agent` header.
+- Read the `Authorization` header.
+- Return `401` if the authorization header is missing.
+- Return a plain-text success response if it exists.
+
+Send a request with:
+
+```text
+Accept: application/json
+User-Agent: PracticeClient/1.0
+Authorization: Bearer test-token
+```
+
+Expected output:
+
+```text
+Accept: application/json
+User-Agent: PracticeClient/1.0
+Status: 200
+```
+
+### Exercise 2: Configure Response Headers
+
+Create a GET endpoint at `/api/info`.
+
+Your handler should:
+
+- Return a JSON response.
+- Set `Content-Type` to `application/json`.
+- Set `Cache-Control` to `no-store`.
+- Set `X-Content-Type-Options` to `nosniff`.
+- Set `X-Frame-Options` to `DENY`.
+- Return status code `200`.
+
+Expected output:
+
+```text
+Status: 200
+Content-Type: application/json
+Cache-Control: no-store
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+```
+
+### Exercise 3: Work with Multiple Header Values
+
+Create a program that:
+
+- Creates an `http.Header` value.
+- Adds two `Accept` values using `Add`.
+- Prints all values using `Values`.
+- Reads the first value using `Get`.
+- Replaces the values using `Set`.
+- Removes the header using `Del`.
+- Converts `content-type` into canonical form using `textproto.CanonicalMIMEHeaderKey`.
+
+Expected output:
+
+```text
+All values: [application/json text/plain]
+First value: application/json
+After Set: [application/xml]
+After Del:
+Canonical: Content-Type
+```
+
+### Solutions
+
+#### Solution 1: Read Request Headers
+
+File: `exercise-1.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func inspectHandler(w http.ResponseWriter, r *http.Request) {
+	accept := r.Header.Get("Accept")
+	userAgent := r.Header.Get("User-Agent")
+	authorization := r.Header.Get("Authorization")
+
+	fmt.Println("Accept:", accept)
+	fmt.Println("User-Agent:", userAgent)
+
+	if authorization == "" {
+		http.Error(w, "Authorization required", http.StatusUnauthorized)
+		return
+	}
+
+	fmt.Fprintln(w, "Request accepted")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /inspect", inspectHandler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	req, err := http.NewRequest(
+		http.MethodGet,
+		server.URL+"/inspect",
+		nil,
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "PracticeClient/1.0")
+	req.Header.Set("Authorization", "Bearer test-token")
+
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.StatusCode)
+}
+```
+
+Run:
+
+```bash
+go run exercise-1.go
+```
+
+Expected output:
+
+```text
+Accept: application/json
+User-Agent: PracticeClient/1.0
+Status: 200
+```
+
+The handler reads the request headers and checks for the authorization value. For this exercise, the presence of the header is enough; a real application must validate its credentials.
+
+#### Solution 2: Configure Response Headers
+
+File: `exercise-2.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+type Info struct {
+	Message string `json:"message"`
+}
+
+func infoHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+
+	w.WriteHeader(http.StatusOK)
+
+	if err := json.NewEncoder(w).Encode(Info{
+		Message: "API is working",
+	}); err != nil {
+		fmt.Println("Encoding error:", err)
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/info", infoHandler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	resp, err := server.Client().Get(server.URL + "/api/info")
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.StatusCode)
+	fmt.Println("Content-Type:", resp.Header.Get("Content-Type"))
+	fmt.Println("Cache-Control:", resp.Header.Get("Cache-Control"))
+	fmt.Println(
+		"X-Content-Type-Options:",
+		resp.Header.Get("X-Content-Type-Options"),
+	)
+	fmt.Println("X-Frame-Options:", resp.Header.Get("X-Frame-Options"))
+}
+```
+
+Run:
+
+```bash
+go run exercise-2.go
+```
+
+Expected output:
+
+```text
+Status: 200
+Content-Type: application/json
+Cache-Control: no-store
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+```
+
+The handler sets all headers before writing the status and JSON body. The client then reads the response headers and prints their values.
+
+#### Solution 3: Work with Multiple Header Values
+
+File: `exercise-3.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/textproto"
+)
+
+func main() {
+	header := make(http.Header)
+
+	header.Add("Accept", "application/json")
+	header.Add("Accept", "text/plain")
+
+	fmt.Println("All values:", header.Values("Accept"))
+	fmt.Println("First value:", header.Get("Accept"))
+
+	header.Set("Accept", "application/xml")
+
+	fmt.Println("After Set:", header.Values("Accept"))
+
+	header.Del("Accept")
+
+	fmt.Println("After Del:", header.Values("Accept"))
+
+	canonical := textproto.CanonicalMIMEHeaderKey("content-type")
+	fmt.Println("Canonical:", canonical)
+}
+```
+
+Run:
+
+```bash
+go run exercise-3.go
+```
+
+Expected output:
+
+```text
+All values: [application/json text/plain]
+First value: application/json
+After Set: [application/xml]
+After Del: []
+Canonical: Content-Type
+```
+
+The program demonstrates how `Add`, `Get`, `Values`, `Set`, and `Del` behave. It also shows how to convert a header name into its canonical form.
+
+---
+
+## Summary
+
+- HTTP headers are key-value metadata sent with requests and responses.
+- Go represents headers using the `http.Header` type, which maps header names to slices of values.
+- HTTP header names are case-insensitive, and Go's standard header methods use canonical header names.
+- Use `textproto.CanonicalMIMEHeaderKey` to convert valid header names into canonical form.
+- Use `Header.Get` to retrieve the first value, `Set` to replace values, `Add` to append values, and `Del` to remove a header.
+- Use `Header.Values` when you need to retrieve all values associated with a header.
+- Common request headers include `Accept`, `Authorization`, `Content-Type`, `User-Agent`, and `Cookie`.
+- Common response headers include `Content-Type`, `Cache-Control`, `Location`, and `Set-Cookie`.
+- Read incoming request headers through `r.Header`.
+- Set response headers through `w.Header()` before writing the response status or body.
+- Set outgoing client request headers through `req.Header`.
+- Use `http.SetCookie` to send cookies and `r.Cookie` to read them.
+- Security headers such as `X-Content-Type-Options`, `X-Frame-Options`, and `Content-Security-Policy` provide useful browser-side protections.
+- Never treat the presence of an authorization header as proof that a request is authenticated, and avoid exposing sensitive header values in logs.

@@ -1,38 +1,2136 @@
 ---
 title: "Request & Response"
-description: "Learn about request & response in Go."
 order: 5
 section: "Go - HTTP & Networking"
-slug: "request-and-response"
+description: "Learn how to read incoming HTTP requests and write structured responses in Go handlers using the net/http package."
 ---
 
-Request & Response is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine an HTTP server as a restaurant. A customer places an order, provides some information, and explains what they need. The restaurant receives that information, processes the order, and sends something back to the customer.
 
-## Overview
+An HTTP handler works in a similar way. It receives an `http.Request` containing information from the client, processes that information, and writes an `http.Response` through an `http.ResponseWriter`.
 
-Request & Response fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In Go, understanding these two objects is essential for building APIs and web applications. This lesson focuses on reading incoming requests, decoding JSON and form data, writing responses, handling errors, and protecting your server from oversized request bodies.
 
-## Key Concepts
+---
 
-- Understand the core idea behind request & response.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Understanding HTTP Request and Response
 
-## Example
+Every HTTP communication follows a request-response pattern.
+
+The client sends a request to the server. The server reads the request, performs the required operation, and sends a response back to the client.
+
+A request may contain:
+
+- An HTTP method such as GET or POST.
+- A URL identifying the requested resource.
+- Headers containing additional information.
+- A body containing submitted data.
+- Information about the client connection.
+
+A response may contain:
+
+- An HTTP status code.
+- Headers describing the response.
+- A body containing text, JSON, HTML, or other data.
+
+In Go, the `net/http` package represents these two sides using different types.
+
+| Type | Responsibility |
+|---|---|
+| `http.Request` | Contains information about an incoming request |
+| `http.ResponseWriter` | Provides methods for constructing an outgoing response |
+
+A handler receives both objects through its function parameters.
+
+```go
+func handler(w http.ResponseWriter, r *http.Request) {
+	// Read information from r.
+	// Write a response through w.
+}
+```
+
+The `r` parameter represents the incoming request. The `w` parameter represents the response being constructed for the client.
+
+### The request-response lifecycle
+
+```text
+HTTP Client
+     |
+     | Sends HTTP Request
+     v
+Go HTTP Server
+     |
+     | Creates Request and ResponseWriter
+     v
+HTTP Handler
+     |
+     | Reads request data
+     | Processes the operation
+     | Writes response
+     v
+Go HTTP Server
+     |
+     | Sends HTTP Response
+     v
+HTTP Client
+```
+
+Understanding this lifecycle makes it easier to build handlers that communicate correctly with browsers, mobile applications, and other services.
+
+---
+
+## 2. Understanding http.Request
+
+The `http.Request` struct contains information about an HTTP request.
+
+When a client sends a request to your Go server, the HTTP server creates a request object and passes it to the matching handler.
+
+You can access its fields through the `r` variable.
+
+Some of the most important fields are:
+
+| Field | Purpose |
+|---|---|
+| `Method` | HTTP method, such as GET or POST |
+| `URL` | Parsed URL information |
+| `Header` | Request headers |
+| `Body` | Request body |
+| `Host` | Hostname requested by the client |
+| `RemoteAddr` | Network address of the connecting client |
+| `Context()` | Context associated with the request |
+
+Let's understand each field.
+
+### Method
+
+The `Method` field tells you which HTTP method the client used.
+
+```go
+fmt.Println(r.Method)
+```
+
+Common values include:
+
+```text
+GET
+POST
+PUT
+PATCH
+DELETE
+```
+
+You can use this field to distinguish between operations. However, when using Go 1.22 or newer, method-aware ServeMux patterns can perform method matching before the handler is called.
+
+### URL
+
+The `URL` field contains the parsed request URL.
+
+For example, consider this request:
+
+```text
+GET /users/25?active=true HTTP/1.1
+```
+
+You can access its components:
+
+```go
+fmt.Println(r.URL.Path)
+fmt.Println(r.URL.RawQuery)
+```
+
+Expected values:
+
+```text
+/users/25
+active=true
+```
+
+The `URL` field is a pointer to a `url.URL` value. It provides access to the path, query string, and other URL components.
+
+### Header
+
+The `Header` field contains the HTTP headers sent by the client.
+
+For example, a request might include:
+
+```text
+Content-Type: application/json
+Authorization: Bearer example-token
+Accept: application/json
+```
+
+You can read a header using:
+
+```go
+contentType := r.Header.Get("Content-Type")
+```
+
+The `Get` method returns the first value associated with the specified header name, or an empty string when it is missing.
+
+### Body
+
+The `Body` field contains the request body.
+
+A client may send JSON, form data, plain text, or other content through this field.
+
+You can read it using a reader or decode it directly with `encoding/json`.
+
+```go
+body, err := io.ReadAll(r.Body)
+```
+
+For JSON requests, decoding directly into a struct is usually more convenient.
+
+### Host
+
+The `Host` field contains the host requested by the client.
+
+For example:
+
+```text
+api.example.com
+```
+
+You can access it using:
+
+```go
+fmt.Println(r.Host)
+```
+
+Unlike most request headers, the host is stored separately in the `Host` field. Do not assume that `r.Header.Get("Host")` will return the requested host.
+
+### RemoteAddr
+
+The `RemoteAddr` field contains the network address of the client connection.
+
+For example:
+
+```text
+127.0.0.1:54321
+```
+
+You can inspect it using:
+
+```go
+fmt.Println(r.RemoteAddr)
+```
+
+It may be useful for logging and debugging. However, behind a reverse proxy, it generally identifies the proxy connection rather than the original client.
+
+Headers such as `X-Forwarded-For` may contain forwarded client information, but they should only be trusted when supplied by a correctly configured trusted proxy.
+
+### Context
+
+Every incoming server request has an associated context.
+
+You can access it using:
+
+```go
+ctx := r.Context()
+```
+
+The context can be used to detect cancellation, deadlines, and request-scoped values.
+
+For example, if a client disconnects or the request is canceled, the context can signal that the handler should stop unnecessary work.
+
+### Example: request-fields.go
+
+This example prints several important request fields using a local HTTP test server.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
 
 func main() {
-	fmt.Println("Hello from Request & Response")
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /inspect", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Println("Method:", r.Method)
+		fmt.Println("Path:", r.URL.Path)
+		fmt.Println("Query:", r.URL.RawQuery)
+		fmt.Println("Host:", r.Host)
+		fmt.Println("Remote Address:", r.RemoteAddr)
+		fmt.Println("Accept:", r.Header.Get("Accept"))
+
+		fmt.Println("Context active:", r.Context().Err() == nil)
+
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintln(w, "Request inspected")
+	})
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	req, err := http.NewRequest(
+		http.MethodGet,
+		server.URL+"/inspect?active=true",
+		nil,
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Response:", resp.Status)
 }
 ```
 
-## Next Steps
+Run the program:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying request & response to a small project.
+```bash
+go run request-fields.go
+```
+
+Expected output will look similar to:
+
+```text
+Method: GET
+Path: /inspect
+Query: active=true
+Host: 127.0.0.1:54321
+Remote Address: 127.0.0.1:54322
+Accept: application/json
+Context active: true
+Response: 200 OK
+```
+
+The exact port numbers will vary because the test server chooses available local ports.
+
+Notice that `r.Context()` is accessed through a method rather than a struct field. It provides the context associated with the incoming request.
+
+---
+
+## 3. Reading a Request Body
+
+The request body contains data submitted by the client.
+
+For example, a mobile application might send a JSON document when creating a user. Your handler needs to read that document and convert it into Go values before processing it.
+
+The request body implements `io.ReadCloser`. This means it supports reading and closing.
+
+For a server handler, the HTTP server manages the request body lifecycle. You generally do not need to close `r.Body` yourself inside a normal handler.
+
+You can read a request body with `io.ReadAll`:
+
+```go
+body, err := io.ReadAll(r.Body)
+if err != nil {
+	http.Error(w, "Unable to read body", http.StatusBadRequest)
+	return
+}
+```
+
+This returns the complete body as a byte slice.
+
+For JSON requests, however, using `json.Decoder` is often better because it can decode directly into a struct.
+
+---
+
+## 4. Decoding JSON Request Bodies
+
+JSON is one of the most common formats used by REST APIs.
+
+Suppose a client sends this JSON document:
+
+```json
+{
+  "name": "Alex",
+  "email": "alex@example.com"
+}
+```
+
+Your handler needs a Go struct that represents the expected data.
+
+```go
+type User struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+```
+
+The `json` tags tell Go how JSON properties correspond to struct fields.
+
+You can decode the incoming request body using:
+
+```go
+var user User
+
+err := json.NewDecoder(r.Body).Decode(&user)
+if err != nil {
+	// Handle invalid JSON.
+}
+```
+
+The decoder reads JSON from the request body and fills the struct fields.
+
+### Example: json-request.go
+
+This example creates a user through a POST request.
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+type User struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+func createUser(w http.ResponseWriter, r *http.Request) {
+	var user User
+
+	err := json.NewDecoder(r.Body).Decode(&user)
+	if err != nil {
+		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	fmt.Println("Name:", user.Name)
+	fmt.Println("Email:", user.Email)
+
+	w.WriteHeader(http.StatusCreated)
+	fmt.Fprintln(w, "User created")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /users", createUser)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	body := `{"name":"Alex","email":"alex@example.com"}`
+
+	resp, err := server.Client().Post(
+		server.URL+"/users",
+		"application/json",
+		strings.NewReader(body),
+	)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.Status)
+}
+```
+
+The example needs the `strings` package. Include it in the import block:
+
+```go
+"strings"
+```
+
+Run the complete program:
+
+```bash
+go run json-request.go
+```
+
+Expected output:
+
+```text
+Name: Alex
+Email: alex@example.com
+Status: 201 Created
+```
+
+The handler decodes the JSON into a `User` struct. It then prints the values and returns a `201 Created` response.
+
+### Why use json.NewDecoder?
+
+The `json.NewDecoder` function reads JSON directly from an `io.Reader`.
+
+Since `r.Body` already implements `io.Reader`, you do not need to read the entire body into a separate byte slice first.
+
+This is especially useful when working with request bodies because it avoids an unnecessary intermediate allocation.
+
+### Handling invalid JSON
+
+Clients do not always send valid data.
+
+For example, this is invalid JSON:
+
+```text
+{"name": "Alex", "email":
+```
+
+When decoding fails, the handler should return a meaningful client error.
+
+```go
+var user User
+
+if err := json.NewDecoder(r.Body).Decode(&user); err != nil {
+	http.Error(w, "Invalid JSON body", http.StatusBadRequest)
+	return
+}
+```
+
+The `return` statement is important. It prevents the handler from continuing to process invalid data or writing a second response.
+
+Decoding successfully does not automatically mean the data is valid. You should also validate required fields and business rules.
+
+---
+
+## 5. Parsing Form Data
+
+Not every HTTP request uses JSON.
+
+Traditional HTML forms often submit data using either:
+
+- `application/x-www-form-urlencoded`
+- `multipart/form-data`
+
+Go provides methods on `http.Request` for parsing form data.
+
+The most useful methods for beginners are:
+
+- `ParseForm()`
+- `FormValue()`
+
+### Understanding ParseForm
+
+The `ParseForm` method parses URL query parameters and form data.
+
+```go
+err := r.ParseForm()
+if err != nil {
+	http.Error(w, "Invalid form data", http.StatusBadRequest)
+	return
+}
+```
+
+After parsing, you can access the form values through `r.Form` and `r.PostForm`.
+
+The `Form` field includes query parameters and form body values. The `PostForm` field contains values parsed from the form body.
+
+### Understanding FormValue
+
+The `FormValue` method retrieves a form value by its key.
+
+```go
+name := r.FormValue("name")
+email := r.FormValue("email")
+```
+
+It automatically parses form data when necessary.
+
+For many simple handlers, you can use `FormValue` without explicitly calling `ParseForm`.
+
+However, calling `ParseForm` yourself is useful when you want to handle parsing errors explicitly.
+
+### Example: form-data.go
+
+This example receives form data through a POST request.
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+)
+
+func createUser(w http.ResponseWriter, r *http.Request) {
+	err := r.ParseForm()
+	if err != nil {
+		http.Error(w, "Invalid form", http.StatusBadRequest)
+		return
+	}
+
+	name := r.FormValue("name")
+	email := r.FormValue("email")
+
+	fmt.Println("Name:", name)
+	fmt.Println("Email:", email)
+
+	w.WriteHeader(http.StatusCreated)
+	fmt.Fprintln(w, "Form received")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /users", createUser)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	values := url.Values{}
+	values.Set("name", "Alex")
+	values.Set("email", "alex@example.com")
+
+	resp, err := server.Client().Post(
+		server.URL+"/users",
+		"application/x-www-form-urlencoded",
+		strings.NewReader(values.Encode()),
+	)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.Status)
+}
+```
+
+Run the program:
+
+```bash
+go run form-data.go
+```
+
+Expected output:
+
+```text
+Name: Alex
+Email: alex@example.com
+Status: 201 Created
+```
+
+The `url.Values` type makes it convenient to construct URL-encoded form data. Its `Encode` method converts the values into the format expected by the server.
+
+### Query parameters and form values
+
+Consider this request:
+
+```text
+POST /users?source=website
+```
+
+The request body might contain:
+
+```text
+name=Alex&email=alex@example.com
+```
+
+After calling `ParseForm`, you can access the query parameter and form values separately.
+
+```go
+source := r.URL.Query().Get("source")
+name := r.PostForm.Get("name")
+```
+
+Use `r.URL.Query()` when you specifically need URL query parameters. Use `r.PostForm` when you specifically need values from the submitted form body.
+
+This distinction is useful when the same key appears in both the query string and the body.
+
+---
+
+## 6. Understanding http.ResponseWriter
+
+The `http.ResponseWriter` interface is used to construct an HTTP response.
+
+Every HTTP handler receives a `ResponseWriter` as its first parameter.
+
+```go
+func handler(w http.ResponseWriter, r *http.Request) {
+	// Write the response here.
+}
+```
+
+The interface provides three important methods:
+
+| Method | Purpose |
+|---|---|
+| `Header()` | Returns the response header map |
+| `WriteHeader(statusCode)` | Sends the HTTP status code |
+| `Write(data)` | Writes response body bytes |
+
+These methods are the foundation of response handling in Go.
+
+### Header()
+
+The `Header()` method returns the response headers.
+
+You can use it to set the content type or other metadata.
+
+```go
+w.Header().Set("Content-Type", "application/json")
+```
+
+The header map should generally be configured before the response is committed.
+
+### WriteHeader()
+
+The `WriteHeader` method sends the HTTP status code.
+
+```go
+w.WriteHeader(http.StatusCreated)
+```
+
+For example, `http.StatusCreated` represents status code `201`.
+
+If you do not call `WriteHeader`, the first call to `Write` automatically sends status code `200`.
+
+### Write()
+
+The `Write` method writes response body bytes.
+
+```go
+w.Write([]byte("Hello from Go"))
+```
+
+It returns the number of bytes written and an error.
+
+You can also use `fmt.Fprintln` or `fmt.Fprintf` to write formatted text.
+
+### Example: response-writer.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain")
+	w.Header().Set("X-App-Name", "Go API")
+
+	w.WriteHeader(http.StatusCreated)
+
+	_, err := fmt.Fprintln(w, "Resource created")
+	if err != nil {
+		fmt.Println("Write error:", err)
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /resource", handler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	resp, err := server.Client().Get(server.URL + "/resource")
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.Status)
+	fmt.Println("Content-Type:", resp.Header.Get("Content-Type"))
+	fmt.Println("App:", resp.Header.Get("X-App-Name"))
+}
+```
+
+Run the program:
+
+```bash
+go run response-writer.go
+```
+
+Expected output:
+
+```text
+Status: 201 Created
+Content-Type: text/plain
+App: Go API
+```
+
+The example demonstrates how to configure headers, choose a status code, and write a response body.
+
+---
+
+## 7. Why Headers and Status Must Be Set Before Write
+
+One of the most important rules in Go HTTP programming is that the response becomes committed when you write its status or body.
+
+The first call to `WriteHeader` sends the selected status code and commits the response headers.
+
+If you call `Write` before calling `WriteHeader`, Go automatically sends a `200 OK` status.
+
+After the response is committed, changing the headers or status code will not change what the client has already received.
+
+### Incorrect order
+
+```go
+func handler(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Hello")
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+}
+```
+
+This code has a problem.
+
+The first call to `fmt.Fprintln` writes the response body. That automatically commits the response with a `200 OK` status.
+
+The later header and status changes are too late.
+
+### Correct order
+
+```go
+func handler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	w.WriteHeader(http.StatusCreated)
+
+	fmt.Fprintln(w, `{"message":"Created"}`)
+}
+```
+
+The correct sequence is:
+
+1. Set response headers.
+2. Set the status code.
+3. Write the response body.
+
+You do not always need to call `WriteHeader`. If the default `200 OK` status is appropriate, setting the headers and writing the body is enough.
+
+### Example: response-order.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func correctHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain")
+	w.WriteHeader(http.StatusCreated)
+	fmt.Fprintln(w, "Created")
+}
+
+func main() {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/items", nil)
+
+	correctHandler(recorder, request)
+
+	fmt.Println("Status:", recorder.Code)
+	fmt.Println("Content-Type:", recorder.Header().Get("Content-Type"))
+	fmt.Println("Body:", recorder.Body.String())
+}
+```
+
+Run the program:
+
+```bash
+go run response-order.go
+```
+
+Expected output:
+
+```text
+Status: 201
+Content-Type: text/plain
+Body: Created
+```
+
+The `httptest.NewRecorder` function provides a response writer that records the status, headers, and body. It is particularly useful when testing handlers without starting a real server.
+
+---
+
+## 8. Writing JSON Responses
+
+Most modern APIs return JSON because it is easy for clients to parse.
+
+Go's `encoding/json` package provides the `json.NewEncoder` function for writing JSON directly to an `io.Writer`.
+
+Since `http.ResponseWriter` implements `io.Writer`, you can encode JSON directly into the response.
+
+For example:
+
+```go
+type User struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+```
+
+You can write a JSON response like this:
+
+```go
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(http.StatusOK)
+
+err := json.NewEncoder(w).Encode(user)
+```
+
+The encoder converts the struct into JSON and writes it to the response.
+
+### Example: json-response.go
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+type User struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+func getUser(w http.ResponseWriter, r *http.Request) {
+	user := User{
+		ID:   10,
+		Name: "Alex",
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+
+	if err := json.NewEncoder(w).Encode(user); err != nil {
+		fmt.Println("Encoding error:", err)
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /users/10", getUser)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	resp, err := server.Client().Get(server.URL + "/users/10")
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	var user User
+
+	err = json.NewDecoder(resp.Body).Decode(&user)
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println("Status:", resp.StatusCode)
+	fmt.Println("User ID:", user.ID)
+	fmt.Println("Name:", user.Name)
+}
+```
+
+Run the program:
+
+```bash
+go run json-response.go
+```
+
+Expected output:
+
+```text
+Status: 200
+User ID: 10
+Name: Alex
+```
+
+The server uses `json.NewEncoder` to write JSON. The client uses `json.NewDecoder` to read that JSON into a Go struct.
+
+### Why set Content-Type?
+
+The `Content-Type` header tells the client how to interpret the response body.
+
+For a JSON API, use:
+
+```go
+w.Header().Set("Content-Type", "application/json")
+```
+
+Without the correct content type, some clients may not recognize the response as JSON.
+
+### Handling encoding errors
+
+The `Encode` method returns an error.
+
+In ordinary handlers, encoding into `ResponseWriter` can fail if the client disconnects or the connection becomes unavailable.
+
+Once response headers or body data have been sent, you cannot safely replace the response with a different status code. Therefore, log or otherwise handle the write error rather than attempting to send a second response.
+
+---
+
+## 9. Writing HTTP Error Responses
+
+Sometimes a handler cannot complete the requested operation.
+
+For example:
+
+- The client sends invalid JSON.
+- A required field is missing.
+- A requested user does not exist.
+- The client does not have permission.
+- The server encounters an internal problem.
+
+You should return an appropriate HTTP status code and an understandable error message.
+
+Go provides the `http.Error` helper function.
+
+Its usage is:
+
+```go
+http.Error(w, "Something went wrong", http.StatusBadRequest)
+```
+
+This function writes a plain-text error response and sets the appropriate status code.
+
+Common error statuses include:
+
+| Status | Typical use |
+|---|---|
+| `400 Bad Request` | Invalid request data |
+| `401 Unauthorized` | Missing or invalid authentication |
+| `403 Forbidden` | Access is not permitted |
+| `404 Not Found` | Resource does not exist |
+| `405 Method Not Allowed` | HTTP method is unsupported |
+| `500 Internal Server Error` | Unexpected server-side failure |
+
+### Example: error-response.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func getUser(w http.ResponseWriter, r *http.Request) {
+	userID := r.URL.Query().Get("id")
+
+	if userID == "" {
+		http.Error(
+			w,
+			"User ID is required",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	if userID != "10" {
+		http.Error(
+			w,
+			"User not found",
+			http.StatusNotFound,
+		)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/plain")
+	fmt.Fprintln(w, "User found")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /users", getUser)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	paths := []string{
+		"/users",
+		"/users?id=99",
+		"/users?id=10",
+	}
+
+	for _, path := range paths {
+		resp, err := server.Client().Get(server.URL + path)
+		if err != nil {
+			panic(err)
+		}
+
+		fmt.Println(path, "=>", resp.Status)
+		resp.Body.Close()
+	}
+}
+```
+
+Run the program:
+
+```bash
+go run error-response.go
+```
+
+Expected output:
+
+```text
+/users => 400 Bad Request
+/users?id=99 => 404 Not Found
+/users?id=10 => 200 OK
+```
+
+Each error branch returns immediately after writing its response. This prevents the handler from accidentally continuing and writing additional content.
+
+### JSON error responses
+
+Many APIs prefer returning errors in JSON format rather than plain text.
+
+You can define a reusable error structure:
+
+```go
+type APIError struct {
+	Message string `json:"message"`
+}
+```
+
+Then write it using the JSON encoder:
+
+```go
+func writeJSONError(
+	w http.ResponseWriter,
+	status int,
+	message string,
+) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	err := json.NewEncoder(w).Encode(APIError{
+		Message: message,
+	})
+	if err != nil {
+		log.Println("Failed to write error response:", err)
+	}
+}
+```
+
+A response might look like:
+
+```json
+{
+  "message": "User not found"
+}
+```
+
+The important detail is that the status code and headers are configured before encoding the JSON body.
+
+### Example: json-error.go
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"net/http/httptest"
+)
+
+type APIError struct {
+	Message string `json:"message"`
+}
+
+func writeJSONError(
+	w http.ResponseWriter,
+	status int,
+	message string,
+) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(APIError{
+		Message: message,
+	}); err != nil {
+		log.Println("Response error:", err)
+	}
+}
+
+func handler(w http.ResponseWriter, r *http.Request) {
+	writeJSONError(
+		w,
+		http.StatusNotFound,
+		"User not found",
+	)
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /users/99", handler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	resp, err := server.Client().Get(server.URL + "/users/99")
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	var result APIError
+
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		panic(err)
+	}
+
+	fmt.Println("Status:", resp.StatusCode)
+	fmt.Println("Error:", result.Message)
+}
+```
+
+Run the program:
+
+```bash
+go run json-error.go
+```
+
+Expected output:
+
+```text
+Status: 404
+Error: User not found
+```
+
+A consistent JSON error format makes API responses easier for frontend applications and other clients to handle.
+
+---
+
+## 10. Limiting Request Body Size with http.MaxBytesReader
+
+A server should not blindly accept request bodies of unlimited size.
+
+Imagine an API endpoint that expects a small JSON document. A client could accidentally or intentionally send hundreds of megabytes of data.
+
+If your handler reads the entire body without a limit, it may consume excessive memory.
+
+Go provides `http.MaxBytesReader` to limit the amount of request body data that a handler can read.
+
+Its signature is:
+
+```go
+func MaxBytesReader(
+	w ResponseWriter,
+	r io.ReadCloser,
+	n int64,
+) io.ReadCloser
+```
+
+You provide:
+
+- The response writer.
+- The original request body.
+- The maximum number of bytes allowed.
+
+The function returns a wrapped reader that enforces the configured limit.
+
+### Basic usage
+
+```go
+r.Body = http.MaxBytesReader(w, r.Body, 1024*1024)
+```
+
+This limits the request body to 1 MB.
+
+If the handler attempts to read beyond the limit, the reader returns an error.
+
+The error can be checked using `errors.As` with `*http.MaxBytesError`.
+
+### Example: max-bytes-reader.go
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+)
+
+type Message struct {
+	Text string `json:"text"`
+}
+
+func createMessage(w http.ResponseWriter, r *http.Request) {
+	const maxBodySize = 20
+
+	r.Body = http.MaxBytesReader(
+		w,
+		r.Body,
+		maxBodySize,
+	)
+
+	var message Message
+
+	err := json.NewDecoder(r.Body).Decode(&message)
+	if err != nil {
+		var maxBytesError *http.MaxBytesError
+
+		if errors.As(err, &maxBytesError) {
+			http.Error(
+				w,
+				"Request body too large",
+				http.StatusRequestEntityTooLarge,
+			)
+			return
+		}
+
+		http.Error(
+			w,
+			"Invalid JSON",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	w.WriteHeader(http.StatusCreated)
+	fmt.Fprintln(w, "Message accepted")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /messages", createMessage)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	body := `{"text":"This message is too large"}`
+
+	resp, err := server.Client().Post(
+		server.URL+"/messages",
+		"application/json",
+		strings.NewReader(body),
+	)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.Status)
+}
+```
+
+Run the program:
+
+```bash
+go run max-bytes-reader.go
+```
+
+Expected output:
+
+```text
+Status: 413 Request Entity Too Large
+```
+
+The request body exceeds the configured limit, so the handler returns status code `413`.
+
+### Understanding http.MaxBytesError
+
+The `http.MaxBytesError` type represents an error caused by exceeding the configured request body limit.
+
+You can detect it with:
+
+```go
+var maxBytesError *http.MaxBytesError
+
+if errors.As(err, &maxBytesError) {
+	// Request body exceeded the limit.
+}
+```
+
+Using `errors.As` is more reliable than checking the error message because it identifies the actual error type.
+
+### Why not just check Content-Length?
+
+You might consider checking:
+
+```go
+if r.ContentLength > maxBodySize {
+	// Reject request.
+}
+```
+
+This can be a useful early check when the request has a known content length.
+
+However, it is not sufficient protection by itself. The content length may be unknown, and the server must still enforce the limit while reading the body.
+
+Use `http.MaxBytesReader` to enforce the actual read limit.
+
+### Choosing a body size limit
+
+The correct limit depends on the endpoint.
+
+For example:
+
+- A login endpoint may need only a few kilobytes.
+- A user profile endpoint may need a larger JSON body.
+- A file upload endpoint may need a much larger limit.
+- A bulk import endpoint may need a carefully controlled size limit.
+
+Set limits according to the actual requirements of each endpoint rather than accepting unlimited input.
+
+---
+
+## 11. Combining Request Parsing and Response Writing
+
+Now combine the concepts into a practical API handler.
+
+Imagine an endpoint that creates a user. It should:
+
+- Accept a POST request.
+- Limit the request body size.
+- Decode incoming JSON.
+- Validate required fields.
+- Return a JSON response.
+- Return appropriate error statuses when something goes wrong.
+
+### Example: user-handler.go
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+)
+
+type CreateUserRequest struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+type CreateUserResponse struct {
+	Message string `json:"message"`
+	UserID  int    `json:"user_id"`
+}
+
+type APIError struct {
+	Message string `json:"message"`
+}
+
+func writeJSON(
+	w http.ResponseWriter,
+	status int,
+	data any,
+) error {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	return json.NewEncoder(w).Encode(data)
+}
+
+func writeJSONError(
+	w http.ResponseWriter,
+	status int,
+	message string,
+) {
+	err := writeJSON(w, status, APIError{
+		Message: message,
+	})
+	if err != nil {
+		log.Println("Failed to write error response:", err)
+	}
+}
+
+func createUser(w http.ResponseWriter, r *http.Request) {
+	const maxBodySize = 1024
+
+	r.Body = http.MaxBytesReader(
+		w,
+		r.Body,
+		maxBodySize,
+	)
+
+	var input CreateUserRequest
+
+	err := json.NewDecoder(r.Body).Decode(&input)
+	if err != nil {
+		var maxBytesError *http.MaxBytesError
+
+		if errors.As(err, &maxBytesError) {
+			writeJSONError(
+				w,
+				http.StatusRequestEntityTooLarge,
+				"Request body too large",
+			)
+			return
+		}
+
+		writeJSONError(
+			w,
+			http.StatusBadRequest,
+			"Invalid JSON",
+		)
+		return
+	}
+
+	if input.Name == "" || input.Email == "" {
+		writeJSONError(
+			w,
+			http.StatusBadRequest,
+			"Name and email are required",
+		)
+		return
+	}
+
+	response := CreateUserResponse{
+		Message: "User created successfully",
+		UserID:  101,
+	}
+
+	err = writeJSON(w, http.StatusCreated, response)
+	if err != nil {
+		log.Println("Failed to write response:", err)
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /users", createUser)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	body := `{"name":"Alex","email":"alex@example.com"}`
+
+	resp, err := server.Client().Post(
+		server.URL+"/users",
+		"application/json",
+		strings.NewReader(body),
+	)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	var result CreateUserResponse
+
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		panic(err)
+	}
+
+	log.Println("Status:", resp.StatusCode)
+	log.Println("Message:", result.Message)
+	log.Println("User ID:", result.UserID)
+}
+```
+
+Run the program:
+
+```bash
+go run user-handler.go
+```
+
+Expected output:
+
+```text
+2026/12/24 Status: 201
+2026/12/24 Message: User created successfully
+2026/12/24 User ID: 101
+```
+
+The date in the log output depends on your computer's local date.
+
+### Understanding the structure
+
+The `CreateUserRequest` struct represents the data expected from the client. The `CreateUserResponse` struct represents the successful response returned by the server.
+
+The `writeJSON` function centralizes JSON response writing. This prevents every handler from repeating the same content type and encoding logic.
+
+The handler applies a body size limit before decoding JSON. It then checks for malformed data, validates the required fields, and returns either an error response or a successful response.
+
+This is a useful structure for building REST API endpoints. As your application grows, you can move validation, business logic, and database operations into separate functions or packages.
+
+---
+
+## 12. Testing Request and Response Behavior
+
+You do not need to start a complete HTTP server every time you want to test a handler.
+
+Go provides the `httptest` package, which includes tools for testing HTTP handlers.
+
+Two particularly useful functions are:
+
+- `httptest.NewRequest`: Creates an incoming HTTP request.
+- `httptest.NewRecorder`: Creates a response recorder that implements `http.ResponseWriter`.
+
+The recorder stores the status code, headers, and response body so that your test can inspect them.
+
+### Example: handler-test.go
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func helloHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain")
+	w.WriteHeader(http.StatusOK)
+
+	fmt.Fprintln(w, "Hello, Go Developer")
+}
+
+func main() {
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/hello",
+		nil,
+	)
+
+	recorder := httptest.NewRecorder()
+
+	helloHandler(recorder, request)
+
+	fmt.Println("Status:", recorder.Code)
+	fmt.Println("Content-Type:", recorder.Header().Get("Content-Type"))
+	fmt.Println("Body:", recorder.Body.String())
+}
+```
+
+Run the program:
+
+```bash
+go run handler-test.go
+```
+
+Expected output:
+
+```text
+Status: 200
+Content-Type: text/plain
+Body: Hello, Go Developer
+```
+
+### What does the recorder provide?
+
+The `ResponseRecorder` gives you access to several useful fields.
+
+```go
+recorder.Code
+recorder.Header()
+recorder.Body
+```
+
+These allow you to inspect the status code, headers, and response body.
+
+When writing actual Go tests, you can use these values with the `testing` package to verify expected behavior.
+
+For example, a test can check that a handler returns `404` when a resource does not exist.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Writing the response before setting headers
+
+Incorrect:
+
+```go
+fmt.Fprintln(w, "Hello")
+w.Header().Set("Content-Type", "application/json")
+```
+
+The first write commits the response. The later header change is too late.
+
+Better approach: Set headers and status before writing the body.
+
+```go
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(http.StatusOK)
+fmt.Fprintln(w, `{"message":"Hello"}`)
+```
+
+### 2. Forgetting to return after writing an error
+
+Incorrect:
+
+```go
+if err != nil {
+	http.Error(w, "Invalid JSON", http.StatusBadRequest)
+}
+
+// The handler continues processing.
+```
+
+The handler may continue and attempt to write another response.
+
+Better approach:
+
+```go
+if err != nil {
+	http.Error(w, "Invalid JSON", http.StatusBadRequest)
+	return
+}
+```
+
+Always stop processing when the request cannot continue.
+
+### 3. Reading request JSON into the wrong structure
+
+If the client sends a JSON object that does not match your expected struct, some fields may remain empty.
+
+Better approach: Define a struct that matches the API contract and validate required fields after decoding.
+
+```go
+type User struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+```
+
+Successful decoding does not guarantee that the submitted data is complete or meaningful.
+
+### 4. Assuming FormValue reads only POST body data
+
+`FormValue` can retrieve values from both URL query parameters and form data. It does not mean that the value necessarily came from the request body.
+
+Better approach: Use `r.URL.Query()` for query parameters and `r.PostForm` when you specifically need parsed form body values.
+
+### 5. Ignoring request body size
+
+Reading an unlimited request body can consume excessive memory.
+
+Better approach: Apply `http.MaxBytesReader` before decoding or reading the body.
+
+```go
+r.Body = http.MaxBytesReader(w, r.Body, 1024*1024)
+```
+
+### 6. Assuming RemoteAddr always identifies the original user
+
+When your application is behind a reverse proxy, `r.RemoteAddr` normally identifies the proxy connection.
+
+Better approach: Use forwarded client information only when it comes from a trusted, correctly configured proxy.
+
+### 7. Trying to change the status after writing the response
+
+Once the response has been committed, a later `WriteHeader` call cannot replace the status already sent.
+
+Better approach: Complete validation and determine the status before writing response headers or body data.
+
+### 8. Forgetting to handle JSON encoding errors
+
+The `json.Encoder.Encode` method returns an error. Writing to a disconnected client or a failed connection can cause response writing to fail.
+
+Better approach: Check the error and log or otherwise handle it. Do not try to send a second HTTP error response after the original response has already been committed.
+
+---
+
+## 14. Practice Exercises
+
+Complete these exercises to strengthen your understanding of HTTP requests and responses.
+
+Use the standard library and local test servers where appropriate.
+
+### Exercise 1: Inspect an HTTP Request
+
+Create a handler that accepts a GET request at `/inspect`.
+
+Your handler should:
+
+- Print the request method.
+- Print the URL path.
+- Read a `name` query parameter.
+- Read the `User-Agent` request header.
+- Return a plain-text response containing the received name.
+- Return `400` when the name is missing.
+
+Send a request containing:
+
+```text
+GET /inspect?name=Alex
+```
+
+Expected output:
+
+```text
+Method: GET
+Path: /inspect
+Name: Alex
+User-Agent: PracticeClient/1.0
+Status: 200
+```
+
+### Exercise 2: Create a JSON API Endpoint
+
+Create a POST endpoint at `/products`.
+
+Your handler should:
+
+- Accept JSON containing `name` and `price`.
+- Limit the request body to 1 KB.
+- Decode the JSON into a Go struct.
+- Reject invalid JSON with status `400`.
+- Reject missing product names with status `400`.
+- Return a JSON response with status `201` when successful.
+
+Use this request:
+
+```json
+{
+  "name": "Keyboard",
+  "price": 1500
+}
+```
+
+Expected response:
+
+```json
+{
+  "message": "Product created",
+  "product_id": 101
+}
+```
+
+### Exercise 3: Handle Form Data and Errors
+
+Create a POST endpoint at `/contact`.
+
+Your handler should:
+
+- Parse URL-encoded form data.
+- Read `name` and `email`.
+- Return `400` if either field is missing.
+- Return a JSON response when the data is valid.
+- Set the correct response content type.
+- Use `httptest.NewRecorder` to test the response status and body.
+
+Submit these values:
+
+```text
+name=Alex
+email=alex@example.com
+```
+
+Expected successful response:
+
+```json
+{
+  "message": "Contact received",
+  "name": "Alex"
+}
+```
+
+### Solutions
+
+#### Solution 1: Inspect an HTTP Request
+
+File: `exercise-1.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+)
+
+func inspectHandler(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+
+	fmt.Println("Method:", r.Method)
+	fmt.Println("Path:", r.URL.Path)
+	fmt.Println("Name:", name)
+	fmt.Println("User-Agent:", r.Header.Get("User-Agent"))
+
+	if name == "" {
+		http.Error(w, "Name is required", http.StatusBadRequest)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/plain")
+	fmt.Fprintf(w, "Hello, %s", name)
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /inspect", inspectHandler)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	req, err := http.NewRequest(
+		http.MethodGet,
+		server.URL+"/inspect?name=Alex",
+		nil,
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	req.Header.Set("User-Agent", "PracticeClient/1.0")
+
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	fmt.Println("Status:", resp.StatusCode)
+}
+```
+
+Run:
+
+```bash
+go run exercise-1.go
+```
+
+Expected output:
+
+```text
+Method: GET
+Path: /inspect
+Name: Alex
+User-Agent: PracticeClient/1.0
+Status: 200
+```
+
+The handler reads the query parameter through `r.URL.Query()`. It reads the user agent through the request header map.
+
+#### Solution 2: Create a JSON API Endpoint
+
+File: `exercise-2.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+)
+
+type Product struct {
+	Name  string  `json:"name"`
+	Price float64 `json:"price"`
+}
+
+type ProductResponse struct {
+	Message   string `json:"message"`
+	ProductID int    `json:"product_id"`
+}
+
+func createProduct(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+
+	var product Product
+
+	err := json.NewDecoder(r.Body).Decode(&product)
+	if err != nil {
+		var maxBytesError *http.MaxBytesError
+
+		if errors.As(err, &maxBytesError) {
+			http.Error(
+				w,
+				"Request body too large",
+				http.StatusRequestEntityTooLarge,
+			)
+			return
+		}
+
+		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	if product.Name == "" {
+		http.Error(w, "Product name is required", http.StatusBadRequest)
+		return
+	}
+
+	response := ProductResponse{
+		Message:   "Product created",
+		ProductID: 101,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		fmt.Println("Response error:", err)
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /products", createProduct)
+
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	body := `{"name":"Keyboard","price":1500}`
+
+	resp, err := server.Client().Post(
+		server.URL+"/products",
+		"application/json",
+		strings.NewReader(body),
+	)
+	if err != nil {
+		panic(err)
+	}
+	defer resp.Body.Close()
+
+	var result ProductResponse
+
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		panic(err)
+	}
+
+	fmt.Println("Status:", resp.StatusCode)
+	fmt.Println("Message:", result.Message)
+	fmt.Println("Product ID:", result.ProductID)
+}
+```
+
+Run:
+
+```bash
+go run exercise-2.go
+```
+
+Expected output:
+
+```text
+Status: 201
+Message: Product created
+Product ID: 101
+```
+
+The handler enforces the body limit before decoding. It then validates the product name and writes a JSON response with the appropriate status code.
+
+#### Solution 3: Handle Form Data and Errors
+
+File: `exercise-3.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+)
+
+type ContactResponse struct {
+	Message string `json:"message"`
+	Name    string `json:"name"`
+}
+
+func contactHandler(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form data", http.StatusBadRequest)
+		return
+	}
+
+	name := r.PostForm.Get("name")
+	email := r.PostForm.Get("email")
+
+	if name == "" || email == "" {
+		http.Error(
+			w,
+			"Name and email are required",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	response := ContactResponse{
+		Message: "Contact received",
+		Name:    name,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		fmt.Println("Response error:", err)
+	}
+}
+
+func main() {
+	requestBody := url.Values{}
+	requestBody.Set("name", "Alex")
+	requestBody.Set("email", "alex@example.com")
+
+	request := httptest.NewRequest(
+		http.MethodPost,
+		"/contact",
+		strings.NewReader(requestBody.Encode()),
+	)
+	request.Header.Set(
+		"Content-Type",
+		"application/x-www-form-urlencoded",
+	)
+
+	recorder := httptest.NewRecorder()
+
+	contactHandler(recorder, request)
+
+	fmt.Println("Status:", recorder.Code)
+	fmt.Println("Content-Type:", recorder.Header().Get("Content-Type"))
+	fmt.Println("Body:", strings.TrimSpace(recorder.Body.String()))
+}
+```
+
+Run:
+
+```bash
+go run exercise-3.go
+```
+
+Expected output:
+
+```text
+Status: 200
+Content-Type: application/json
+Body: {"message":"Contact received","name":"Alex"}
+```
+
+The exercise uses `httptest.NewRequest` to create an incoming request and `httptest.NewRecorder` to capture the response. This allows you to test handler behavior without starting an HTTP server.
+
+---
+
+## Summary
+
+- `http.Request` represents an incoming HTTP request received by a Go handler.
+- Important request fields include `Method`, `URL`, `Header`, `Body`, `Host`, and `RemoteAddr`.
+- Use `r.Context()` to access request cancellation, deadlines, and request-scoped context values.
+- Use `json.NewDecoder(r.Body)` to decode JSON request bodies directly into Go structs.
+- Use `ParseForm` to parse form data and `FormValue` to retrieve simple form values.
+- Use `r.URL.Query()` for URL query parameters and `r.PostForm` for parsed form body values.
+- `http.ResponseWriter` provides `Header`, `WriteHeader`, and `Write` for constructing responses.
+- Set response headers and status codes before writing the response body.
+- Use `json.NewEncoder(w)` to write JSON responses directly to the client.
+- Use `http.Error` for simple plain-text HTTP error responses or a JSON helper for structured API errors.
+- Use `http.MaxBytesReader` to enforce request body size limits.
+- Use `errors.As` to detect `*http.MaxBytesError` when a request exceeds its configured limit.
+- Use `httptest.NewRequest` and `httptest.NewRecorder` to test HTTP handlers without starting a real server.

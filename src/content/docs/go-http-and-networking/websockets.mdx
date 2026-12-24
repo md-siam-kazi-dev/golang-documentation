@@ -1,38 +1,1590 @@
 ---
 title: "WebSockets"
-description: "Learn about websockets in Go."
 order: 13
 section: "Go - HTTP & Networking"
-slug: "websockets"
+description: "Learn how to build persistent, bidirectional WebSocket connections in Go using an external package."
 ---
 
-WebSockets is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine two people having a conversation over a telephone. Once the call starts, either person can speak whenever they want without repeatedly dialing the other person.
 
-## Overview
+Traditional HTTP works more like sending letters. A client sends a request, the server sends a response, and that exchange ends. If the client needs another update, it must send another request.
 
-WebSockets fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+WebSockets provide a persistent connection between a client and a server. After an initial HTTP handshake, both sides can send messages independently over the same connection.
 
-## Key Concepts
+This makes WebSockets useful for chat applications, live dashboards, multiplayer games, collaborative editors, and other applications that need frequent real-time communication.
 
-- Understand the core idea behind websockets.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Are WebSockets?
+
+WebSocket is a communication protocol that provides a persistent, bidirectional connection between a client and a server.
+
+Unlike ordinary HTTP request-response communication, a WebSocket connection stays open after it is established. Both the browser and server can send messages without waiting for the other side to make a new request.
+
+For example, consider a chat application:
+
+- A browser connects to the server.
+- The server accepts the WebSocket connection.
+- The user sends a chat message.
+- The server receives the message.
+- The server sends a response or broadcasts the message to other connected users.
+- The connection remains open for future messages.
+
+### Important characteristics
+
+- **Persistent connection:** The connection remains open until either side closes it or the network fails.
+- **Bidirectional communication:** Both client and server can send messages independently.
+- **Low communication overhead:** After the initial handshake, messages do not require a new HTTP request.
+- **Message framing:** WebSocket messages are transmitted using frames.
+- **Connection control:** Ping, pong, and close frames help manage connection health and shutdown.
+
+WebSockets are especially useful when an application needs frequent communication in both directions.
+
+---
+
+## 2. How the WebSocket Handshake Works
+
+A WebSocket connection begins as an HTTP request.
+
+The browser sends an HTTP request asking the server to upgrade the connection from HTTP to WebSocket.
+
+A simplified handshake request looks like this:
+
+```http
+GET /ws HTTP/1.1
+Host: localhost:8080
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+Sec-WebSocket-Version: 13
+```
+
+The important headers are:
+
+- `Upgrade: websocket` requests a protocol upgrade.
+- `Connection: Upgrade` indicates that the connection should be upgraded.
+- `Sec-WebSocket-Key` contains a random value used during the handshake.
+- `Sec-WebSocket-Version` identifies the WebSocket protocol version.
+
+If the server accepts the request, it responds with an HTTP switching-protocols response.
+
+```http
+HTTP/1.1 101 Switching Protocols
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Accept: ...
+```
+
+The status code `101` means the server is switching protocols.
+
+After a successful handshake, the connection becomes a WebSocket connection. Both sides can now exchange WebSocket messages without creating another HTTP request for each message.
+
+### The WebSocket URL schemes
+
+WebSocket URLs use two schemes:
+
+- `ws://` for an unencrypted WebSocket connection.
+- `wss://` for a WebSocket connection protected by TLS.
+
+For example:
+
+```text
+ws://localhost:8080/ws
+wss://example.com/ws
+```
+
+Use `wss://` for production applications, especially when the website itself uses HTTPS.
+
+---
+
+## 3. WebSocket Frames and Control Messages
+
+WebSocket communication uses frames to transport data.
+
+A frame is a unit of WebSocket protocol data. It contains information such as the frame type, payload length, and message data.
+
+You do not normally need to construct frames manually. A WebSocket library handles framing for you.
+
+### Data frames
+
+WebSocket supports different data types.
+
+- **Text frames:** Carry UTF-8 encoded text.
+- **Binary frames:** Carry arbitrary binary data, such as images or audio.
+
+A chat application usually sends text messages, often containing JSON.
+
+For example:
+
+```json
+{
+  "username": "siam",
+  "message": "Hello!"
+}
+```
+
+### Ping and pong frames
+
+WebSocket also provides control frames for connection management.
+
+- **Ping:** One side sends a ping to check whether the other side is responsive.
+- **Pong:** The receiving side responds with a pong.
+- **Close:** Either side sends a close frame to begin shutting down the connection.
+
+Ping and pong are useful for detecting broken or inactive connections.
+
+A server may periodically send ping frames. If the connection is healthy, the client responds with pong frames.
+
+### Close frames
+
+A WebSocket connection should be closed cleanly when communication is finished.
+
+A close frame can include a status code and an optional reason.
+
+Some common close codes include:
+
+- `1000`: Normal closure.
+- `1001`: Going away, such as when a browser navigates away.
+- `1002`: Protocol error.
+- `1008`: Policy violation.
+- `1011`: Unexpected server error.
+
+A network failure may terminate a connection without a clean close frame. Your application must handle both situations.
+
+---
+
+## 4. WebSockets vs Polling vs Server-Sent Events
+
+WebSockets are not the only way to deliver real-time updates.
+
+Two common alternatives are HTTP polling and Server-Sent Events.
+
+### HTTP polling
+
+With polling, the browser repeatedly sends HTTP requests to ask whether new information is available.
+
+For example:
+
+```javascript
+setInterval(async () => {
+  const response = await fetch("/api/messages");
+  const messages = await response.json();
+
+  console.log(messages);
+}, 3000);
+```
+
+This approach is simple, but it creates repeated HTTP requests even when there is no new information.
+
+Polling can be appropriate when updates are infrequent and a small delay is acceptable.
+
+### Server-Sent Events
+
+Server-Sent Events, commonly called SSE, allow a server to push updates to a browser over a persistent HTTP connection.
+
+The communication is one-way: the server sends events, and the browser receives them.
+
+A browser can listen for events like this:
+
+```javascript
+const events = new EventSource("/events");
+
+events.onmessage = (event) => {
+  console.log("Update:", event.data);
+};
+```
+
+The browser can still send data using ordinary HTTP requests, but SSE itself does not provide bidirectional messaging.
+
+SSE is useful for live notifications, progress updates, and dashboards where the server mainly sends information.
+
+### Choosing the right technology
+
+| Technology | Communication | Connection | Good for |
+|---|---|---|---|
+| Polling | Request and response | Repeated requests | Infrequent updates |
+| SSE | Server to client | Persistent HTTP | Notifications and live feeds |
+| WebSocket | Both directions | Persistent connection | Chat and interactive real-time apps |
+
+Choose the simplest technology that satisfies your application's requirements.
+
+Use polling when simplicity matters and updates are occasional. Choose SSE when the server mainly pushes information to the browser. Choose WebSockets when both sides need to exchange frequent messages over a persistent connection.
+
+---
+
+## 5. WebSockets in Go
+
+Go's standard library provides excellent HTTP and networking support.
+
+However, Go's standard library does not include a complete WebSocket server implementation.
+
+The `net/http` package supports HTTP servers, handlers, requests, and connections, but it does not provide the complete WebSocket protocol implementation needed to handle frames, control messages, and the upgrade process.
+
+You need an external package to implement WebSockets.
+
+One available option is:
+
+```text
+golang.org/x/net/websocket
+```
+
+It provides WebSocket functionality for Go applications.
+
+### Install the external package
+
+Inside your Go project directory, run:
+
+```bash
+go mod init websocket-demo
+go get golang.org/x/net/websocket
+```
+
+If your project already has a `go.mod` file, you do not need to initialize the module again.
+
+You can check the installed dependency with:
+
+```bash
+go list -m golang.org/x/net
+```
+
+The package is maintained as part of the Go extended libraries rather than the Go standard library.
+
+For larger production applications, you can also evaluate other maintained WebSocket libraries, including `github.com/coder/websocket`.
+
+---
+
+## 6. Creating a Basic WebSocket Echo Server
+
+An echo server receives a message and sends the same message back to the client.
+
+It is a useful first example because it demonstrates the complete WebSocket communication cycle:
+
+- The browser establishes a connection.
+- The browser sends a message.
+- The Go server reads the message.
+- The server writes the message back.
+- The browser receives the response.
+
+Create a file named `main.go`.
+
+### Example: `main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"log"
+	"net/http"
+
+	"golang.org/x/net/websocket"
+)
+
+func echoHandler(ws *websocket.Conn) {
+	defer ws.Close()
+
+	for {
+		var message string
+
+		err := websocket.Message.Receive(ws, &message)
+		if err != nil {
+			log.Println("Connection closed:", err)
+			return
+		}
+
+		fmt.Println("Received:", message)
+
+		response := "Echo: " + message
+
+		err = websocket.Message.Send(ws, response)
+		if err != nil {
+			log.Println("Send error:", err)
+			return
+		}
+	}
+}
 
 func main() {
-	fmt.Println("Hello from WebSockets")
+	http.Handle(
+		"/ws",
+		websocket.Handler(echoHandler),
+	)
+
+	fmt.Println("WebSocket server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", nil))
 }
 ```
 
-## Next Steps
+### Understanding the code
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying websockets to a small project.
+#### Importing the package
+
+```go
+import "golang.org/x/net/websocket"
+```
+
+This imports the external WebSocket package.
+
+The package provides the WebSocket handler and message helpers used in this example.
+
+#### Creating the handler
+
+```go
+func echoHandler(ws *websocket.Conn)
+```
+
+The handler receives a pointer to a WebSocket connection.
+
+Unlike a regular HTTP handler, this function works with an established WebSocket connection.
+
+#### Receiving messages
+
+```go
+var message string
+
+err := websocket.Message.Receive(ws, &message)
+```
+
+`websocket.Message.Receive` reads a WebSocket message and stores its contents in the supplied variable.
+
+Here, the message is expected to contain text.
+
+#### Handling disconnection
+
+```go
+if err != nil {
+	log.Println("Connection closed:", err)
+	return
+}
+```
+
+Receiving a message can fail when the client disconnects or a network error occurs.
+
+The handler logs the error and returns, ending the connection handler.
+
+#### Sending a response
+
+```go
+err = websocket.Message.Send(ws, response)
+```
+
+This sends a text message to the connected client.
+
+The `Send` function returns an error if the message cannot be written.
+
+#### Closing the connection
+
+```go
+defer ws.Close()
+```
+
+The connection is closed when the handler returns.
+
+This ensures that the server does not leave the connection open after the handler finishes.
+
+### Run the server
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+WebSocket server running on :8080
+```
+
+The server is now listening for WebSocket connections at:
+
+```text
+ws://localhost:8080/ws
+```
+
+Keep the terminal running while testing the connection.
+
+---
+
+## 7. Creating a Browser JavaScript Client
+
+A browser can connect to a WebSocket server using the built-in WebSocket API.
+
+You do not need to install a JavaScript WebSocket package for basic browser communication.
+
+Create an `index.html` file.
+
+### Example: `index.html`
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Go WebSocket Echo</title>
+</head>
+<body>
+    <h1>WebSocket Echo</h1>
+
+    <input
+        id="message"
+        type="text"
+        placeholder="Enter a message"
+    />
+
+    <button id="send">Send</button>
+
+    <ul id="messages"></ul>
+
+    <script>
+        const socket = new WebSocket(
+            "ws://localhost:8080/ws"
+        );
+
+        const input = document.getElementById("message");
+        const sendButton = document.getElementById("send");
+        const messages = document.getElementById("messages");
+
+        function addMessage(text) {
+            const item = document.createElement("li");
+            item.textContent = text;
+            messages.appendChild(item);
+        }
+
+        socket.addEventListener("open", () => {
+            addMessage("Connected to server");
+        });
+
+        socket.addEventListener("message", (event) => {
+            addMessage("Server: " + event.data);
+        });
+
+        socket.addEventListener("error", () => {
+            addMessage("WebSocket error");
+        });
+
+        socket.addEventListener("close", () => {
+            addMessage("Disconnected from server");
+        });
+
+        sendButton.addEventListener("click", () => {
+            if (socket.readyState !== WebSocket.OPEN) {
+                addMessage("Connection is not open");
+                return;
+            }
+
+            const message = input.value.trim();
+
+            if (!message) {
+                return;
+            }
+
+            socket.send(message);
+            addMessage("You: " + message);
+
+            input.value = "";
+        });
+    </script>
+</body>
+</html>
+```
+
+### Understanding the browser code
+
+#### Creating a connection
+
+```javascript
+const socket = new WebSocket(
+    "ws://localhost:8080/ws"
+);
+```
+
+This starts a WebSocket connection to the Go server.
+
+The browser performs the HTTP upgrade handshake automatically.
+
+#### Listening for a connection
+
+```javascript
+socket.addEventListener("open", () => {
+    console.log("Connected");
+});
+```
+
+The `open` event runs when the connection has been established.
+
+#### Receiving messages
+
+```javascript
+socket.addEventListener("message", (event) => {
+    console.log(event.data);
+});
+```
+
+The `message` event runs whenever the server sends a message.
+
+For text messages, `event.data` contains the received text.
+
+#### Sending messages
+
+```javascript
+socket.send("Hello from browser");
+```
+
+The browser sends a message through the existing connection.
+
+#### Checking connection state
+
+```javascript
+if (socket.readyState === WebSocket.OPEN) {
+    socket.send("Hello");
+}
+```
+
+You should check the connection state before sending data.
+
+The browser exposes these connection states:
+
+- `WebSocket.CONNECTING`: The connection is being established.
+- `WebSocket.OPEN`: The connection is ready for communication.
+- `WebSocket.CLOSING`: The connection is being closed.
+- `WebSocket.CLOSED`: The connection is closed or could not be established.
+
+### Test the application
+
+Start the Go server:
+
+```bash
+go run main.go
+```
+
+Open `index.html` in your browser.
+
+Type a message and click **Send**.
+
+For example, send:
+
+```text
+Hello Go
+```
+
+The browser should display:
+
+```text
+Connected to server
+You: Hello Go
+Server: Echo: Hello Go
+```
+
+The Go terminal should display:
+
+```text
+Received: Hello Go
+```
+
+The connection remains open, so you can send additional messages without reconnecting.
+
+---
+
+## 8. Building a Simple Chat-Style Server
+
+An echo server sends a message back only to the client that sent it.
+
+A chat application needs a slightly different design. It must keep track of connected clients and distribute incoming messages to other clients.
+
+The following example introduces a simple in-memory chat server.
+
+It uses:
+
+- A map to track connected clients.
+- A mutex to protect shared client data.
+- A channel to receive messages from clients.
+- A broadcast loop to distribute messages.
+- A separate goroutine for each connected client.
+
+This example is intended for learning. It does not provide authentication, persistent message storage, or production-grade connection management.
+
+### Example: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"sync"
+
+	"golang.org/x/net/websocket"
+)
+
+type Client struct {
+	conn *websocket.Conn
+}
+
+type ChatMessage struct {
+	Username string
+	Text     string
+}
+
+var (
+	clients   = make(map[*Client]bool)
+	clientsMu sync.Mutex
+	messages  = make(chan ChatMessage, 100)
+)
+
+func broadcastMessages() {
+	for message := range messages {
+		text := message.Username + ": " + message.Text
+
+		clientsMu.Lock()
+
+		for client := range clients {
+			err := websocket.Message.Send(
+				client.conn,
+				text,
+			)
+
+			if err != nil {
+				log.Println("Broadcast error:", err)
+				client.conn.Close()
+				delete(clients, client)
+			}
+		}
+
+		clientsMu.Unlock()
+	}
+}
+
+func chatHandler(ws *websocket.Conn) {
+	client := &Client{
+		conn: ws,
+	}
+
+	clientsMu.Lock()
+	clients[client] = true
+	clientsMu.Unlock()
+
+	defer func() {
+		clientsMu.Lock()
+		delete(clients, client)
+		clientsMu.Unlock()
+
+		ws.Close()
+	}()
+
+	username := ws.Request().URL.Query().Get("username")
+
+	if username == "" {
+		username = "Anonymous"
+	}
+
+	for {
+		var text string
+
+		err := websocket.Message.Receive(ws, &text)
+		if err != nil {
+			log.Println("Client disconnected:", err)
+			return
+		}
+
+		if text == "" {
+			continue
+		}
+
+		messages <- ChatMessage{
+			Username: username,
+			Text:     text,
+		}
+	}
+}
+
+func main() {
+	go broadcastMessages()
+
+	http.Handle(
+		"/ws",
+		websocket.Handler(chatHandler),
+	)
+
+	fmt.Println("Chat server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+### Understanding the chat server
+
+#### Client structure
+
+```go
+type Client struct {
+	conn *websocket.Conn
+}
+```
+
+Each client represents one connected WebSocket connection.
+
+The server stores these clients so it knows where to broadcast messages.
+
+#### Chat message structure
+
+```go
+type ChatMessage struct {
+	Username string
+	Text     string
+}
+```
+
+This structure represents a message sent by a user.
+
+It contains the username and message text.
+
+#### Tracking connected clients
+
+```go
+var clients = make(map[*Client]bool)
+```
+
+The map stores connected clients.
+
+When a client connects, the server adds it to the map. When the client disconnects, the server removes it.
+
+Because multiple goroutines access this shared map, the example protects it with a mutex.
+
+#### Message channel
+
+```go
+messages := make(chan ChatMessage, 100)
+```
+
+The channel carries messages from connected clients to the broadcast function.
+
+Its buffer allows a limited number of messages to wait before senders block.
+
+#### Broadcasting messages
+
+```go
+func broadcastMessages() {
+	for message := range messages {
+		// Send message to connected clients.
+	}
+}
+```
+
+The broadcast function runs in a separate goroutine.
+
+It continuously receives messages and sends them to connected clients.
+
+#### Handling client connections
+
+```go
+func chatHandler(ws *websocket.Conn)
+```
+
+Every new WebSocket connection gets its own handler invocation.
+
+The handler registers the client, receives messages, and sends them to the message channel.
+
+#### Removing disconnected clients
+
+```go
+defer func() {
+	clientsMu.Lock()
+	delete(clients, client)
+	clientsMu.Unlock()
+
+	ws.Close()
+}()
+```
+
+The deferred function removes the client and closes its connection when the handler returns.
+
+This is important because disconnected clients should not remain in the server's client map.
+
+### Run the chat server
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Chat server running on :8080
+```
+
+You can connect multiple browser tabs to the server. Messages sent by one connected browser will be broadcast to all currently connected browsers.
+
+For this example, the browser connection can include a username:
+
+```javascript
+const username = "siam";
+
+const socket = new WebSocket(
+    "ws://localhost:8080/ws?username=" +
+    encodeURIComponent(username)
+);
+```
+
+Send a message:
+
+```javascript
+socket.send("Hello everyone!");
+```
+
+The connected clients should receive:
+
+```text
+siam: Hello everyone!
+```
+
+### Important limitations of this example
+
+This simple chat server demonstrates the basic architecture, but it is not a production-ready implementation.
+
+In particular:
+
+- The broadcast loop holds the mutex while writing to connections. A slow client can delay other clients.
+- A buffered message channel can become full, causing message senders to block.
+- There is no message history or database storage.
+- There is no authentication or authorization.
+- There is no origin validation or application-level rate limiting.
+- There is no graceful server shutdown or coordinated connection cleanup.
+
+For a production chat application, use a more carefully designed hub, bounded per-client outgoing queues, write deadlines, and proper connection lifecycle management.
+
+---
+
+## 9. Handling Disconnects and Connection Errors
+
+A WebSocket connection can end for several reasons.
+
+For example:
+
+- The user closes the browser tab.
+- The browser navigates to another page.
+- The server shuts down.
+- The network connection becomes unavailable.
+- The client sends a close frame.
+- The server encounters a read or write error.
+
+Your application must handle these situations rather than assuming every connection remains available forever.
+
+### Handling read errors
+
+In the echo example, the server uses:
+
+```go
+err := websocket.Message.Receive(ws, &message)
+
+if err != nil {
+	log.Println("Connection closed:", err)
+	return
+}
+```
+
+A read error ends the handler.
+
+This is important because a disconnected client cannot continue exchanging messages.
+
+### Handling write errors
+
+Writing can also fail.
+
+```go
+err := websocket.Message.Send(ws, "Hello")
+
+if err != nil {
+	log.Println("Write failed:", err)
+	return
+}
+```
+
+Never ignore write errors. They can indicate that the connection is no longer usable.
+
+### Closing connections
+
+Always arrange for a connection to be closed when its handler finishes.
+
+```go
+func handler(ws *websocket.Conn) {
+	defer ws.Close()
+
+	// Handle messages.
+}
+```
+
+The deferred call runs when the function returns.
+
+This helps release connection resources.
+
+### Browser-side disconnect handling
+
+The browser can detect a closed connection using the `close` event.
+
+```javascript
+socket.addEventListener("close", (event) => {
+    console.log("Connection closed");
+    console.log("Code:", event.code);
+    console.log("Reason:", event.reason);
+    console.log("Clean:", event.wasClean);
+});
+```
+
+The `wasClean` property indicates whether the connection closed cleanly according to the WebSocket protocol.
+
+It does not guarantee that the application completed every expected business operation.
+
+### Closing from the browser
+
+You can close a browser WebSocket connection with:
+
+```javascript
+socket.close(1000, "User left");
+```
+
+The status code `1000` indicates normal closure.
+
+The optional reason gives a short explanation for the closure.
+
+Do not use reserved close codes such as `1005`, `1006`, or `1015` as codes supplied to the `close` method.
+
+---
+
+## 10. Security Considerations
+
+A WebSocket connection can expose application functionality for as long as it remains open.
+
+That makes security an important part of WebSocket development.
+
+### Validate the origin
+
+Browsers send an `Origin` header when establishing WebSocket connections.
+
+A server should verify that connections come from trusted origins.
+
+This helps protect against Cross-Site WebSocket Hijacking, where an attacker attempts to use a victim's authenticated browser session to connect to an untrusted site.
+
+The `golang.org/x/net/websocket` package provides a `Server` type with a configurable handshake.
+
+A simplified example:
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+
+	"golang.org/x/net/websocket"
+)
+
+func main() {
+	server := websocket.Server{
+		Handler: websocket.Handler(
+			func(ws *websocket.Conn) {
+				defer ws.Close()
+
+				var message string
+
+				err := websocket.Message.Receive(
+					ws,
+					&message,
+				)
+
+				if err != nil {
+					return
+				}
+
+				_ = websocket.Message.Send(
+					ws,
+					"Received: "+message,
+				)
+			},
+		),
+
+		Handshake: func(config *websocket.Config, request *http.Request) error {
+			origin := request.Header.Get("Origin")
+
+			if origin != "https://example.com" {
+				return websocket.ErrBadWebSocketOrigin
+			}
+
+			return nil
+		},
+	}
+
+	http.Handle("/ws", server)
+
+	log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+This example permits only the specified origin. Replace it with your actual trusted website origin.
+
+Origin validation is not authentication. Non-browser clients can often construct arbitrary `Origin` headers, so you must also authenticate users independently.
+
+### Authenticate connections
+
+A WebSocket connection should be associated with a valid user identity when the application requires authentication.
+
+Common approaches include:
+
+- Establishing an authenticated session before connecting.
+- Using secure session cookies.
+- Validating a short-lived connection token.
+- Checking user permissions before accepting sensitive messages.
+
+Do not trust a username supplied through a query parameter as proof of identity.
+
+### Use secure connections
+
+Use `wss://` when deploying behind HTTPS.
+
+TLS protects WebSocket traffic from being read or modified by parties between the client and server.
+
+### Validate incoming messages
+
+Treat all incoming WebSocket messages as untrusted input.
+
+Validate:
+
+- Message size.
+- Message format.
+- Required fields.
+- User permissions.
+- Rate limits.
+- Allowed message types.
+
+Do not allow a client to request arbitrary actions just because it has an established WebSocket connection.
+
+### Limit resource usage
+
+Each open connection consumes server resources.
+
+For larger applications, consider:
+
+- Maximum concurrent connections.
+- Maximum message sizes.
+- Read and write deadlines.
+- Idle connection timeouts.
+- Per-user rate limits.
+- Bounded outgoing message queues.
+
+These controls help prevent abusive clients from exhausting server resources.
+
+---
+
+## 11. When to Use WebSockets in Real Applications
+
+WebSockets are useful when both sides need to exchange information frequently without repeatedly establishing HTTP requests.
+
+Common examples include:
+
+### Chat applications
+
+A chat server can receive messages and distribute them to connected users.
+
+This is one of the most common WebSocket use cases.
+
+### Live dashboards
+
+A monitoring dashboard can receive updates as soon as the server has new information.
+
+Examples include:
+
+- Server CPU and memory monitoring.
+- Live order status.
+- Financial price displays.
+- Application activity feeds.
+
+### Multiplayer games
+
+A game server can exchange player movement, actions, and game-state updates with connected clients.
+
+WebSockets provide a convenient bidirectional communication channel for browser-based games.
+
+However, they do not automatically solve synchronization, latency, or game-state consistency problems.
+
+### Collaborative applications
+
+Multiple users can edit shared documents or workspaces.
+
+The server can distribute changes to connected users as they happen.
+
+### Notifications
+
+A server can immediately notify a browser about a new event.
+
+For notifications that only flow from server to browser, SSE may be simpler.
+
+### When WebSockets are unnecessary
+
+Avoid WebSockets when ordinary HTTP is sufficient.
+
+For example, a blog, product catalog, or simple CRUD application usually does not need a persistent bidirectional connection.
+
+Using WebSockets without a clear requirement adds connection management and deployment complexity.
+
+---
+
+## 12. Common Mistakes
+
+### 1. Thinking Go's standard library includes a WebSocket server
+
+Go's `net/http` package provides HTTP server functionality, but it does not implement the complete WebSocket protocol.
+
+Use an external WebSocket package, such as `golang.org/x/net/websocket`, when building a WebSocket server.
+
+### 2. Treating WebSockets like ordinary HTTP requests
+
+After the upgrade handshake, communication uses WebSocket messages rather than separate HTTP request-response exchanges.
+
+You should not expect a new HTTP request for every message.
+
+### 3. Forgetting to close connections
+
+A connection should be closed when the handler finishes.
+
+Use `defer ws.Close()` so that resources are released when the handler returns.
+
+### 4. Ignoring read and write errors
+
+Network connections can disappear unexpectedly.
+
+Always check errors returned by message receive and send operations.
+
+### 5. Assuming WebSockets guarantee application-level delivery
+
+WebSocket runs over TCP, which provides reliable, ordered byte delivery while the connection remains usable.
+
+However, a successful local write does not prove that the remote application processed or stored the message. Applications that need acknowledgments or durable delivery must implement them separately.
+
+### 6. Sending messages without checking browser connection state
+
+Calling `socket.send()` before the connection opens can cause an error.
+
+Check `socket.readyState` before sending messages.
+
+### 7. Forgetting origin validation
+
+An application that accepts WebSocket connections from every origin may expose authenticated functionality to unwanted websites.
+
+Validate browser origins and implement proper authentication.
+
+### 8. Broadcasting while holding a shared mutex for too long
+
+A slow client can make the broadcast loop block while the mutex is held.
+
+A production implementation should avoid holding a global lock during network writes. Per-client outgoing queues are a common solution.
+
+### 9. Assuming one WebSocket connection equals one message
+
+A WebSocket connection can carry many messages during its lifetime.
+
+Keep the receive loop running until the connection closes or an error occurs.
+
+### 10. Using WebSockets for every application feature
+
+Persistent connections introduce additional resource and lifecycle management.
+
+Use ordinary HTTP, polling, or SSE when they are simpler and meet the application's needs.
+
+---
+
+## 13. Practice Exercises
+
+Try completing these exercises without looking at the solutions first.
+
+### Exercise 1: Build a WebSocket Echo Server
+
+Create a Go WebSocket server that:
+
+- Listens on port 8080.
+- Accepts connections at `/ws`.
+- Receives text messages.
+- Sends the same message back to the client.
+- Handles disconnections.
+- Closes the connection when the handler returns.
+
+Test it using a browser JavaScript client.
+
+### Exercise 2: Add a Message Counter
+
+Modify the echo server so that it tracks how many messages each connected client has sent.
+
+For every received message, return a response similar to:
+
+```text
+Message 1: Hello
+Message 2: How are you?
+Message 3: Goodbye
+```
+
+The counter should start at one for each new connection.
+
+### Exercise 3: Create a Two-User Chat
+
+Build a simple chat application with two or more browser clients.
+
+Your application should:
+
+- Allow multiple WebSocket connections.
+- Track connected clients.
+- Receive messages from each client.
+- Broadcast messages to all connected clients.
+- Remove clients when they disconnect.
+- Protect shared client data with synchronization.
+- Use a channel to transfer messages to a broadcast loop.
+
+### Solutions
+
+The following solutions demonstrate one possible approach. Try writing your own implementation first.
+
+#### Solution 1: WebSocket Echo Server
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+
+	"golang.org/x/net/websocket"
+)
+
+func echo(ws *websocket.Conn) {
+	defer ws.Close()
+
+	for {
+		var message string
+
+		err := websocket.Message.Receive(
+			ws,
+			&message,
+		)
+
+		if err != nil {
+			log.Println("Disconnected:", err)
+			return
+		}
+
+		err = websocket.Message.Send(
+			ws,
+			message,
+		)
+
+		if err != nil {
+			log.Println("Send error:", err)
+			return
+		}
+	}
+}
+
+func main() {
+	http.Handle(
+		"/ws",
+		websocket.Handler(echo),
+	)
+
+	log.Println("Listening on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Listening on :8080
+```
+
+A browser client can connect using:
+
+```javascript
+const socket = new WebSocket(
+    "ws://localhost:8080/ws"
+);
+
+socket.addEventListener("open", () => {
+    socket.send("Hello Go");
+});
+
+socket.addEventListener("message", (event) => {
+    console.log(event.data);
+});
+```
+
+Expected browser console output:
+
+```text
+Hello Go
+```
+
+#### Solution 2: Message Counter
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+
+	"golang.org/x/net/websocket"
+)
+
+func counter(ws *websocket.Conn) {
+	defer ws.Close()
+
+	count := 0
+
+	for {
+		var message string
+
+		err := websocket.Message.Receive(
+			ws,
+			&message,
+		)
+
+		if err != nil {
+			log.Println("Disconnected:", err)
+			return
+		}
+
+		count++
+
+		response := fmt.Sprintf(
+			"Message %d: %s",
+			count,
+			message,
+		)
+
+		err = websocket.Message.Send(
+			ws,
+			response,
+		)
+
+		if err != nil {
+			log.Println("Send error:", err)
+			return
+		}
+	}
+}
+
+func main() {
+	http.Handle(
+		"/ws",
+		websocket.Handler(counter),
+	)
+
+	log.Println("Counter server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected server output:
+
+```text
+Counter server running on :8080
+```
+
+If a client sends three messages, it receives:
+
+```text
+Message 1: Hello
+Message 2: How are you?
+Message 3: Goodbye
+```
+
+The counter is a local variable inside the handler, so each new connection starts with a fresh counter.
+
+#### Solution 3: Two-User Chat
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+	"sync"
+
+	"golang.org/x/net/websocket"
+)
+
+type Client struct {
+	conn *websocket.Conn
+	name string
+}
+
+type Message struct {
+	sender *Client
+	text   string
+}
+
+var (
+	clients = make(map[*Client]bool)
+	mu      sync.Mutex
+	chat    = make(chan Message, 100)
+)
+
+func broadcast() {
+	for message := range chat {
+		output := message.sender.name +
+			": " +
+			message.text
+
+		mu.Lock()
+
+		for client := range clients {
+			err := websocket.Message.Send(
+				client.conn,
+				output,
+			)
+
+			if err != nil {
+				log.Println("Send failed:", err)
+				client.conn.Close()
+				delete(clients, client)
+			}
+		}
+
+		mu.Unlock()
+	}
+}
+
+func handleChat(ws *websocket.Conn) {
+	name := ws.Request().URL.Query().Get("name")
+
+	if name == "" {
+		name = "Anonymous"
+	}
+
+	client := &Client{
+		conn: ws,
+		name: name,
+	}
+
+	mu.Lock()
+	clients[client] = true
+	mu.Unlock()
+
+	defer func() {
+		mu.Lock()
+		delete(clients, client)
+		mu.Unlock()
+
+		ws.Close()
+	}()
+
+	for {
+		var text string
+
+		err := websocket.Message.Receive(
+			ws,
+			&text,
+		)
+
+		if err != nil {
+			log.Println("Client left:", name)
+			return
+		}
+
+		if text == "" {
+			continue
+		}
+
+		chat <- Message{
+			sender: client,
+			text:   text,
+		}
+	}
+}
+
+func main() {
+	go broadcast()
+
+	http.Handle(
+		"/ws",
+		websocket.Handler(handleChat),
+	)
+
+	log.Println("Chat server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Chat server running on :8080
+```
+
+Connect multiple browsers using:
+
+```javascript
+const socket = new WebSocket(
+    "ws://localhost:8080/ws?name=siam"
+);
+```
+
+Send a message:
+
+```javascript
+socket.send("Hello everyone");
+```
+
+Expected message received by connected clients:
+
+```text
+siam: Hello everyone
+```
+
+This is a basic learning implementation. For production, avoid performing network writes while holding the shared client mutex, and use bounded outgoing queues with proper cleanup and backpressure handling.
+
+---
+
+## Summary
+
+- WebSockets provide persistent, bidirectional communication between a client and server.
+- A WebSocket connection begins with an HTTP upgrade handshake.
+- A successful handshake returns status code `101 Switching Protocols`.
+- WebSocket messages use frames, including text, binary, ping, pong, and close frames.
+- `ws://` is the unencrypted scheme, while `wss://` uses TLS.
+- Polling uses repeated HTTP requests, SSE provides server-to-client updates, and WebSockets support communication in both directions.
+- Go's standard library does not provide a complete WebSocket server implementation.
+- `golang.org/x/net/websocket` is an external package that can be used to build WebSocket applications.
+- `websocket.Message.Receive` reads messages, while `websocket.Message.Send` writes messages.
+- Always handle connection errors and close connections when finished.
+- A chat server can track connected clients and broadcast messages using maps, mutexes, and channels.
+- Production applications need origin validation, authentication, message validation, resource limits, and careful connection management.

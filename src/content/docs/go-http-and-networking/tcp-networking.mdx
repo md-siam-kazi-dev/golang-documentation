@@ -1,38 +1,1423 @@
 ---
 title: "TCP Networking"
-description: "Learn about tcp networking in Go."
 order: 11
 section: "Go - HTTP & Networking"
-slug: "tcp-networking"
+description: "Learn how to build TCP servers and clients in Go using the standard library net package."
 ---
 
-TCP Networking is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine two people talking through a telephone connection. Once the call is established, both people can send and receive information through the same connection until someone hangs up.
 
-## Overview
+TCP works in a similar way. It establishes a connection between two endpoints and provides a reliable, ordered stream of bytes. In Go, the `net` package makes it possible to create TCP servers and clients, exchange data, and manage connections directly.
 
-TCP Networking fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+---
 
-## Key Concepts
+## 1. What Is TCP?
 
-- Understand the core idea behind tcp networking.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+TCP stands for Transmission Control Protocol. It is a transport-layer protocol that allows two programs to communicate reliably over a network.
 
-## Example
+Before exchanging application data, TCP establishes a connection between the client and server. Once connected, both sides can send and receive data until the connection is closed.
+
+### Important TCP characteristics
+
+#### 1. Connection-oriented
+
+TCP establishes a connection before data exchange begins. The client and server maintain connection state while communicating.
+
+#### 2. Reliable delivery
+
+TCP uses acknowledgments and retransmission to help ensure data reaches the receiving application. It also detects missing or corrupted data during transmission.
+
+#### 3. Ordered delivery
+
+Data is delivered to the receiving application in the same order it was sent. Applications do not need to manually reorder TCP segments.
+
+#### 4. Byte stream
+
+TCP provides a continuous stream of bytes rather than separate messages. It does not preserve the boundaries of individual writes made by the sender.
+
+### TCP does not preserve message boundaries
+
+Suppose a client writes these two messages:
+
+```text
+Hello
+World
+```
+
+The receiving application might read them as:
+
+```text
+HelloWorld
+```
+
+Or it might receive them in separate reads:
+
+```text
+Hello
+```
+
+```text
+World
+```
+
+It could even receive part of one message in one read and the rest in another.
+
+This behavior is normal. TCP only guarantees an ordered byte stream, not that each `Write` corresponds to one `Read`.
+
+Applications must define their own message format. A common beginner-friendly approach is to use newline characters to separate messages.
+
+### TCP vs HTTP
+
+TCP and HTTP operate at different levels.
+
+- TCP provides the connection and reliable byte stream.
+- HTTP defines rules for requests, responses, headers, and bodies.
+- HTTP commonly uses TCP as its transport with HTTP/1.1 and HTTP/2.
+- HTTP/3 uses QUIC over UDP instead of TCP.
+
+You can use TCP directly when building custom protocols, chat systems, game servers, or other network services.
+
+---
+
+## 2. The Go net Package
+
+Go provides the `net` package for network communication.
+
+It supports several network protocols and address formats, including TCP, UDP, and Unix domain sockets.
+
+For TCP networking, the most important functions and types are:
+
+| Function or type | Purpose |
+|---|---|
+| `net.Listen` | Creates a server-side listener |
+| `Listener.Accept` | Waits for an incoming connection |
+| `net.Dial` | Connects to a remote server |
+| `net.Conn` | Represents an established connection |
+| `net.DialTimeout` | Connects with a timeout |
+| `SetDeadline` | Sets read and write deadlines |
+| `Close` | Closes a connection or listener |
+
+### Understanding net.Conn
+
+Both TCP clients and accepted server connections use the `net.Conn` interface.
+
+It provides methods such as:
+
+- `Read` to receive bytes.
+- `Write` to send bytes.
+- `Close` to close the connection.
+- `LocalAddr` to inspect the local endpoint.
+- `RemoteAddr` to inspect the remote endpoint.
+- `SetDeadline` to configure read and write deadlines.
+
+A `net.Conn` is a full-duplex connection. This means both sides can send and receive data independently.
+
+---
+
+## 3. Building a TCP Server with net.Listen
+
+A TCP server starts by listening on a network address.
+
+Go provides `net.Listen` to create a listener. The listener waits for clients to connect.
+
+Its basic shape is:
+
+```go
+listener, err := net.Listen("tcp", ":8080")
+```
+
+The first argument specifies the network type. The second argument specifies the address where the server should listen.
+
+The address `:8080` means the server listens on port 8080 across its available network interfaces.
+
+### Creating a basic TCP server
+
+File: `tcp-server.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"log"
+	"net"
+)
 
 func main() {
-	fmt.Println("Hello from TCP Networking")
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+
+	fmt.Println("TCP server listening on :8080")
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println("Accept error:", err)
+			continue
+		}
+
+		fmt.Println("Client connected:", conn.RemoteAddr())
+
+		conn.Close()
+	}
 }
 ```
 
-## Next Steps
+Run it:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying tcp networking to a small project.
+```bash
+go run tcp-server.go
+```
+
+Expected output:
+
+```text
+TCP server listening on :8080
+```
+
+The server continues running and waits for clients.
+
+### Understanding the server
+
+`net.Listen` creates a listener and returns an error if the address cannot be used. For example, another process might already be listening on the same port.
+
+`listener.Accept()` blocks until a client connects or an error occurs. When a connection is accepted, it returns a `net.Conn` representing that client.
+
+The server prints the client's remote address and closes the connection. This example demonstrates accepting connections, but it does not yet exchange application data.
+
+The `defer listener.Close()` statement ensures the listener is closed when `main` returns.
+
+---
+
+## 4. Handling Connections with Goroutines
+
+A server that handles one connection at a time can become slow when a client takes a long time to communicate.
+
+Go makes concurrent connection handling simple with goroutines.
+
+After accepting a connection, start a goroutine to handle it. The main server loop can immediately return to accepting other clients.
+
+### Concurrent TCP server
+
+File: `concurrent-server.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"io"
+	"log"
+	"net"
+)
+
+func handleConnection(conn net.Conn) {
+	defer conn.Close()
+
+	fmt.Println("Connected:", conn.RemoteAddr())
+
+	buffer := make([]byte, 1024)
+
+	for {
+		n, err := conn.Read(buffer)
+
+		if err != nil {
+			if err != io.EOF {
+				log.Println("Read error:", err)
+			}
+			break
+		}
+
+		fmt.Printf("Received: %s", string(buffer[:n]))
+	}
+
+	fmt.Println("Disconnected:", conn.RemoteAddr())
+}
+
+func main() {
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+
+	fmt.Println("Server listening on :8080")
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println("Accept error:", err)
+			continue
+		}
+
+		go handleConnection(conn)
+	}
+}
+```
+
+Run it:
+
+```bash
+go run concurrent-server.go
+```
+
+Expected initial output:
+
+```text
+Server listening on :8080
+```
+
+Each accepted client gets its own goroutine.
+
+### Why use a goroutine?
+
+A goroutine allows a connection handler to wait for network data without blocking the main server loop.
+
+This means several clients can communicate with the server at the same time.
+
+The `defer conn.Close()` statement ensures that the connection is closed when its handler returns. Each connection should have a clear owner responsible for closing it.
+
+### Handling connection errors
+
+When a client closes its connection normally, a server reading from it usually receives `io.EOF`.
+
+Other errors may indicate network problems, timeouts, or an unexpected connection failure.
+
+Do not treat every read error as a successful end of communication. Handle normal closure separately from unexpected errors.
+
+---
+
+## 5. Reading TCP Data with bufio
+
+Reading directly from `net.Conn` gives you bytes, but you must decide how those bytes represent application messages.
+
+The `bufio` package provides buffered input and output utilities. Its `Reader` type makes it easier to read data according to a chosen format.
+
+One common approach is `ReadString('\n')`, which reads until it finds a newline character.
+
+### Reading line-based input
+
+File: `buffered-server.go`
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"log"
+	"net"
+)
+
+func handleConnection(conn net.Conn) {
+	defer conn.Close()
+
+	reader := bufio.NewReader(conn)
+
+	for {
+		line, err := reader.ReadString('\n')
+
+		if err != nil {
+			if err != io.EOF {
+				log.Println("Read error:", err)
+			}
+			break
+		}
+
+		fmt.Printf("Received line: %s", line)
+	}
+}
+
+func main() {
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+
+	fmt.Println("Line-based server listening on :8080")
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println("Accept error:", err)
+			continue
+		}
+
+		go handleConnection(conn)
+	}
+}
+```
+
+Run it:
+
+```bash
+go run buffered-server.go
+```
+
+Connect using a terminal:
+
+```bash
+nc localhost 8080
+```
+
+Type:
+
+```text
+Hello
+Go networking
+TCP is useful
+```
+
+Example server output:
+
+```text
+Received line: Hello
+Received line: Go networking
+Received line: TCP is useful
+```
+
+Press Ctrl+D in the client terminal to close its input and finish the connection.
+
+### Understanding bufio.Reader
+
+`bufio.NewReader(conn)` creates a buffered reader around the connection.
+
+`ReadString('\n')` reads bytes until it finds a newline or encounters an error. It includes the newline in the returned string when one is found.
+
+This makes it convenient to build simple text protocols. However, the server should still consider message size limits when accepting untrusted input.
+
+For example, a client could send an extremely long line without a newline. An unrestricted `ReadString` may consume a large amount of memory.
+
+For production protocols, define maximum message sizes and reject or close connections that exceed them.
+
+---
+
+## 6. Building a Complete TCP Echo Server
+
+An echo server sends received data back to the client.
+
+It is a useful networking exercise because it demonstrates reading and writing through the same connection.
+
+We will use a line-based protocol. Each message ends with a newline, and the server returns the same line with an `Echo:` prefix.
+
+### Echo server
+
+File: `echo-server.go`
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"strings"
+)
+
+func handleConnection(conn net.Conn) {
+	defer conn.Close()
+
+	fmt.Println("Client connected:", conn.RemoteAddr())
+
+	reader := bufio.NewReader(conn)
+	writer := bufio.NewWriter(conn)
+
+	for {
+		message, err := reader.ReadString('\n')
+
+		if err != nil {
+			if err != io.EOF {
+				log.Println("Read error:", err)
+			}
+			break
+		}
+
+		message = strings.TrimSpace(message)
+
+		if message == "quit" {
+			fmt.Fprintln(writer, "Goodbye!")
+			if err := writer.Flush(); err != nil {
+				log.Println("Write error:", err)
+			}
+			break
+		}
+
+		response := "Echo: " + message
+
+		_, err = fmt.Fprintln(writer, response)
+		if err != nil {
+			log.Println("Write error:", err)
+			break
+		}
+
+		if err := writer.Flush(); err != nil {
+			log.Println("Flush error:", err)
+			break
+		}
+	}
+
+	fmt.Println("Client disconnected:", conn.RemoteAddr())
+}
+
+func main() {
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+
+	fmt.Println("Echo server listening on :8080")
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println("Accept error:", err)
+			continue
+		}
+
+		go handleConnection(conn)
+	}
+}
+```
+
+Run the server:
+
+```bash
+go run echo-server.go
+```
+
+Expected server output:
+
+```text
+Echo server listening on :8080
+```
+
+### Why use bufio.Writer?
+
+`bufio.Writer` collects output in memory before sending it to the connection.
+
+This can reduce the number of underlying write operations. However, buffered data must be flushed before the client can receive it.
+
+The server calls `Flush()` after each response so the client does not need to wait for the buffer to fill.
+
+### Understanding the echo protocol
+
+The server reads one line at a time. It trims surrounding whitespace and checks whether the client sent the special command `quit`.
+
+If the command is `quit`, the server sends a goodbye message and closes the connection. Otherwise, it sends the message back with an `Echo:` prefix.
+
+This is a simple application protocol built on top of TCP. Both client and server agree that a newline marks the end of a message.
+
+---
+
+## 7. Building a TCP Client with net.Dial
+
+A TCP client connects to a server using `net.Dial`.
+
+Its basic shape is:
+
+```go
+conn, err := net.Dial("tcp", "localhost:8080")
+```
+
+The function returns a connection that can be used to send and receive data.
+
+### Complete echo client
+
+File: `echo-client.go`
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"strings"
+)
+
+func main() {
+	conn, err := net.Dial("tcp", "localhost:8080")
+	if err != nil {
+		log.Fatal("Connection error:", err)
+	}
+	defer conn.Close()
+
+	fmt.Println("Connected to echo server")
+	fmt.Println("Type a message or 'quit' to exit")
+
+	serverReader := bufio.NewReader(conn)
+	serverWriter := bufio.NewWriter(conn)
+
+	inputReader := bufio.NewReader(os.Stdin)
+
+	for {
+		fmt.Print("> ")
+
+		message, err := inputReader.ReadString('\n')
+		if err != nil {
+			log.Println("Input error:", err)
+			return
+		}
+
+		_, err = serverWriter.WriteString(message)
+		if err != nil {
+			log.Println("Send error:", err)
+			return
+		}
+
+		if err := serverWriter.Flush(); err != nil {
+			log.Println("Flush error:", err)
+			return
+		}
+
+		response, err := serverReader.ReadString('\n')
+		if err != nil {
+			log.Println("Receive error:", err)
+			return
+		}
+
+		fmt.Print("Server: ", response)
+
+		if strings.TrimSpace(message) == "quit" {
+			break
+		}
+	}
+}
+```
+
+Run the server in one terminal:
+
+```bash
+go run echo-server.go
+```
+
+Run the client in another terminal:
+
+```bash
+go run echo-client.go
+```
+
+Example client session:
+
+```text
+Connected to echo server
+Type a message or 'quit' to exit
+> Hello
+Server: Echo: Hello
+> Go is fun
+Server: Echo: Go is fun
+> quit
+Server: Goodbye!
+```
+
+### Understanding the client
+
+`net.Dial` establishes a TCP connection to the server. If the server is not running or the connection cannot be established, it returns an error.
+
+The client uses `bufio.Reader` to read user input and server responses. It uses `bufio.Writer` to send messages and calls `Flush()` after each message.
+
+The client and server follow the same line-based protocol. Both sides know that a newline marks the end of a message.
+
+### Running both files together
+
+The server and client are separate programs. Start the server first, then start the client in another terminal.
+
+If you start the client before the server is listening, the connection attempt will fail.
+
+---
+
+## 8. Line-Based Protocols
+
+A protocol defines how two programs format and interpret the data they exchange.
+
+TCP itself does not define application messages. It only transports bytes, so the client and server must agree on how to identify the beginning and end of each message.
+
+A line-based protocol uses newline characters as message separators.
+
+For example:
+
+```text
+LOGIN siam
+MESSAGE Hello
+QUIT
+```
+
+Each line represents one command.
+
+### Advantages of line-based protocols
+
+- Easy to read and debug.
+- Simple to implement with `bufio.Reader`.
+- Suitable for command-line tools and basic text services.
+- Messages can be processed as soon as a complete line arrives.
+
+### Limitations
+
+A newline cannot safely appear inside a message unless the protocol defines an escaping rule.
+
+Both sides must agree on newline handling. A client that never sends a newline may cause the server to wait indefinitely unless a deadline or message-size limit is used.
+
+For larger or more complex protocols, you may prefer length-prefixed messages.
+
+### Length-prefixed protocols
+
+A length-prefixed protocol places the message size before the message itself.
+
+For example:
+
+```text
+0005Hello
+0005World
+```
+
+Here, each message begins with a four-character length field. The receiver reads the length first and then reads exactly that many bytes.
+
+Go provides `io.ReadFull` for reading a fixed number of bytes. It is useful when implementing length-prefixed protocols because a normal `Read` call is not guaranteed to fill the requested buffer.
+
+---
+
+## 9. Setting Connection Deadlines
+
+Network operations can block.
+
+For example, a server might wait forever for a client to send a newline. A client might also wait indefinitely for a server response.
+
+Deadlines allow you to limit how long network reads and writes can take.
+
+Go provides these methods on `net.Conn`:
+
+- `SetDeadline` sets both read and write deadlines.
+- `SetReadDeadline` sets only the read deadline.
+- `SetWriteDeadline` sets only the write deadline.
+
+A deadline is an absolute time, not a duration. Use `time.Now().Add(...)` to create a deadline relative to the current time.
+
+### Example with SetDeadline
+
+File: `deadline-client.go`
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"log"
+	"net"
+	"time"
+)
+
+func main() {
+	conn, err := net.DialTimeout(
+		"tcp",
+		"localhost:8080",
+		3*time.Second,
+	)
+	if err != nil {
+		log.Fatal("Connection failed:", err)
+	}
+	defer conn.Close()
+
+	err = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	if err != nil {
+		log.Fatal("Deadline error:", err)
+	}
+
+	_, err = conn.Write([]byte("Hello server\n"))
+	if err != nil {
+		log.Fatal("Write error:", err)
+	}
+
+	reader := bufio.NewReader(conn)
+
+	response, err := reader.ReadString('\n')
+	if err != nil {
+		log.Fatal("Read error:", err)
+	}
+
+	fmt.Print("Server response: ", response)
+}
+```
+
+This client attempts to connect within three seconds and applies a five-second deadline to subsequent reads and writes.
+
+For this example, the server must be running and must send a newline-terminated response.
+
+### Example server for the deadline client
+
+File: `deadline-server.go`
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"log"
+	"net"
+	"time"
+)
+
+func main() {
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+
+	fmt.Println("Deadline server listening on :8080")
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println("Accept error:", err)
+			continue
+		}
+
+		go func(conn net.Conn) {
+			defer conn.Close()
+
+			reader := bufio.NewReader(conn)
+
+			message, err := reader.ReadString('\n')
+			if err != nil {
+				log.Println("Read error:", err)
+				return
+			}
+
+			fmt.Print("Received: ", message)
+
+			conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+
+			_, err = fmt.Fprintln(conn, "Hello from server")
+			if err != nil {
+				log.Println("Write error:", err)
+			}
+		}(conn)
+	}
+}
+```
+
+Run the server:
+
+```bash
+go run deadline-server.go
+```
+
+Run the client in another terminal:
+
+```bash
+go run deadline-client.go
+```
+
+Expected client output:
+
+```text
+Server response: Hello from server
+```
+
+### Understanding deadline behavior
+
+When a read or write operation exceeds its deadline, it returns an error. The error usually wraps a network timeout error, which can be checked with `net.Error` and its `Timeout()` method.
+
+Deadlines remain active until changed. If you want another operation to have a fresh timeout, set a new deadline before performing it.
+
+For long-lived connections, consider setting deadlines around individual operations rather than applying one deadline that unintentionally expires the entire connection later.
+
+---
+
+## 10. Closing Connections and Listeners
+
+Network resources should be closed when they are no longer needed.
+
+An open connection consumes operating system resources. An open listener continues holding its network address and accepting connections.
+
+Use `defer` when a function owns a resource and should release it when the function returns.
+
+### Closing a client connection
+
+```go
+conn, err := net.Dial("tcp", "localhost:8080")
+if err != nil {
+	return
+}
+defer conn.Close()
+```
+
+The deferred call closes the connection when the surrounding function returns.
+
+### Closing a server connection
+
+Each connection handler should generally close the connection it owns:
+
+```go
+func handleConnection(conn net.Conn) {
+	defer conn.Close()
+
+	// Read and write connection data.
+}
+```
+
+The listener should be closed when the server stops:
+
+```go
+listener, err := net.Listen("tcp", ":8080")
+if err != nil {
+	return
+}
+defer listener.Close()
+```
+
+### Handling shutdown
+
+A server that runs forever inside an infinite loop needs a shutdown strategy.
+
+For a simple example, you can close the listener when a signal arrives. Closing the listener causes a blocked `Accept` call to return an error.
+
+File: `graceful-tcp-server.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+)
+
+func handleConnection(conn net.Conn, wg *sync.WaitGroup) {
+	defer wg.Done()
+	defer conn.Close()
+
+	fmt.Println("Connected:", conn.RemoteAddr())
+
+	buffer := make([]byte, 1024)
+
+	for {
+		n, err := conn.Read(buffer)
+		if err != nil {
+			if !errors.Is(err, net.ErrClosed) {
+				log.Println("Connection ended:", err)
+			}
+			return
+		}
+
+		if _, err := conn.Write(buffer[:n]); err != nil {
+			log.Println("Write error:", err)
+			return
+		}
+	}
+}
+
+func main() {
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+
+	go func() {
+		<-stop
+		fmt.Println("\nShutting down TCP server")
+		listener.Close()
+	}()
+
+	fmt.Println("TCP server listening on :8080")
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				break
+			}
+
+			log.Println("Accept error:", err)
+			continue
+		}
+
+		wg.Add(1)
+		go handleConnection(conn, &wg)
+	}
+
+	wg.Wait()
+
+	fmt.Println("All connections closed")
+}
+```
+
+Run it:
+
+```bash
+go run graceful-tcp-server.go
+```
+
+Example output:
+
+```text
+TCP server listening on :8080
+```
+
+Press Ctrl+C to stop the server.
+
+Expected shutdown output:
+
+```text
+Shutting down TCP server
+All connections closed
+```
+
+### Understanding clean shutdown
+
+The signal handler closes the listener. This unblocks `Accept`, allowing the main goroutine to leave its loop.
+
+The `sync.WaitGroup` tracks connection handlers. The server waits for those handlers to finish before exiting.
+
+This example waits for active connections to close naturally. A production server may also need a shutdown deadline and a way to close connections that remain active too long.
+
+Closing a listener does not automatically close connections that were already accepted. Those connections must be managed separately.
+
+---
+
+## 11. Common Mistakes
+
+### 1. Assuming one Write equals one Read
+
+TCP is a byte stream. A single write may be received across multiple reads, and multiple writes may be returned in one read.
+
+Define a protocol that tells the receiver where each message ends. Newline-delimited or length-prefixed messages are common choices.
+
+### 2. Forgetting to close connections
+
+Every accepted connection should have a clear owner responsible for closing it.
+
+Use `defer conn.Close()` in the function that handles the connection. Clients should also close their connections when finished.
+
+### 3. Handling connections sequentially
+
+If the server handles each connection directly inside the main `Accept` loop, one slow client can prevent other clients from being accepted.
+
+Use a goroutine for each connection when concurrent handling is appropriate. For production services, also consider limiting the number of active connections.
+
+### 4. Ignoring io.EOF
+
+`io.EOF` usually indicates that the other side has closed its sending side or finished sending data.
+
+Treat it as a normal end-of-input condition rather than always logging it as a serious failure.
+
+### 5. Forgetting to flush buffered output
+
+A `bufio.Writer` may keep data in memory instead of immediately sending it through the connection.
+
+Call `Flush()` when the protocol requires the other side to receive the message.
+
+### 6. Waiting forever for input
+
+A client can connect and then stop sending data. A server using `ReadString` without a deadline or message-size limit may wait for a long time.
+
+Use read deadlines and define maximum message sizes for untrusted clients.
+
+### 7. Treating deadlines as durations
+
+`SetDeadline` expects an absolute `time.Time`, not a duration.
+
+Use `time.Now().Add(5 * time.Second)` to set a deadline five seconds in the future.
+
+### 8. Assuming closing the listener closes every connection
+
+Closing a listener stops new connections from being accepted. It does not automatically close connections that have already been accepted.
+
+Track active connections and close them separately when a shutdown policy requires it.
+
+---
+
+## 12. Practice Exercises
+
+### Exercise 1: Build a TCP greeting server
+
+Create a TCP server that listens on port 8080.
+
+Requirements:
+
+- Use `net.Listen` and `Accept`.
+- Handle each client in its own goroutine.
+- Read one line from the client.
+- Respond with `Hello, ` followed by the received name.
+- Close the connection when the handler finishes.
+- Test it with a simple TCP client or `nc`.
+
+### Exercise 2: Improve the echo server
+
+Extend the echo server from this lesson.
+
+Requirements:
+
+- Support multiple simultaneous clients.
+- Read messages line by line.
+- Return `Echo: ` followed by each message.
+- Support a `quit` command.
+- Set a read deadline for each connection.
+- Handle `io.EOF` without treating it as an unexpected error.
+
+### Exercise 3: Build a simple TCP calculator
+
+Create a line-based TCP calculator server.
+
+Requirements:
+
+- Accept commands such as `ADD 10 20`.
+- Support `ADD`, `SUB`, `MUL`, and `DIV`.
+- Return the calculated result.
+- Return an error message for unknown commands.
+- Reject invalid numbers.
+- Handle division by zero.
+- Allow the client to send `quit` to close the connection.
+
+### Solutions
+
+#### Solution 1: TCP greeting server
+
+File: `solution1.go`
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"log"
+	"net"
+)
+
+func handleConnection(conn net.Conn) {
+	defer conn.Close()
+
+	reader := bufio.NewReader(conn)
+
+	name, err := reader.ReadString('\n')
+	if err != nil {
+		if err != io.EOF {
+			log.Println("Read error:", err)
+		}
+		return
+	}
+
+	_, err = fmt.Fprintf(conn, "Hello, %s", name)
+	if err != nil {
+		log.Println("Write error:", err)
+	}
+}
+
+func main() {
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+
+	fmt.Println("Greeting server listening on :8080")
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println("Accept error:", err)
+			continue
+		}
+
+		go handleConnection(conn)
+	}
+}
+```
+
+Run it:
+
+```bash
+go run solution1.go
+```
+
+Connect using:
+
+```bash
+nc localhost 8080
+```
+
+Type:
+
+```text
+Siam
+```
+
+Expected server response:
+
+```text
+Hello, Siam
+```
+
+#### Solution 2: Improved echo server
+
+File: `solution2.go`
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"strings"
+	"time"
+)
+
+func handleConnection(conn net.Conn) {
+	defer conn.Close()
+
+	reader := bufio.NewReader(conn)
+
+	for {
+		err := conn.SetReadDeadline(time.Now().Add(30 * time.Second))
+		if err != nil {
+			log.Println("Deadline error:", err)
+			return
+		}
+
+		message, err := reader.ReadString('\n')
+
+		if err != nil {
+			if err != io.EOF {
+				log.Println("Read error:", err)
+			}
+			return
+		}
+
+		message = strings.TrimSpace(message)
+
+		if message == "quit" {
+			fmt.Fprintln(conn, "Goodbye!")
+			return
+		}
+
+		if _, err := fmt.Fprintf(conn, "Echo: %s\n", message); err != nil {
+			log.Println("Write error:", err)
+			return
+		}
+	}
+}
+
+func main() {
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+
+	fmt.Println("Echo server listening on :8080")
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println("Accept error:", err)
+			continue
+		}
+
+		go handleConnection(conn)
+	}
+}
+```
+
+Run it:
+
+```bash
+go run solution2.go
+```
+
+Connect:
+
+```bash
+nc localhost 8080
+```
+
+Example session:
+
+```text
+Hello
+Echo: Hello
+Go networking
+Echo: Go networking
+quit
+Goodbye!
+```
+
+#### Solution 3: TCP calculator
+
+File: `solution3.go`
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"log"
+	"net"
+	"strconv"
+	"strings"
+)
+
+func calculate(command string) string {
+	parts := strings.Fields(command)
+
+	if len(parts) != 3 {
+		return "ERROR: expected OPERATION NUMBER NUMBER"
+	}
+
+	a, err := strconv.ParseFloat(parts[1], 64)
+	if err != nil {
+		return "ERROR: invalid first number"
+	}
+
+	b, err := strconv.ParseFloat(parts[2], 64)
+	if err != nil {
+		return "ERROR: invalid second number"
+	}
+
+	var result float64
+
+	switch strings.ToUpper(parts[0]) {
+	case "ADD":
+		result = a + b
+
+	case "SUB":
+		result = a - b
+
+	case "MUL":
+		result = a * b
+
+	case "DIV":
+		if b == 0 {
+			return "ERROR: division by zero"
+		}
+		result = a / b
+
+	default:
+		return "ERROR: unknown operation"
+	}
+
+	return fmt.Sprintf("RESULT: %g", result)
+}
+
+func handleConnection(conn net.Conn) {
+	defer conn.Close()
+
+	reader := bufio.NewReader(conn)
+
+	for {
+		command, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+
+		command = strings.TrimSpace(command)
+
+		if strings.EqualFold(command, "quit") {
+			fmt.Fprintln(conn, "Goodbye!")
+			return
+		}
+
+		response := calculate(command)
+
+		if _, err := fmt.Fprintln(conn, response); err != nil {
+			log.Println("Write error:", err)
+			return
+		}
+	}
+}
+
+func main() {
+	listener, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer listener.Close()
+
+	fmt.Println("Calculator server listening on :8080")
+
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			log.Println("Accept error:", err)
+			continue
+		}
+
+		go handleConnection(conn)
+	}
+}
+```
+
+Run it:
+
+```bash
+go run solution3.go
+```
+
+Connect:
+
+```bash
+nc localhost 8080
+```
+
+Example session:
+
+```text
+ADD 10 20
+RESULT: 30
+SUB 50 15
+RESULT: 35
+MUL 4 5
+RESULT: 20
+DIV 100 4
+RESULT: 25
+DIV 10 0
+ERROR: division by zero
+UNKNOWN 1 2
+ERROR: unknown operation
+quit
+Goodbye!
+```
+
+---
+
+## Summary
+
+- TCP is a connection-oriented protocol that provides reliable, ordered delivery of a byte stream.
+- TCP does not preserve application message boundaries, so applications must define their own protocol.
+- Go's `net` package provides the tools needed to build TCP servers and clients.
+- `net.Listen` creates a listener, and `Accept` waits for incoming connections.
+- Use goroutines to handle multiple client connections concurrently.
+- `net.Conn` provides methods for reading, writing, and closing network connections.
+- `bufio.Reader` makes it easier to implement line-based protocols.
+- `bufio.Writer` buffers output, and `Flush()` sends buffered data.
+- `net.Dial` establishes a client connection to a TCP server.
+- `SetDeadline`, `SetReadDeadline`, and `SetWriteDeadline` help prevent network operations from waiting indefinitely.
+- Use `defer conn.Close()` and `defer listener.Close()` to release network resources.
+- Clean server shutdown requires closing the listener and managing already accepted connections.

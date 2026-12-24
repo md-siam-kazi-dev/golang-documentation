@@ -1,38 +1,1759 @@
 ---
 title: "Cookies"
-description: "Learn about cookies in Go."
 order: 7
 section: "Go - HTTP & Networking"
-slug: "cookies"
+description: "Learn how to create, read, configure, and delete HTTP cookies in Go using the standard library."
 ---
 
-Cookies is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine visiting a hotel and receiving a small claim ticket when you check in. The hotel can use that ticket later to recognize you without asking you to prove your identity from the beginning every time.
 
-## Overview
+HTTP cookies work in a similar way. A server sends a small piece of data to a browser, and the browser stores it and sends it back with later requests that match the cookie's rules. In Go, the `net/http` package provides the `http.Cookie` type and helper functions for working with cookies.
 
-Cookies fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+---
 
-## Key Concepts
+## 1. What Are HTTP Cookies?
 
-- Understand the core idea behind cookies.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+HTTP is a stateless protocol. This means the server does not automatically remember that two requests came from the same user or that a user has already logged in.
 
-## Example
+For example, a browser might send one request to view a login page and another request to access a dashboard. Without an additional mechanism, the server treats these as separate requests.
+
+Cookies help connect those requests by allowing a browser to store a small amount of data and send it back to the server.
+
+### How Cookies Work
+
+A typical cookie exchange has three steps:
+
+1. The browser sends a request to the server.
+2. The server responds with a `Set-Cookie` header.
+3. The browser stores the cookie and includes it in later matching requests using the `Cookie` header.
+
+For example, a server might send:
+
+```http
+HTTP/1.1 200 OK
+Set-Cookie: session_id=abc123; Path=/; HttpOnly
+```
+
+The browser stores the cookie. When the user later visits a matching URL, the browser may send:
+
+```http
+GET /dashboard HTTP/1.1
+Host: example.com
+Cookie: session_id=abc123
+```
+
+The server can read the cookie and use its value to identify the user's session.
+
+### What Cookies Are Commonly Used For
+
+Cookies are commonly used for:
+
+- Session management and login authentication.
+- Remembering user preferences.
+- Maintaining shopping carts.
+- Storing short-lived application state.
+- Supporting analytics and website behavior measurement.
+
+Cookies should generally contain small values. They are not designed to store large amounts of application data.
+
+### Cookies Do Not Automatically Authenticate Users
+
+A cookie is simply data sent by a browser. Receiving a cookie does not prove that the user is authorized.
+
+For authentication, a server should use a secure session identifier or another properly validated credential. The server must verify that the identifier corresponds to a valid session and that the session has not expired or been revoked.
+
+---
+
+## 2. The http.Cookie Struct
+
+Go represents an HTTP cookie with the `http.Cookie` struct from the standard `net/http` package.
+
+A cookie contains a name, a value, and optional attributes that control how browsers store and send it.
+
+A simplified example:
+
+```go
+cookie := &http.Cookie{
+    Name:  "username",
+    Value: "siam",
+    Path:  "/",
+}
+```
+
+The `Name` and `Value` identify the cookie. The `Path` attribute controls which URL paths can receive it.
+
+### Important Cookie Fields
+
+| Field | Purpose |
+|---|---|
+| `Name` | Cookie name. |
+| `Value` | Cookie value. |
+| `Path` | URL path where the browser sends the cookie. |
+| `Domain` | Domain scope for the cookie. |
+| `Expires` | Absolute expiration time. |
+| `MaxAge` | Relative lifetime in seconds. |
+| `HttpOnly` | Prevents JavaScript from accessing the cookie through browser APIs. |
+| `Secure` | Restricts sending the cookie to secure connections. |
+| `SameSite` | Controls when the browser sends the cookie in cross-site requests. |
+
+The `http.Cookie` struct also contains fields such as `Raw`, `Unparsed`, and `Quoted`. Most application code does not need to set these manually.
+
+### Example: Creating a Cookie
+
+Create a file named `cookie-struct.go`:
 
 ```go
 package main
 
-import "fmt"
+import (
+    "fmt"
+    "net/http"
+    "time"
+)
 
 func main() {
-	fmt.Println("Hello from Cookies")
+    cookie := &http.Cookie{
+        Name:     "username",
+        Value:    "siam",
+        Path:     "/",
+        Expires:  time.Now().Add(24 * time.Hour),
+        HttpOnly: true,
+        Secure:   true,
+        SameSite: http.SameSiteLaxMode,
+    }
+
+    fmt.Println("Name:", cookie.Name)
+    fmt.Println("Value:", cookie.Value)
+    fmt.Println("Path:", cookie.Path)
+    fmt.Println("HttpOnly:", cookie.HttpOnly)
+    fmt.Println("Secure:", cookie.Secure)
+    fmt.Println("SameSite:", cookie.SameSite)
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying cookies to a small project.
+```bash
+go run cookie-struct.go
+```
+
+Expected output:
+
+```text
+Name: username
+Value: siam
+Path: /
+HttpOnly: true
+Secure: true
+SameSite: 2
+```
+
+The numeric value printed for `SameSite` represents a Go constant. In application code, use the named constants instead of relying on numeric values.
+
+---
+
+## 3. Setting Cookies with http.SetCookie
+
+To send a cookie from a Go HTTP handler, use `http.SetCookie`.
+
+Its signature is:
+
+```go
+func SetCookie(w ResponseWriter, cookie *Cookie)
+```
+
+The function writes the appropriate `Set-Cookie` response header. It handles cookie formatting and escaping according to Go's HTTP implementation.
+
+### Basic Cookie Example
+
+Create a file named `set-cookie.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "time"
+)
+
+func homeHandler(w http.ResponseWriter, r *http.Request) {
+    cookie := &http.Cookie{
+        Name:     "theme",
+        Value:    "dark",
+        Path:     "/",
+        Expires:  time.Now().Add(24 * time.Hour),
+        HttpOnly: true,
+        Secure:   true,
+        SameSite: http.SameSiteLaxMode,
+    }
+
+    http.SetCookie(w, cookie)
+
+    fmt.Fprintln(w, "Cookie has been set.")
+}
+
+func main() {
+    mux := http.NewServeMux()
+    mux.HandleFunc("GET /", homeHandler)
+
+    server := &http.Server{
+        Addr:    ":8080",
+        Handler: mux,
+    }
+
+    fmt.Println("Server running at http://localhost:8080")
+    server.ListenAndServe()
+}
+```
+
+Run:
+
+```bash
+go run set-cookie.go
+```
+
+Open:
+
+```text
+http://localhost:8080
+```
+
+Expected browser response:
+
+```text
+Cookie has been set.
+```
+
+You can inspect the response headers in your browser's developer tools. Look for a `Set-Cookie` header containing the cookie name, value, and attributes.
+
+Important: This example sets `Secure: true`, so a normal browser will not send the cookie over plain HTTP. For local testing over HTTP, temporarily set `Secure: false`. In production, use HTTPS and enable the `Secure` attribute.
+
+### Multiple Cookies
+
+A response can set multiple cookies. Call `http.SetCookie` separately for each cookie.
+
+```go
+func setPreferences(w http.ResponseWriter, r *http.Request) {
+    theme := &http.Cookie{
+        Name:  "theme",
+        Value: "dark",
+        Path:  "/",
+    }
+
+    language := &http.Cookie{
+        Name:  "language",
+        Value: "en",
+        Path:  "/",
+    }
+
+    http.SetCookie(w, theme)
+    http.SetCookie(w, language)
+
+    w.Write([]byte("Preferences saved."))
+}
+```
+
+Each call produces a separate `Set-Cookie` header. This is important because `Set-Cookie` headers must not be combined into one comma-separated value.
+
+---
+
+## 4. Reading Cookies with r.Cookie
+
+When a browser sends cookies, Go makes them available through the incoming `http.Request`.
+
+Use:
+
+```go
+cookie, err := r.Cookie("theme")
+```
+
+The method searches for a cookie with the requested name. It returns the cookie and a nil error when it finds one.
+
+If the cookie does not exist, Go returns `http.ErrNoCookie`.
+
+### Basic Cookie Reading Example
+
+Create a file named `read-cookie.go`:
+
+```go
+package main
+
+import (
+    "errors"
+    "fmt"
+    "net/http"
+)
+
+func themeHandler(w http.ResponseWriter, r *http.Request) {
+    cookie, err := r.Cookie("theme")
+
+    if errors.Is(err, http.ErrNoCookie) {
+        http.Error(w, "Theme cookie not found", http.StatusNotFound)
+        return
+    }
+
+    if err != nil {
+        http.Error(w, "Could not read cookie", http.StatusBadRequest)
+        return
+    }
+
+    fmt.Fprintf(w, "Selected theme: %s\n", cookie.Value)
+}
+
+func main() {
+    mux := http.NewServeMux()
+    mux.HandleFunc("GET /theme", themeHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run read-cookie.go
+```
+
+Visit:
+
+```text
+http://localhost:8080/theme
+```
+
+Expected output when the cookie is missing:
+
+```text
+Theme cookie not found
+```
+
+You can test the handler with a browser after setting a theme cookie, or send one manually with curl:
+
+```bash
+curl -i --cookie "theme=dark" http://localhost:8080/theme
+```
+
+Expected response body:
+
+```text
+Selected theme: dark
+```
+
+### Understanding http.ErrNoCookie
+
+`http.ErrNoCookie` is a specific error indicating that the requested cookie was not found.
+
+Use `errors.Is` to check for it:
+
+```go
+cookie, err := r.Cookie("session_id")
+
+if errors.Is(err, http.ErrNoCookie) {
+    // No session cookie was provided.
+    return
+}
+
+if err != nil {
+    // Another cookie parsing error occurred.
+    return
+}
+
+fmt.Println(cookie.Value)
+```
+
+Do not assume that every error means the cookie is missing. Handle missing cookies separately from other errors.
+
+### Reading All Cookies
+
+If you need every cookie sent with a request, use `r.Cookies()`.
+
+```go
+func allCookiesHandler(w http.ResponseWriter, r *http.Request) {
+    cookies := r.Cookies()
+
+    for _, cookie := range cookies {
+        fmt.Fprintf(w, "%s = %s\n", cookie.Name, cookie.Value)
+    }
+}
+```
+
+This is useful when an application needs to inspect several cookies. Avoid printing sensitive cookie values in production logs.
+
+---
+
+## 5. Cookie Attributes: Path and Domain
+
+Cookie attributes determine where a browser stores a cookie and which requests include it.
+
+Two important attributes are `Path` and `Domain`.
+
+### Path
+
+The `Path` attribute defines the URL path scope of a cookie.
+
+For example:
+
+```go
+cookie := &http.Cookie{
+    Name:  "admin_session",
+    Value: "abc123",
+    Path:  "/admin",
+}
+```
+
+The browser sends this cookie for matching paths under `/admin`, such as:
+
+```text
+/admin
+/admin/dashboard
+/admin/settings
+```
+
+It does not normally send it for unrelated paths such as:
+
+```text
+/shop
+/profile
+```
+
+If you want a cookie to be available throughout the website, use:
+
+```go
+Path: "/",
+```
+
+A cookie with `Path: "/"` can be sent to matching paths across the site.
+
+### Domain
+
+The `Domain` attribute controls which domain or subdomains can receive a cookie.
+
+For example:
+
+```go
+cookie := &http.Cookie{
+    Name:   "session_id",
+    Value:  "abc123",
+    Path:   "/",
+    Domain: "example.com",
+}
+```
+
+This allows the cookie to be sent to the domain and its eligible subdomains, subject to browser rules.
+
+If you omit `Domain`, the browser treats the cookie as host-only. It will be sent only to the host that set it, rather than automatically being shared with subdomains.
+
+Use the narrowest possible domain scope. Do not set a broad domain unless sharing the cookie across subdomains is genuinely necessary.
+
+### Example: Path and Domain
+
+```go
+cookie := &http.Cookie{
+    Name:   "preferences",
+    Value:  "compact",
+    Path:   "/",
+    Domain: "example.com",
+}
+```
+
+This cookie is intended for the website's root path and the specified domain scope.
+
+For local development, avoid setting a production domain such as `example.com`. Let the browser use the current host instead.
+
+---
+
+## 6. Cookie Expiration: Expires and MaxAge
+
+Cookies can have different lifetimes. Some should disappear when the browser session ends, while others should remain available for a specific period.
+
+Go provides two important fields for controlling cookie lifetime: `Expires` and `MaxAge`.
+
+### Expires
+
+`Expires` specifies an absolute expiration date and time.
+
+```go
+cookie := &http.Cookie{
+    Name:    "remember_me",
+    Value:   "yes",
+    Path:    "/",
+    Expires: time.Now().Add(7 * 24 * time.Hour),
+}
+```
+
+This cookie is intended to expire seven days after it is created.
+
+The value must be a `time.Time`. Go formats it when creating the response header.
+
+### MaxAge
+
+`MaxAge` specifies the cookie's lifetime in seconds.
+
+```go
+cookie := &http.Cookie{
+    Name:   "remember_me",
+    Value:  "yes",
+    Path:   "/",
+    MaxAge: 3600,
+}
+```
+
+The cookie is intended to remain valid for one hour.
+
+The `MaxAge` field has three important cases:
+
+- A positive value specifies the maximum lifetime in seconds.
+- Zero means no explicit `Max-Age` attribute is sent.
+- A negative value tells the browser to delete the cookie immediately.
+
+### Expires vs MaxAge
+
+`Expires` uses an absolute date and time. `MaxAge` uses a relative number of seconds.
+
+When both are provided, browsers generally use `Max-Age` when deciding the lifetime. Setting both can improve compatibility with older clients.
+
+Example:
+
+```go
+cookie := &http.Cookie{
+    Name:    "session_id",
+    Value:   "abc123",
+    Path:    "/",
+    Expires: time.Now().Add(30 * time.Minute),
+    MaxAge:  1800,
+}
+```
+
+Both attributes describe a lifetime of approximately thirty minutes.
+
+### Session Cookies
+
+A session cookie is a cookie without a persistent expiration time. Browsers generally remove it when the browsing session ends.
+
+Example:
+
+```go
+cookie := &http.Cookie{
+    Name:     "temporary",
+    Value:    "active",
+    Path:     "/",
+    HttpOnly: true,
+}
+```
+
+Browser behavior around session restoration can vary. Do not treat a session cookie as a guaranteed way to remove authentication state at a particular time.
+
+---
+
+## 7. HttpOnly and Secure
+
+Cookies can contain sensitive information, especially when they are used for authentication. Two important attributes help reduce the risk of exposing those values.
+
+### HttpOnly
+
+The `HttpOnly` attribute prevents JavaScript running in the browser from accessing the cookie through APIs such as `document.cookie`.
+
+Example:
+
+```go
+cookie := &http.Cookie{
+    Name:     "session_id",
+    Value:    "abc123",
+    Path:     "/",
+    HttpOnly: true,
+}
+```
+
+The browser can still send the cookie automatically with matching HTTP requests. The attribute only restricts access through browser scripting APIs.
+
+This helps reduce the risk of JavaScript stealing session cookies through certain cross-site scripting attacks. However, it does not prevent an attacker from performing actions through a vulnerable page.
+
+### Secure
+
+The `Secure` attribute tells the browser to send the cookie only over secure connections, normally HTTPS.
+
+```go
+cookie := &http.Cookie{
+    Name:     "session_id",
+    Value:    "abc123",
+    Path:     "/",
+    Secure:   true,
+    HttpOnly: true,
+}
+```
+
+Without `Secure`, a cookie may be sent over an unencrypted HTTP connection if the other cookie rules match. That can expose sensitive information to network attackers.
+
+For production authentication cookies, use HTTPS and enable `Secure`.
+
+### Recommended Authentication Cookie Settings
+
+A typical production session cookie might look like this:
+
+```go
+cookie := &http.Cookie{
+    Name:     "session_id",
+    Value:    "random-session-token",
+    Path:     "/",
+    HttpOnly: true,
+    Secure:   true,
+    SameSite: http.SameSiteLaxMode,
+    MaxAge:   1800,
+}
+```
+
+The session value should be a cryptographically secure, unpredictable identifier. The server should store and validate the associated session separately.
+
+Never put a plain-text password or other unnecessary sensitive information in a cookie.
+
+---
+
+## 8. SameSite: Lax, Strict, and None
+
+The `SameSite` attribute controls whether a browser sends a cookie with requests that originate from a different site.
+
+It is an important defense against some cross-site request forgery attacks, commonly called CSRF.
+
+Go provides named constants for the main SameSite modes.
+
+### SameSite Lax
+
+Use:
+
+```go
+SameSite: http.SameSiteLaxMode,
+```
+
+Lax allows cookies in same-site requests and generally permits cookies on top-level cross-site navigations using safe methods such as GET.
+
+For example, a user following a normal link from another website to your website can generally send a Lax cookie with that navigation.
+
+This is a common default for ordinary session cookies.
+
+### SameSite Strict
+
+Use:
+
+```go
+SameSite: http.SameSiteStrictMode,
+```
+
+Strict provides a stronger restriction. The browser generally does not send the cookie with cross-site requests, including many navigations originating from another site.
+
+This can improve protection for sensitive areas, but it may affect user experience. A user arriving from an external link might not have their existing session cookie included in that initial request.
+
+### SameSite None
+
+Use:
+
+```go
+SameSite: http.SameSiteNoneMode,
+```
+
+None allows the cookie to be sent in cross-site contexts when other browser rules permit it.
+
+This may be necessary for certain embedded applications or cross-site authentication workflows.
+
+Modern browsers require cookies using `SameSite=None` to also use `Secure`. Therefore, configure it with HTTPS:
+
+```go
+cookie := &http.Cookie{
+    Name:     "embedded_session",
+    Value:    "abc123",
+    Path:     "/",
+    HttpOnly: true,
+    Secure:   true,
+    SameSite: http.SameSiteNoneMode,
+}
+```
+
+### Comparing SameSite Modes
+
+| Mode | Cross-site behavior | Common use |
+|---|---|---|
+| Lax | Allows certain top-level safe navigations. | General website sessions. |
+| Strict | Blocks cookies in most cross-site contexts. | More restrictive session behavior. |
+| None | Allows cross-site sending when other rules permit. | Cross-site integrations and embedded workflows. |
+
+SameSite is not a complete replacement for CSRF protection. Applications should still use appropriate CSRF tokens or other defenses when their authentication and request architecture requires them.
+
+---
+
+## 9. Building a Session-Cookie Login and Logout Flow
+
+Now combine the concepts into a small login system.
+
+A session-based login flow usually works like this:
+
+1. A user submits login credentials.
+2. The server validates those credentials.
+3. The server creates a random session identifier.
+4. The server stores the session on the server side.
+5. The server sends the session identifier as an `HttpOnly` cookie.
+6. The browser includes the cookie with future matching requests.
+7. The server checks the session identifier before allowing access.
+8. When the user logs out, the server invalidates the session and deletes the browser cookie.
+
+The browser stores only the session identifier. The actual session data stays on the server.
+
+### Generating a Secure Session Identifier
+
+Use Go's `crypto/rand` package to generate unpredictable session identifiers.
+
+Do not use `math/rand` for authentication tokens.
+
+```go
+package main
+
+import (
+    "crypto/rand"
+    "encoding/hex"
+)
+
+func newSessionID() (string, error) {
+    bytes := make([]byte, 32)
+
+    if _, err := rand.Read(bytes); err != nil {
+        return "", err
+    }
+
+    return hex.EncodeToString(bytes), nil
+}
+```
+
+The function generates 32 random bytes and converts them into a hexadecimal string. This creates a 64-character identifier.
+
+### Complete Login, Dashboard, and Logout Example
+
+Create a file named `session-cookie.go`:
+
+```go
+package main
+
+import (
+    "crypto/rand"
+    "encoding/hex"
+    "errors"
+    "fmt"
+    "net/http"
+    "sync"
+)
+
+type Session struct {
+    Username string
+}
+
+type SessionStore struct {
+    mu       sync.RWMutex
+    sessions map[string]Session
+}
+
+func newSessionStore() *SessionStore {
+    return &SessionStore{
+        sessions: make(map[string]Session),
+    }
+}
+
+func (s *SessionStore) Create(
+    username string,
+) (string, error) {
+    tokenBytes := make([]byte, 32)
+
+    if _, err := rand.Read(tokenBytes); err != nil {
+        return "", err
+    }
+
+    token := hex.EncodeToString(tokenBytes)
+
+    s.mu.Lock()
+    s.sessions[token] = Session{
+        Username: username,
+    }
+    s.mu.Unlock()
+
+    return token, nil
+}
+
+func (s *SessionStore) Get(
+    token string,
+) (Session, bool) {
+    s.mu.RLock()
+    defer s.mu.RUnlock()
+
+    session, exists := s.sessions[token]
+
+    return session, exists
+}
+
+func (s *SessionStore) Delete(token string) {
+    s.mu.Lock()
+    defer s.mu.Unlock()
+
+    delete(s.sessions, token)
+}
+
+func setSessionCookie(
+    w http.ResponseWriter,
+    token string,
+) {
+    http.SetCookie(w, &http.Cookie{
+        Name:     "session_id",
+        Value:    token,
+        Path:     "/",
+        HttpOnly: true,
+        Secure:   false, // Enable true when using HTTPS.
+        SameSite: http.SameSiteLaxMode,
+    })
+}
+
+func clearSessionCookie(w http.ResponseWriter) {
+    http.SetCookie(w, &http.Cookie{
+        Name:     "session_id",
+        Value:    "",
+        Path:     "/",
+        HttpOnly: true,
+        Secure:   false, // Match the original cookie settings.
+        SameSite: http.SameSiteLaxMode,
+        MaxAge:   -1,
+    })
+}
+
+func loginHandler(
+    store *SessionStore,
+) http.HandlerFunc {
+    return func(w http.ResponseWriter, r *http.Request) {
+        username := r.FormValue("username")
+        password := r.FormValue("password")
+
+        // Demonstration only. Use real password hashing
+        // and account verification in a real application.
+        if username != "siam" || password != "secret" {
+            http.Error(
+                w,
+                "Invalid username or password",
+                http.StatusUnauthorized,
+            )
+            return
+        }
+
+        token, err := store.Create(username)
+        if err != nil {
+            http.Error(
+                w,
+                "Could not create session",
+                http.StatusInternalServerError,
+            )
+            return
+        }
+
+        setSessionCookie(w, token)
+
+        fmt.Fprintln(w, "Login successful.")
+    }
+}
+
+func dashboardHandler(
+    store *SessionStore,
+) http.HandlerFunc {
+    return func(w http.ResponseWriter, r *http.Request) {
+        cookie, err := r.Cookie("session_id")
+
+        if errors.Is(err, http.ErrNoCookie) {
+            http.Error(
+                w,
+                "Please log in first",
+                http.StatusUnauthorized,
+            )
+            return
+        }
+
+        if err != nil {
+            http.Error(
+                w,
+                "Invalid session cookie",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        session, exists := store.Get(cookie.Value)
+
+        if !exists {
+            clearSessionCookie(w)
+            http.Error(
+                w,
+                "Session expired or invalid",
+                http.StatusUnauthorized,
+            )
+            return
+        }
+
+        fmt.Fprintf(
+            w,
+            "Welcome to your dashboard, %s!\n",
+            session.Username,
+        )
+    }
+}
+
+func logoutHandler(
+    store *SessionStore,
+) http.HandlerFunc {
+    return func(w http.ResponseWriter, r *http.Request) {
+        cookie, err := r.Cookie("session_id")
+
+        if err == nil {
+            store.Delete(cookie.Value)
+        }
+
+        if err != nil && !errors.Is(err, http.ErrNoCookie) {
+            http.Error(
+                w,
+                "Invalid cookie",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        clearSessionCookie(w)
+
+        fmt.Fprintln(w, "You have been logged out.")
+    }
+}
+
+func main() {
+    store := newSessionStore()
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("POST /login", loginHandler(store))
+    mux.HandleFunc("GET /dashboard", dashboardHandler(store))
+    mux.HandleFunc("POST /logout", logoutHandler(store))
+
+    server := &http.Server{
+        Addr:    ":8080",
+        Handler: mux,
+    }
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    if err := server.ListenAndServe(); err != nil &&
+        !errors.Is(err, http.ErrServerClosed) {
+        fmt.Println("Server error:", err)
+    }
+}
+```
+
+Run:
+
+```bash
+go run session-cookie.go
+```
+
+Expected startup output:
+
+```text
+Server running at http://localhost:8080
+```
+
+### Test the Login Flow
+
+Use curl to submit the demonstration credentials and save the returned cookie in a cookie jar:
+
+```bash
+curl -i -c cookies.txt \
+  -X POST \
+  -d "username=siam&password=secret" \
+  http://localhost:8080/login
+```
+
+Expected response body:
+
+```text
+Login successful.
+```
+
+The `-c cookies.txt` option tells curl to save cookies received from the server.
+
+Now access the dashboard:
+
+```bash
+curl -b cookies.txt http://localhost:8080/dashboard
+```
+
+Expected output:
+
+```text
+Welcome to your dashboard, siam!
+```
+
+The `-b cookies.txt` option tells curl to send the saved cookies with the request.
+
+### Test Logout
+
+Send a logout request:
+
+```bash
+curl -i -b cookies.txt -c cookies.txt \
+  -X POST \
+  http://localhost:8080/logout
+```
+
+Expected response body:
+
+```text
+You have been logged out.
+```
+
+Try accessing the dashboard again:
+
+```bash
+curl -b cookies.txt http://localhost:8080/dashboard
+```
+
+Expected response:
+
+```text
+Please log in first
+```
+
+The server deletes the session from its store and instructs the browser to remove the cookie.
+
+### Important Production Limitations
+
+This example demonstrates the session lifecycle, but it is not a complete production authentication system.
+
+Before using this design in a real application:
+
+- Store users and sessions in a persistent database or suitable shared session store.
+- Hash passwords with a password-hashing algorithm such as Argon2id or bcrypt.
+- Use HTTPS and set `Secure: true`.
+- Add CSRF protection for state-changing requests.
+- Expire sessions on the server and periodically clean up old sessions.
+- Regenerate the session identifier after successful authentication or privilege changes.
+- Rate-limit login attempts.
+- Invalidate sessions when users change passwords or an administrator revokes access.
+- Avoid exposing session identifiers in logs, URLs, or error messages.
+
+The in-memory map in this example loses every session when the process restarts. It is also not shared between multiple application instances.
+
+---
+
+## 10. Deleting Cookies with MaxAge -1
+
+A server can tell a browser to delete a cookie by sending another cookie with the same name and matching scope, but with an expiration instruction.
+
+In Go, set `MaxAge` to `-1`.
+
+```go
+http.SetCookie(w, &http.Cookie{
+    Name:     "session_id",
+    Value:    "",
+    Path:     "/",
+    HttpOnly: true,
+    Secure:   true,
+    SameSite: http.SameSiteLaxMode,
+    MaxAge:   -1,
+})
+```
+
+The negative `MaxAge` tells the browser to delete the cookie immediately.
+
+### Why Must Path and Domain Match?
+
+Cookies are identified by their name, domain, and path scope. If the original cookie was created with a particular `Path` or `Domain`, the deletion cookie must use matching scope attributes.
+
+For example, if the original cookie used:
+
+```go
+Path: "/admin",
+```
+
+then deleting it with:
+
+```go
+Path: "/",
+```
+
+may create a different cookie rather than removing the original one.
+
+The same consideration applies to `Domain`. Use the same settings when clearing a cookie.
+
+### Example: Delete a Theme Cookie
+
+Create a file named `delete-cookie.go`:
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func setThemeHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    http.SetCookie(w, &http.Cookie{
+        Name:  "theme",
+        Value: "dark",
+        Path:  "/",
+    })
+
+    fmt.Fprintln(w, "Theme cookie created.")
+}
+
+func deleteThemeHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    http.SetCookie(w, &http.Cookie{
+        Name:   "theme",
+        Value:  "",
+        Path:   "/",
+        MaxAge: -1,
+    })
+
+    fmt.Fprintln(w, "Theme cookie deleted.")
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /set", setThemeHandler)
+    mux.HandleFunc("GET /delete", deleteThemeHandler)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run delete-cookie.go
+```
+
+Visit:
+
+```text
+http://localhost:8080/set
+```
+
+Expected output:
+
+```text
+Theme cookie created.
+```
+
+Then visit:
+
+```text
+http://localhost:8080/delete
+```
+
+Expected output:
+
+```text
+Theme cookie deleted.
+```
+
+Inspect the browser's cookie storage to verify that the cookie has been removed.
+
+### Deleting a Cookie vs Invalidating a Session
+
+Deleting a browser cookie does not automatically invalidate the corresponding server-side session.
+
+For example, a user might have copied a session identifier before logging out. If the server still accepts that identifier, it may remain usable.
+
+A proper logout operation should do both:
+
+1. Remove or invalidate the session on the server.
+2. Send a deletion cookie to the browser.
+
+This is why the earlier login/logout example deletes the session from the store before clearing the cookie.
+
+---
+
+## 11. Testing Cookie Behavior with httptest
+
+Go's `net/http/httptest` package makes it possible to test handlers without starting a real server.
+
+You can test whether a handler sets a cookie, whether the cookie has the expected attributes, and whether a handler reads an incoming cookie correctly.
+
+### Testing a Cookie-Setting Handler
+
+Create a file named `cookie_test.go`:
+
+```go
+package main
+
+import (
+    "net/http"
+    "net/http/httptest"
+    "testing"
+)
+
+func setCookieHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    http.SetCookie(w, &http.Cookie{
+        Name:     "session_id",
+        Value:    "test-token",
+        Path:     "/",
+        HttpOnly: true,
+        Secure:   true,
+        SameSite: http.SameSiteLaxMode,
+    })
+
+    w.WriteHeader(http.StatusOK)
+}
+
+func TestSetCookieHandler(t *testing.T) {
+    request := httptest.NewRequest(
+        http.MethodGet,
+        "/",
+        nil,
+    )
+
+    recorder := httptest.NewRecorder()
+
+    setCookieHandler(recorder, request)
+
+    response := recorder.Result()
+    defer response.Body.Close()
+
+    if response.StatusCode != http.StatusOK {
+        t.Fatalf(
+            "expected status %d, got %d",
+            http.StatusOK,
+            response.StatusCode,
+        )
+    }
+
+    cookies := response.Cookies()
+
+    if len(cookies) != 1 {
+        t.Fatalf(
+            "expected 1 cookie, got %d",
+            len(cookies),
+        )
+    }
+
+    cookie := cookies[0]
+
+    if cookie.Name != "session_id" {
+        t.Errorf(
+            "expected cookie name session_id, got %s",
+            cookie.Name,
+        )
+    }
+
+    if cookie.Value != "test-token" {
+        t.Errorf(
+            "expected test-token, got %s",
+            cookie.Value,
+        )
+    }
+
+    if !cookie.HttpOnly {
+        t.Error("expected HttpOnly to be true")
+    }
+
+    if !cookie.Secure {
+        t.Error("expected Secure to be true")
+    }
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestSetCookieHandler
+--- PASS: TestSetCookieHandler (0.00s)
+PASS
+ok      example/cookies
+```
+
+The exact package path and timing may differ depending on your project.
+
+### Testing a Handler That Reads a Cookie
+
+You can attach a cookie directly to a test request.
+
+```go
+func readCookieHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    cookie, err := r.Cookie("theme")
+
+    if err != nil {
+        http.Error(
+            w,
+            "Cookie missing",
+            http.StatusUnauthorized,
+        )
+        return
+    }
+
+    w.Write([]byte(cookie.Value))
+}
+
+func TestReadCookieHandler(t *testing.T) {
+    request := httptest.NewRequest(
+        http.MethodGet,
+        "/",
+        nil,
+    )
+
+    request.AddCookie(&http.Cookie{
+        Name:  "theme",
+        Value: "dark",
+    })
+
+    recorder := httptest.NewRecorder()
+
+    readCookieHandler(recorder, request)
+
+    if recorder.Code != http.StatusOK {
+        t.Fatalf(
+            "expected status 200, got %d",
+            recorder.Code,
+        )
+    }
+
+    if recorder.Body.String() != "dark" {
+        t.Fatalf(
+            "expected dark, got %q",
+            recorder.Body.String(),
+        )
+    }
+}
+```
+
+This test verifies that the handler can retrieve a cookie from an incoming request.
+
+---
+
+## 12. Common Mistakes
+
+### 1. Assuming Cookies Are Automatically Secure
+
+Cookies do not automatically use `HttpOnly`, `Secure`, or `SameSite` protections.
+
+Better approach: Explicitly configure these attributes for authentication cookies. Use HTTPS in production and choose an appropriate SameSite policy.
+
+### 2. Using Secure Cookies Over Plain HTTP During Local Testing
+
+A cookie with `Secure: true` is intended for HTTPS connections. If you test over ordinary localhost HTTP, the browser may not send it back.
+
+Better approach: Use HTTPS locally when testing production-like behavior, or temporarily disable `Secure` for isolated local development. Never disable it in production.
+
+### 3. Forgetting to Handle http.ErrNoCookie
+
+Calling `r.Cookie` does not guarantee that the requested cookie exists.
+
+Better approach: Check `errors.Is(err, http.ErrNoCookie)` and handle the missing-cookie case before accessing the cookie value.
+
+### 4. Storing Passwords in Cookies
+
+Cookies are stored by browsers and are sent with matching requests. Storing a plain-text password in one exposes sensitive credentials unnecessarily.
+
+Better approach: Store only a random session identifier in the authentication cookie. Keep authentication data on the server.
+
+### 5. Thinking HttpOnly Prevents Every JavaScript Attack
+
+`HttpOnly` prevents JavaScript from reading a cookie through browser scripting APIs. It does not stop malicious scripts from making requests through a vulnerable page.
+
+Better approach: Prevent cross-site scripting with output encoding, input handling, and an appropriate Content Security Policy. Use `HttpOnly` as one layer of defense.
+
+### 6. Deleting a Cookie with the Wrong Path
+
+A deletion cookie with a different `Path` may not remove the original cookie.
+
+Better approach: Match the original cookie's name, `Path`, and `Domain` when deleting it.
+
+### 7. Deleting the Cookie but Keeping the Server Session
+
+Removing the browser cookie does not necessarily invalidate the session on the server.
+
+Better approach: Delete or revoke the session in the server-side store and then send a deletion cookie.
+
+### 8. Treating SameSite as Complete CSRF Protection
+
+SameSite reduces some cross-site cookie-sending behavior, but it does not cover every CSRF scenario.
+
+Better approach: Use appropriate CSRF tokens and validate state-changing requests according to your application's security requirements.
+
+### 9. Trusting a Cookie Without Validating Its Value
+
+A browser can send arbitrary cookie values. A cookie name alone does not establish identity.
+
+Better approach: Validate the session identifier against the server-side session store and reject unknown, expired, or revoked sessions.
+
+### 10. Using an In-Memory Session Map in a Multi-Instance Production System
+
+An in-memory map exists only inside one running process. Another server instance cannot automatically access its sessions.
+
+Better approach: Use a shared session store or database when running multiple instances. Add expiration and cleanup policies for stored sessions.
+
+---
+
+## 13. Practice Exercises
+
+### Exercise 1: Create a Language Preference Cookie
+
+Build a handler that sets a cookie named `language`.
+
+Requirements:
+
+- Set its value to `en`.
+- Set its `Path` to `/`.
+- Give it a lifetime of seven days.
+- Read the cookie in another handler.
+- Display the selected language.
+- Return a suitable error response when the cookie does not exist.
+
+Expected behavior:
+
+```text
+Language preference saved.
+```
+
+After saving the cookie, the reading handler should return:
+
+```text
+Selected language: en
+```
+
+### Exercise 2: Build a Login Session
+
+Create a simple session-based login flow.
+
+Requirements:
+
+- Accept a username and password through a POST request.
+- Validate the demonstration credentials.
+- Generate a random session identifier using `crypto/rand`.
+- Store the session on the server.
+- Send the identifier in an `HttpOnly` cookie.
+- Require the cookie to access a protected dashboard.
+- Reject missing or invalid session identifiers.
+- Use a mutex if you store sessions in a shared Go map accessed by multiple handlers.
+
+Expected behavior:
+
+```text
+Login successful.
+Welcome to your dashboard, siam!
+```
+
+An unauthenticated dashboard request should return an unauthorized response.
+
+### Exercise 3: Implement Logout and Cookie Deletion
+
+Extend Exercise 2 with a logout handler.
+
+Requirements:
+
+- Read the session cookie.
+- Delete the corresponding server-side session.
+- Send a deletion cookie using `MaxAge: -1`.
+- Match the original cookie's `Path` and `Domain` settings.
+- Reject the old session identifier when the user tries to access the dashboard again.
+
+Expected behavior:
+
+```text
+You have been logged out.
+```
+
+After logout, the dashboard should reject the old session.
+
+### Solutions
+
+#### Solution 1: Language Preference Cookie
+
+```go
+package main
+
+import (
+    "errors"
+    "fmt"
+    "net/http"
+    "time"
+)
+
+func saveLanguage(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    http.SetCookie(w, &http.Cookie{
+        Name:    "language",
+        Value:   "en",
+        Path:    "/",
+        Expires: time.Now().Add(7 * 24 * time.Hour),
+    })
+
+    fmt.Fprintln(w, "Language preference saved.")
+}
+
+func readLanguage(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    cookie, err := r.Cookie("language")
+
+    if errors.Is(err, http.ErrNoCookie) {
+        http.Error(
+            w,
+            "Language preference not found",
+            http.StatusNotFound,
+        )
+        return
+    }
+
+    if err != nil {
+        http.Error(
+            w,
+            "Could not read language preference",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    fmt.Fprintf(
+        w,
+        "Selected language: %s\n",
+        cookie.Value,
+    )
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /save-language", saveLanguage)
+    mux.HandleFunc("GET /language", readLanguage)
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run solution1.go
+```
+
+First visit `/save-language`, then visit `/language`. The browser will send the saved preference with the second request.
+
+#### Solution 2: Login Session
+
+The following example demonstrates the central session operations. The full request handlers and session store are shown in Section 9.
+
+```go
+package main
+
+import (
+    "crypto/rand"
+    "encoding/hex"
+    "fmt"
+    "net/http"
+    "sync"
+)
+
+var (
+    mu       sync.RWMutex
+    sessions = make(map[string]string)
+)
+
+func createSession(username string) (string, error) {
+    bytes := make([]byte, 32)
+
+    if _, err := rand.Read(bytes); err != nil {
+        return "", err
+    }
+
+    token := hex.EncodeToString(bytes)
+
+    mu.Lock()
+    sessions[token] = username
+    mu.Unlock()
+
+    return token, nil
+}
+
+func login(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    username := r.FormValue("username")
+    password := r.FormValue("password")
+
+    if username != "siam" || password != "secret" {
+        http.Error(
+            w,
+            "Invalid credentials",
+            http.StatusUnauthorized,
+        )
+        return
+    }
+
+    token, err := createSession(username)
+
+    if err != nil {
+        http.Error(
+            w,
+            "Could not create session",
+            http.StatusInternalServerError,
+        )
+        return
+    }
+
+    http.SetCookie(w, &http.Cookie{
+        Name:     "session_id",
+        Value:    token,
+        Path:     "/",
+        HttpOnly: true,
+        SameSite: http.SameSiteLaxMode,
+    })
+
+    fmt.Fprintln(w, "Login successful.")
+}
+
+func dashboard(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    cookie, err := r.Cookie("session_id")
+
+    if err != nil {
+        http.Error(
+            w,
+            "Please log in first",
+            http.StatusUnauthorized,
+        )
+        return
+    }
+
+    mu.RLock()
+    username, exists := sessions[cookie.Value]
+    mu.RUnlock()
+
+    if !exists {
+        http.Error(
+            w,
+            "Invalid session",
+            http.StatusUnauthorized,
+        )
+        return
+    }
+
+    fmt.Fprintf(
+        w,
+        "Welcome to your dashboard, %s!\n",
+        username,
+    )
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("POST /login", login)
+    mux.HandleFunc("GET /dashboard", dashboard)
+
+    fmt.Println("Server running at http://localhost:8080")
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run solution2.go
+```
+
+Submit the demonstration credentials to `/login`, then use the returned cookie when requesting `/dashboard`.
+
+#### Solution 3: Logout and Cookie Deletion
+
+Add this handler to the session application:
+
+```go
+func logout(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    cookie, err := r.Cookie("session_id")
+
+    if err == nil {
+        mu.Lock()
+        delete(sessions, cookie.Value)
+        mu.Unlock()
+    }
+
+    if err != nil && err != http.ErrNoCookie {
+        http.Error(
+            w,
+            "Invalid cookie",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    http.SetCookie(w, &http.Cookie{
+        Name:     "session_id",
+        Value:    "",
+        Path:     "/",
+        HttpOnly: true,
+        SameSite: http.SameSiteLaxMode,
+        MaxAge:   -1,
+    })
+
+    fmt.Fprintln(w, "You have been logged out.")
+}
+```
+
+Register it in `main`:
+
+```go
+mux.HandleFunc("POST /logout", logout)
+```
+
+Run the application and test the sequence:
+
+1. Log in.
+2. Access the dashboard.
+3. Log out.
+4. Try accessing the dashboard with the old cookie.
+
+The old session should no longer be accepted because the server-side session was deleted.
+
+---
+
+## Summary
+
+- HTTP is stateless, so cookies help browsers and servers maintain information across requests.
+- A cookie contains a name, value, and optional attributes that control its behavior.
+- Use `http.Cookie` to define cookie values and settings.
+- Use `http.SetCookie` to send cookies from a Go HTTP handler.
+- Use `r.Cookie("name")` to read a specific cookie and handle `http.ErrNoCookie`.
+- Use `r.Cookies()` to retrieve all cookies sent with a request.
+- `Path` controls the URL path scope, while `Domain` controls the eligible domain scope.
+- `Expires` defines an absolute expiration time, while `MaxAge` defines a relative lifetime in seconds.
+- `HttpOnly` prevents JavaScript from reading a cookie through browser scripting APIs.
+- `Secure` restricts cookie sending to secure connections.
+- `SameSite` provides Lax, Strict, and None modes for controlling cross-site cookie behavior.
+- A session-cookie login flow should store session data on the server and send only a random session identifier to the browser.
+- Use `MaxAge: -1` to delete a cookie, matching its original `Path` and `Domain` settings.
+- Proper logout must invalidate the server-side session as well as clear the browser cookie.
+- Use `httptest` to test cookie creation, attributes, and reading without starting a real server.

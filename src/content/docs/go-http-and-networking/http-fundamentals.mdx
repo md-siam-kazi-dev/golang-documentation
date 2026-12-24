@@ -1,38 +1,2370 @@
 ---
 title: "HTTP Fundamentals"
-description: "Learn about http fundamentals in Go."
 order: 1
 section: "Go - HTTP & Networking"
-slug: "http-fundamentals"
+description: "Understand how HTTP enables communication between clients and servers through requests, responses, methods, status codes, URLs, and secure connections."
 ---
 
-HTTP Fundamentals is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+HTTP is like sending a letter to another person. You write a message, address it to the correct destination, send it through a delivery system, and wait for a reply. In web development, HTTP provides the rules that allow applications to communicate with servers, exchange information, and perform operations.
 
-## Overview
+Whenever you open a website, submit a login form, load an image, or request information from an API, HTTP is usually working behind the scenes. As a Go backend developer, understanding HTTP is essential because most web servers and REST APIs depend on it.
 
-HTTP Fundamentals fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Let's understand how HTTP works before building our first HTTP application in Go.
 
-## Key Concepts
+---
 
-- Understand the core idea behind http fundamentals.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is HTTP?
 
-## Example
+HTTP stands for Hypertext Transfer Protocol. It is an application-layer protocol that defines how clients and servers communicate over a network.
+
+A protocol is simply a set of agreed-upon rules. HTTP defines how a client should request information and how a server should respond.
+
+For example, imagine opening a website in your browser.
+
+1. You enter a website address.
+2. Your browser identifies the server it needs to contact.
+3. Your browser sends an HTTP request.
+4. The server receives and processes the request.
+5. The server sends an HTTP response.
+6. Your browser processes the response and displays the page.
+
+This communication happens whenever the browser needs something from the server.
+
+HTTP is not limited to websites. It is also commonly used by:
+
+- Mobile applications communicating with backend servers.
+- Frontend applications communicating with REST APIs.
+- Microservices exchanging information.
+- Payment systems processing transactions.
+- Applications downloading files or uploading images.
+- Third-party services providing API access.
+
+### Why Do We Need HTTP?
+
+Computers need a common way to exchange information.
+
+Without communication rules, a client and server would not know how to structure messages or interpret incoming data.
+
+HTTP solves this problem by defining:
+
+- How requests are structured.
+- How responses are structured.
+- Which methods describe the requested operation.
+- How servers communicate success or failure.
+- How information is transferred between applications.
+
+HTTP gives different programming languages and platforms a shared communication standard.
+
+A frontend written in JavaScript can communicate with a backend written in Go because both understand HTTP.
+
+### HTTP Is an Application-Layer Protocol
+
+HTTP operates at the application layer.
+
+It uses lower-level networking protocols to transfer information between machines.
+
+Traditionally, HTTP/1.1 and HTTP/2 use TCP as their transport protocol. HTTP/3 uses QUIC, which operates over UDP.
+
+You do not need to manage these transport details manually when using Go's standard HTTP package.
+
+Go handles much of the networking complexity for you.
+
+---
+
+## 2. Understanding Clients and Servers
+
+HTTP communication involves two important roles: the client and the server.
+
+### What Is a Client?
+
+A client is an application that sends requests to another application.
+
+The client usually initiates communication.
+
+Common examples include:
+
+- Google Chrome.
+- Firefox.
+- Mobile applications.
+- React applications.
+- Next.js applications.
+- Command-line HTTP tools.
+- Other backend services.
+
+When you visit a website, your browser acts as an HTTP client.
+
+When a Go application sends a request to an external API, that Go application also acts as an HTTP client.
+
+A client does not have to be a browser. Any application that sends HTTP requests can act as a client.
+
+### What Is a Server?
+
+A server is an application that listens for incoming requests and sends responses.
+
+It receives requests, determines what the client wants, performs the required operations, and returns a response.
+
+For example, an e-commerce backend might:
+
+- Return a list of products.
+- Create a new customer account.
+- Authenticate a user.
+- Update an order.
+- Delete an item from a shopping cart.
+
+A Go application can become an HTTP server using the standard library package called `net/http`.
+
+### Client and Server Relationship
+
+Consider a simple application that displays a user's profile.
+
+The communication looks like this:
+
+1. The frontend sends a request to the backend.
+2. The backend receives the request.
+3. The backend retrieves the user's information.
+4. The backend prepares a response.
+5. The frontend receives the response.
+6. The frontend displays the user's profile.
+
+The frontend is the client, and the backend is the server.
+
+The roles depend on the communication being performed. A backend service can act as a server for incoming requests and as a client when requesting information from another service.
+
+### A Simple Real-World Example
+
+Imagine a restaurant.
+
+- Customer: Client.
+- Restaurant kitchen: Server.
+- Order: HTTP request.
+- Prepared food: HTTP response.
+- Menu: Available operations or resources.
+
+The customer asks for something, the restaurant processes the order, and the customer receives the result.
+
+Similarly, a client requests a resource, and a server responds with the requested information or an appropriate error.
+
+---
+
+## 3. Understanding the HTTP Request-Response Cycle
+
+The request-response cycle is the central concept behind HTTP.
+
+A client sends a request, and a server returns a response.
+
+Let's examine the process step by step.
+
+### Step 1: The Client Identifies the Server
+
+The client needs to know where the server is located.
+
+It uses a URL such as:
+
+`https://api.example.com/users`
+
+The client identifies the destination hostname and the resource it wants to access.
+
+DNS can translate the hostname into an IP address so the client can locate the server.
+
+### Step 2: The Client Establishes a Connection
+
+The client establishes the necessary network connection.
+
+For HTTP/1.1 and HTTP/2, this normally involves establishing a TCP connection. HTTPS additionally requires a TLS handshake to establish an encrypted connection.
+
+HTTP/3 uses QUIC instead of TCP and establishes its connection differently.
+
+The details depend on the HTTP version and transport protocol.
+
+### Step 3: The Client Sends an HTTP Request
+
+The client sends a request containing information about what it wants.
+
+An HTTP request can contain:
+
+- HTTP method.
+- Request URL or path.
+- HTTP headers.
+- Optional request body.
+
+For example:
+
+```http
+GET /users/10 HTTP/1.1
+Host: api.example.com
+Accept: application/json
+```
+
+This request asks the server for information about a user.
+
+### Step 4: The Server Receives the Request
+
+The server listens for incoming HTTP requests.
+
+When a request arrives, the HTTP server parses the request and makes its information available to the application.
+
+A Go server can access information such as:
+
+- Request method.
+- Request URL.
+- Request headers.
+- Request body.
+- Query parameters.
+
+The application uses this information to decide what should happen next.
+
+### Step 5: The Server Processes the Request
+
+The server performs the requested operation.
+
+For example, when requesting a user profile, the backend might:
+
+1. Validate the requested user ID.
+2. Query the database.
+3. Retrieve the user record.
+4. Convert the information into JSON.
+5. Prepare the response.
+
+The server might also encounter an error.
+
+For example, the requested user might not exist.
+
+### Step 6: The Server Sends an HTTP Response
+
+The server returns an HTTP response.
+
+A response contains:
+
+- HTTP status code.
+- Response headers.
+- Optional response body.
+
+Example:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"id":10,"name":"Siam"}
+```
+
+The status code indicates that the request was successful.
+
+The response body contains the requested information.
+
+### Step 7: The Client Processes the Response
+
+The client receives the response and checks its status code and headers.
+
+If the response contains JSON, the frontend can parse the JSON and use the information.
+
+If the response indicates an error, the frontend can display an appropriate message.
+
+For example, a frontend might show a login error when the server responds with an authentication failure.
+
+### Complete Request-Response Flow
+
+```text
+CLIENT
+|
+| 1. Identify server
+|
+| 2. Establish connection
+|
+| 3. Send HTTP request
+|---------------------------->
+|
+SERVER
+|
+| 4. Receive request
+|
+| 5. Process request
+|
+| 6. Prepare response
+|
+|<----------------------------
+|
+| 7. Receive HTTP response
+|
+| 8. Process response
+|
+CLIENT
+```
+
+### Important Things to Understand
+
+- The client normally initiates an HTTP request.
+- The server processes the request.
+- The server returns an HTTP response.
+- The response contains a status code.
+- The response body is optional.
+- The request body is also optional.
+- HTTP communication does not require the client and server to use the same programming language.
+
+This request-response model is the foundation of REST APIs and most traditional web applications.
+
+---
+
+## 4. Understanding HTTP Methods
+
+HTTP methods describe the intended operation of a request.
+
+They help the server understand what the client wants to do with a resource.
+
+For example, requesting a user and creating a user are different operations.
+
+HTTP provides different methods for these purposes.
+
+The five important methods you should understand initially are:
+
+- GET
+- POST
+- PUT
+- PATCH
+- DELETE
+
+### GET
+
+GET is used to retrieve information from a server.
+
+It is commonly used when you want to read data without intentionally changing server-side state.
+
+Example:
+
+```http
+GET /users HTTP/1.1
+Host: api.example.com
+```
+
+This request asks the server to return a list of users.
+
+Another example:
+
+```http
+GET /users/10 HTTP/1.1
+Host: api.example.com
+```
+
+This request asks for information about a specific user.
+
+Common use cases:
+
+- Getting all products.
+- Getting a user's profile.
+- Retrieving an order.
+- Fetching dashboard statistics.
+- Searching for available items.
+
+GET requests are generally safe and can be cached under appropriate conditions.
+
+A GET request should not be used to perform operations such as deleting a user or transferring money.
+
+### POST
+
+POST is commonly used to submit information to a server or create a resource.
+
+The request usually contains a body with the information being submitted.
+
+Example:
+
+```http
+POST /users HTTP/1.1
+Host: api.example.com
+Content-Type: application/json
+
+{"name":"Siam","email":"siam@example.com"}
+```
+
+The server receives the information and may create a new user.
+
+Common use cases:
+
+- Creating a user account.
+- Submitting a login form.
+- Creating a new product.
+- Placing an order.
+- Uploading information.
+
+POST is not inherently idempotent. Repeating the same request can create multiple resources unless the application implements duplicate protection or idempotency handling.
+
+### PUT
+
+PUT is used to create or replace the state of a resource at a specified URL.
+
+In typical REST APIs, PUT replaces the resource representation with the supplied information.
+
+Example:
+
+```http
+PUT /users/10 HTTP/1.1
+Host: api.example.com
+Content-Type: application/json
+
+{"name":"Siam Ahmed","email":"siam@example.com"}
+```
+
+This request asks the server to replace the specified user's representation with the supplied information.
+
+Common use cases:
+
+- Replacing a user's profile.
+- Replacing product information.
+- Updating a complete resource representation.
+
+A successful PUT request should have the same intended effect when repeated with the same request.
+
+PUT is generally idempotent.
+
+### PATCH
+
+PATCH is used to apply partial modifications to an existing resource.
+
+Unlike a typical PUT operation, PATCH does not require replacing the entire resource representation.
+
+Example:
+
+```http
+PATCH /users/10 HTTP/1.1
+Host: api.example.com
+Content-Type: application/json
+
+{"name":"Siam Ahmed"}
+```
+
+This request changes the user's name without requiring the client to submit every other user field.
+
+Common use cases:
+
+- Updating a username.
+- Changing an account status.
+- Updating a product price.
+- Modifying a shipping address.
+
+PATCH is not automatically idempotent. Its behavior depends on the patch operation and how the server implements it.
+
+### DELETE
+
+DELETE is used to request the removal of a resource.
+
+Example:
+
+```http
+DELETE /users/10 HTTP/1.1
+Host: api.example.com
+```
+
+This request asks the server to delete the user with ID 10.
+
+Common use cases:
+
+- Deleting a user account.
+- Removing a product.
+- Deleting an order.
+- Removing an item from a collection.
+
+DELETE is generally idempotent in HTTP semantics.
+
+This means repeating the same DELETE request should have the same intended final effect, even if the response status differs between attempts.
+
+### HTTP Methods Comparison
+
+| Method | Main purpose | Typical operation |
+|---|---|---|
+| GET | Retrieve data | Read a user |
+| POST | Submit or create | Create a user |
+| PUT | Replace a resource | Replace a profile |
+| PATCH | Partially modify | Change a username |
+| DELETE | Remove a resource | Delete a user |
+
+### Safe and Idempotent Methods
+
+Two important HTTP concepts are safety and idempotency.
+
+**Safe methods**
+
+A safe method is intended to retrieve information without requesting a state-changing operation.
+
+GET is the most commonly used safe method.
+
+**Idempotent methods**
+
+An idempotent method has the same intended effect on server state when performed multiple times with the same request.
+
+For example, deleting the same resource repeatedly should not keep changing the final server state after the first successful deletion.
+
+Common idempotent methods include:
+
+- GET
+- PUT
+- DELETE
+- HEAD
+- OPTIONS
+
+POST is generally not idempotent.
+
+PATCH may or may not be idempotent, depending on the operation.
+
+Understanding these concepts becomes important when designing reliable APIs, retry mechanisms, and payment systems.
+
+---
+
+## 5. Understanding HTTP Status Codes
+
+An HTTP status code is a three-digit number included in the server's response.
+
+It tells the client what happened when the server processed the request.
+
+For example, when you successfully retrieve a user, the server might return status code 200.
+
+When the requested user does not exist, the server might return 404.
+
+HTTP status codes are divided into five classes.
+
+### 2xx - Successful Responses
+
+The 2xx class indicates that the request was successfully received, understood, and accepted.
+
+Common status codes include:
+
+**200 OK**
+
+The request was successful.
+
+Example:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"message":"Request successful"}
+```
+
+Common uses:
+
+- Successfully retrieving users.
+- Successfully retrieving products.
+- Successfully completing an operation.
+
+**201 Created**
+
+The request successfully created a resource.
+
+Example:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json
+
+{"id":101,"name":"New Product"}
+```
+
+Common uses:
+
+- Creating a user.
+- Creating a product.
+- Creating an order.
+
+**204 No Content**
+
+The request was successful, but the server has no response body to send.
+
+This is commonly used after a successful DELETE operation.
+
+### 3xx - Redirection Responses
+
+The 3xx class indicates that additional action is needed to complete the request, often because the requested resource has moved or another URL should be used.
+
+Common status codes include:
+
+**301 Moved Permanently**
+
+The resource has permanently moved to another URL.
+
+Example:
+
+```http
+HTTP/1.1 301 Moved Permanently
+Location: https://example.com/new-page
+```
+
+The Location header identifies the new destination.
+
+Common uses:
+
+- Moving a website to a new domain.
+- Permanently changing a page URL.
+- Redirecting HTTP traffic to HTTPS.
+
+**302 Found**
+
+The requested resource is temporarily available at another URL.
+
+The original URL has not necessarily changed permanently.
+
+**304 Not Modified**
+
+The resource has not changed since the client's cached version.
+
+The client can reuse its cached copy instead of downloading the complete resource again.
+
+### 4xx - Client Error Responses
+
+The 4xx class indicates that something is wrong with the request or the client's ability to access the requested resource.
+
+Common status codes include:
+
+**400 Bad Request**
+
+The server cannot process the request because the request is invalid.
+
+Example:
+
+```json
+{"error":"Invalid request body"}
+```
+
+Common causes:
+
+- Invalid JSON.
+- Missing required fields.
+- Incorrect parameter formats.
+- Invalid request structure.
+
+**401 Unauthorized**
+
+The request lacks valid authentication credentials.
+
+For example, a user tries to access a protected endpoint without providing a valid authentication token.
+
+Despite the name, 401 generally means authentication is required or has failed.
+
+**403 Forbidden**
+
+The server understands the request but refuses to authorize it.
+
+For example, a normal user attempts to access an administrator-only endpoint.
+
+The difference between 401 and 403 is important:
+
+- 401: Valid authentication is missing or unavailable.
+- 403: The request is understood, but access is not permitted.
+
+**404 Not Found**
+
+The requested resource does not exist or the server does not provide the requested resource.
+
+Example:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+Common situations:
+
+- A user ID does not exist.
+- A product URL is incorrect.
+- An API endpoint is unavailable.
+
+Other useful 4xx codes include:
+
+- 405 Method Not Allowed: The endpoint does not support the requested HTTP method.
+- 409 Conflict: The request conflicts with the current resource state.
+- 422 Unprocessable Content: The request content is understood but cannot be processed according to the application's rules.
+- 429 Too Many Requests: The client has sent too many requests within a specified period.
+
+### 5xx - Server Error Responses
+
+The 5xx class indicates that the server failed to fulfill an apparently valid request.
+
+Common status codes include:
+
+**500 Internal Server Error**
+
+A general server-side error occurred.
+
+Example:
+
+```http
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+
+{"error":"Internal server error"}
+```
+
+Possible causes:
+
+- An unexpected application panic.
+- An unhandled error.
+- A programming bug.
+- An unexpected database failure.
+
+**502 Bad Gateway**
+
+A server acting as a gateway or proxy received an invalid response from an upstream server.
+
+**503 Service Unavailable**
+
+The server is temporarily unable to handle requests.
+
+Possible causes include maintenance or temporary overload.
+
+**504 Gateway Timeout**
+
+A gateway or proxy did not receive a timely response from an upstream server.
+
+### Status Code Classes Summary
+
+| Class | Meaning | Example |
+|---|---|---|
+| 1xx | Informational | 100 Continue |
+| 2xx | Success | 200 OK |
+| 3xx | Redirection | 301 Moved Permanently |
+| 4xx | Client error | 404 Not Found |
+| 5xx | Server error | 500 Internal Server Error |
+
+### How Should You Choose a Status Code?
+
+Choosing an appropriate status code helps clients understand the result of an operation.
+
+For example, consider a user registration API.
+
+- Successful registration: 201 Created.
+- Invalid email format: 400 Bad Request.
+- Existing email conflicts with registration: 409 Conflict.
+- Unexpected database failure: 500 Internal Server Error.
+
+Do not return 200 for every situation.
+
+A meaningful status code makes your API easier to understand, debug, and integrate with frontend applications.
+
+---
+
+## 6. Understanding the Parts of a URL
+
+URL stands for Uniform Resource Locator.
+
+A URL identifies the location of a resource on a network and provides information about how to access it.
+
+Consider this example:
+
+`https://api.example.com:8080/users/10?include=orders&active=true#profile`
+
+A URL contains several possible components.
+
+### 1. Scheme
+
+`https`
+
+The scheme identifies the protocol used to access the resource.
+
+Common examples:
+
+- http
+- https
+
+The scheme tells the client whether to use HTTP or HTTPS.
+
+### 2. Hostname
+
+`api.example.com`
+
+The hostname identifies the server's network name.
+
+DNS can resolve this hostname to an IP address.
+
+Examples:
+
+- example.com
+- api.example.com
+- localhost
+
+### 3. Port
+
+`8080`
+
+The port identifies the network service endpoint on the destination machine.
+
+Common default ports include:
+
+- HTTP: 80
+- HTTPS: 443
+
+When a URL uses the default port, it is commonly omitted.
+
+For example:
+
+`https://example.com`
+
+Normally uses port 443.
+
+A Go development server frequently uses port 8080.
+
+### 4. Path
+
+`/users/10`
+
+The path identifies the resource or endpoint being requested.
+
+In a REST API, paths often represent resources.
+
+Examples:
+
+- `/users`
+- `/products`
+- `/orders/100`
+- `/users/10/profile`
+
+The server uses the path to determine which resource or handler should process the request.
+
+### 5. Query Parameters
+
+`?include=orders&active=true`
+
+Query parameters provide additional information to the server.
+
+The first query parameter begins with a question mark.
+
+Additional parameters are separated using an ampersand.
+
+Example:
+
+`/products?category=electronics&limit=10`
+
+This might request ten products from the electronics category.
+
+Common use cases:
+
+- Pagination.
+- Filtering.
+- Searching.
+- Sorting.
+- Selecting optional response fields.
+
+Query parameters are generally visible in the URL, so sensitive information should not be placed there.
+
+### 6. Fragment
+
+`#profile`
+
+The fragment identifies a particular section or location within a resource.
+
+Fragments are primarily handled by the client and are not normally included in the HTTP request sent to the server.
+
+For example, a browser might use a fragment to jump to a section of a document.
+
+### URL Structure Summary
+
+```text
+https://api.example.com:8080/users/10?include=orders&active=true#profile
+|----| |---------------| |--| |--------| |------------------------| |------|
+Scheme Hostname Port Path Query Parameters Fragment
+```
+
+### Practical API Examples
+
+Consider these URLs:
+
+`https://api.example.com/users`
+
+Returns a collection of users.
+
+`https://api.example.com/users/10`
+
+Identifies a particular user.
+
+`https://api.example.com/products?limit=20`
+
+Requests products with a limit parameter.
+
+`https://api.example.com/orders?status=pending&page=2`
+
+Requests pending orders from a particular page.
+
+A good API design uses clear resource paths and appropriate query parameters.
+
+---
+
+## 7. Understanding HTTP Headers
+
+HTTP headers provide additional information about a request or response.
+
+They consist of a field name and a field value.
+
+For example:
+
+```http
+Content-Type: application/json
+```
+
+The header tells the receiver that the message body contains JSON data.
+
+Headers are useful for communication metadata, content information, caching, authentication, and security.
+
+### Common Request Headers
+
+**Host**
+
+Identifies the target host in HTTP/1.1 requests.
+
+**Accept**
+
+Tells the server which response media types the client can accept.
+
+Example:
+
+```http
+Accept: application/json
+```
+
+**Content-Type**
+
+Describes the media type of the request body.
+
+Example:
+
+```http
+Content-Type: application/json
+```
+
+**Authorization**
+
+Contains credentials or authentication information.
+
+Example:
+
+```http
+Authorization: Bearer example-token
+```
+
+**User-Agent**
+
+Identifies information about the client application.
+
+**Cookie**
+
+Sends previously stored cookies to the server.
+
+### Common Response Headers
+
+**Content-Type**
+
+Identifies the format of the response body.
+
+Example:
+
+```http
+Content-Type: application/json
+```
+
+**Content-Length**
+
+Indicates the size of the response body in bytes when known.
+
+**Cache-Control**
+
+Defines caching behavior.
+
+**Set-Cookie**
+
+Instructs the client to store a cookie.
+
+**Location**
+
+Identifies another URL, commonly used with redirects.
+
+### Why Are Headers Important?
+
+Headers help clients and servers exchange information beyond the actual body content.
+
+For example, a Go API might return JSON and specify the content type.
+
+A frontend can then interpret the response correctly.
+
+Authentication headers also allow protected endpoints to identify the requesting user.
+
+Headers are especially important when building production APIs.
+
+---
+
+## 8. Understanding HTTP Request and Response Bodies
+
+The body is the main content carried by an HTTP request or response.
+
+Both requests and responses can have bodies, but not every HTTP message requires one.
+
+### Request Body
+
+A request body contains information sent from the client to the server.
+
+For example, when creating a user, the frontend might send:
+
+```json
+{
+"name": "Siam",
+"email": "siam@example.com"
+}
+```
+
+The server receives this JSON and can decode it into a Go structure.
+
+Request bodies are commonly used with POST, PUT, and PATCH.
+
+### Response Body
+
+A response body contains information returned by the server.
+
+For example:
+
+```json
+{
+"id": 10,
+"name": "Siam",
+"email": "siam@example.com"
+}
+```
+
+The frontend can parse this JSON and display the user's information.
+
+### Common Body Formats
+
+HTTP does not require one specific data format.
+
+Common formats include:
+
+- JSON.
+- HTML.
+- Plain text.
+- XML.
+- Form data.
+- Binary file content.
+
+JSON is particularly popular for communication between frontend applications and backend APIs.
+
+### Content-Type and Accept Are Different
+
+These headers have different responsibilities.
+
+Content-Type describes the format of the content being sent.
+
+Accept describes the formats the client is willing to receive.
+
+For example:
+
+```http
+POST /users HTTP/1.1
+Content-Type: application/json
+Accept: application/json
+```
+
+The request body contains JSON, and the client expects a JSON response.
+
+Understanding this distinction helps prevent content negotiation and request parsing mistakes.
+
+---
+
+## 9. Understanding Stateless HTTP
+
+HTTP is fundamentally a stateless protocol.
+
+Stateless means that each request is treated as an independent request at the protocol level.
+
+The server does not automatically remember previous requests from a particular client.
+
+Consider this example:
+
+1. A user sends a login request.
+2. The server verifies the username and password.
+3. The server responds that authentication was successful.
+4. The user requests their profile.
+
+The second request does not automatically inherit the authentication information from the first request.
+
+The application needs a mechanism to maintain the user's authenticated state.
+
+### Why Is HTTP Stateless?
+
+Stateless communication simplifies the protocol and allows servers to process requests without requiring built-in knowledge of previous interactions.
+
+It also makes it easier for multiple servers to handle requests from the same client.
+
+However, real applications often need to remember information between requests.
+
+For example:
+
+- User authentication.
+- Shopping cart contents.
+- User preferences.
+- Session information.
+- Multi-step checkout progress.
+
+Applications solve these problems using additional mechanisms.
+
+### How Do Applications Maintain State?
+
+There are several common approaches.
+
+**Cookies**
+
+Cookies are small pieces of information stored by the browser.
+
+The browser can automatically send applicable cookies with future requests.
+
+For example, a server may create a session cookie after successful login.
+
+**Sessions**
+
+A session allows a server to associate multiple requests with a particular user.
+
+The browser usually stores a session identifier in a cookie.
+
+The server uses that identifier to retrieve the corresponding session information.
+
+**Tokens**
+
+An application can issue a token after authentication.
+
+The client sends the token with future requests, commonly through the Authorization header.
+
+Example:
+
+```http
+GET /profile HTTP/1.1
+Authorization: Bearer example-token
+```
+
+The server validates the token and determines which user is making the request.
+
+### Important Difference
+
+HTTP itself remains stateless even when your application uses sessions or authentication tokens.
+
+Cookies, sessions, and tokens are application-level mechanisms used to maintain state across independent HTTP requests.
+
+This distinction is important when designing authentication systems.
+
+---
+
+## 10. HTTP vs HTTPS
+
+HTTP and HTTPS are both used for communication between clients and servers.
+
+The main difference is security.
+
+HTTPS stands for Hypertext Transfer Protocol Secure.
+
+It uses TLS to protect HTTP communication.
+
+### HTTP
+
+HTTP transfers information without providing TLS encryption.
+
+For example:
+
+`http://example.com`
+
+An attacker who can observe an unprotected connection may be able to read or modify transmitted information.
+
+This makes plain HTTP unsuitable for sensitive communication over untrusted networks.
+
+### HTTPS
+
+HTTPS protects HTTP communication using TLS.
+
+For example:
+
+`https://example.com`
+
+TLS provides three important security properties.
+
+**Encryption**
+
+Information is encrypted during transmission.
+
+An unauthorized observer should not be able to read the protected communication.
+
+**Authentication**
+
+TLS certificates help clients verify that they are communicating with the intended server.
+
+**Integrity**
+
+TLS protects transmitted data against undetected modification.
+
+### How Does HTTPS Work?
+
+At a simplified level:
+
+1. The client connects to the server.
+2. The client and server perform a TLS handshake.
+3. The server presents its certificate.
+4. The client verifies the certificate.
+5. The parties establish encryption keys.
+6. HTTP communication continues through the protected connection.
+
+Modern TLS versions also provide additional protections during the handshake.
+
+You do not normally implement these operations manually when using Go's standard HTTP client or server.
+
+The standard library provides TLS support.
+
+### HTTP vs HTTPS Comparison
+
+| Feature | HTTP | HTTPS |
+|---|---|---|
+| Encryption | No TLS encryption | TLS encryption |
+| Authentication | No TLS server authentication | Certificate-based authentication |
+| Integrity protection | No TLS protection | TLS integrity protection |
+| Default port | 80 | 443 |
+| Recommended for production | No, for sensitive traffic | Yes |
+
+### Why Should You Use HTTPS?
+
+HTTPS is essential for production applications.
+
+You should use it when:
+
+- Users log into your application.
+- Users submit personal information.
+- Your API processes payment information.
+- Your application handles authentication tokens.
+- Your frontend communicates with a backend over the internet.
+
+HTTPS should be used even when your application does not handle highly sensitive information.
+
+It protects the integrity and confidentiality of normal application traffic.
+
+---
+
+## 11. HTTP/1.1 vs HTTP/2 vs HTTP/3
+
+HTTP has evolved over time to improve performance and communication efficiency.
+
+The three versions you should recognize are HTTP/1.1, HTTP/2, and HTTP/3.
+
+### HTTP/1.1
+
+HTTP/1.1 was introduced in 1997 and became widely used across the web.
+
+It supports persistent connections, meaning a TCP connection can be reused for multiple requests.
+
+However, its request-response handling can create performance limitations.
+
+Multiple requests often need to be managed through multiple connections or pipelining techniques.
+
+HTTP/1.1 is still supported by many servers and clients.
+
+### HTTP/2
+
+HTTP/2 was designed to improve performance while maintaining the HTTP request-response model.
+
+One important improvement is multiplexing.
+
+Multiplexing allows multiple request and response streams to share a single connection.
+
+Instead of requiring a separate connection for each request, multiple streams can operate concurrently over one TCP connection.
+
+HTTP/2 also introduces:
+
+- Binary framing.
+- Header compression using HPACK.
+- Stream prioritization mechanisms.
+- Multiplexed communication.
+
+These improvements can reduce overhead and improve performance.
+
+However, HTTP/2 still uses TCP, so packet loss can affect the delivery of multiple streams over the connection.
+
+### HTTP/3
+
+HTTP/3 uses QUIC instead of TCP.
+
+QUIC operates over UDP and integrates transport security using TLS 1.3.
+
+Its major advantage is that independent streams can avoid the same TCP-level head-of-line blocking behavior.
+
+HTTP/3 can also improve connection establishment and connection migration.
+
+For example, a mobile device can change networks while maintaining a connection more effectively.
+
+HTTP/3 introduces:
+
+- QUIC transport.
+- TLS 1.3 integration.
+- Independent streams.
+- Improved connection establishment.
+- Better handling of network changes.
+
+### Version Comparison
+
+| Feature | HTTP/1.1 | HTTP/2 | HTTP/3 |
+|---|---|---|---|
+| Transport | TCP | TCP | QUIC over UDP |
+| Message format | Text-based | Binary framing | Binary framing |
+| Multiplexing | No native multiplexing | Yes | Yes |
+| Header compression | No standard HPACK | HPACK | QPACK |
+| TLS | Optional | Commonly used | Integrated through QUIC |
+| Main improvement | Persistent connections | Multiplexing | QUIC-based transport |
+
+### Do You Need to Choose an HTTP Version in Go?
+
+Usually, no.
+
+Go's standard HTTP package supports modern HTTP communication.
+
+The HTTP client and server negotiate supported protocol versions when the necessary configuration and transport requirements are satisfied.
+
+Your application code can continue using familiar request handlers and HTTP methods.
+
+You should understand the differences, but you do not need to manually implement HTTP/2 or HTTP/3 to build a normal Go REST API.
+
+---
+
+## 12. Introduction to HTTP in Go
+
+Go provides a standard library package called `net/http`.
+
+This package includes functionality for:
+
+- Creating HTTP servers.
+- Handling incoming requests.
+- Sending HTTP requests.
+- Reading response bodies.
+- Setting HTTP headers.
+- Working with cookies.
+- Handling redirects.
+- Supporting HTTP clients and transports.
+
+You do not need an external framework to create a basic HTTP server or client.
+
+Let's write our first HTTP application.
+
+### Example 1: Creating a Simple HTTP Server
+
+File: `main.go`
+
+Create a file named `main.go`.
 
 ```go
 package main
 
-import "fmt"
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func homeHandler(w http.ResponseWriter, r *http.Request) {
+fmt.Fprintln(w, "Hello from Go HTTP server!")
+}
 
 func main() {
-	fmt.Println("Hello from HTTP Fundamentals")
+http.HandleFunc("/", homeHandler)
+
+fmt.Println("Server running at http://localhost:8080")
+
+err := http.ListenAndServe(":8080", nil)
+if err != nil {
+log.Fatal(err)
+}
 }
 ```
 
-## Next Steps
+### Understanding the Code
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying http fundamentals to a small project.
+Let's understand the important parts.
+
+**Importing packages**
+
+```go
+import (
+"fmt"
+"log"
+"net/http"
+)
+```
+
+We import three standard library packages.
+
+- `fmt` writes formatted output.
+- `log` handles application logging.
+- `net/http` provides HTTP functionality.
+
+**Creating the handler**
+
+```go
+func homeHandler(w http.ResponseWriter, r *http.Request) {
+fmt.Fprintln(w, "Hello from Go HTTP server!")
+}
+```
+
+This function handles incoming HTTP requests.
+
+It accepts two arguments.
+
+`http.ResponseWriter` allows us to write information into the HTTP response.
+
+`*http.Request` contains information about the incoming request.
+
+The function writes a message into the response body.
+
+**Registering the handler**
+
+```go
+http.HandleFunc("/", homeHandler)
+```
+
+This registers a handler for the root path.
+
+When a request reaches `/`, Go calls `homeHandler`.
+
+**Starting the server**
+
+```go
+err := http.ListenAndServe(":8080", nil)
+```
+
+This starts an HTTP server on port 8080.
+
+The `nil` handler tells Go to use the default HTTP request multiplexer.
+
+The server continues running and waits for incoming requests.
+
+### Run the Program
+
+Open your terminal in the directory containing `main.go`.
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected terminal output:
+
+```text
+Server running at http://localhost:8080
+```
+
+Keep the server running.
+
+Open another terminal and execute:
+
+```bash
+curl http://localhost:8080
+```
+
+Expected response:
+
+```text
+Hello from Go HTTP server!
+```
+
+You can also open the URL in your browser:
+
+`http://localhost:8080`
+
+Your browser sends an HTTP GET request, and your Go server responds with the message.
+
+### What Just Happened?
+
+You created a working HTTP server without installing any external packages.
+
+The browser or curl command acted as the client.
+
+Your Go program acted as the server.
+
+The handler received the request and wrote a response.
+
+This is the same fundamental pattern used by much larger Go backend applications.
+
+---
+
+### Example 2: Reading Request Information
+
+An HTTP handler can access information about the incoming request.
+
+Let's create a server that displays the HTTP method and requested path.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func requestHandler(w http.ResponseWriter, r *http.Request) {
+fmt.Fprintf(w, "Method: %s\n", r.Method)
+fmt.Fprintf(w, "Path: %s\n", r.URL.Path)
+fmt.Fprintf(w, "Host: %s\n", r.Host)
+}
+
+func main() {
+http.HandleFunc("/", requestHandler)
+
+log.Println("Server running on :8080")
+
+log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+### Understanding the Code
+
+The handler receives the request through `r`.
+
+The `Method` field contains the HTTP method.
+
+For example:
+
+```go
+r.Method
+```
+
+It might contain:
+
+- GET
+- POST
+- PUT
+- PATCH
+- DELETE
+
+The `URL.Path` field contains the requested URL path.
+
+For example, if the client requests `/users/10`, the path will be `/users/10`.
+
+The `Host` field contains the host information from the request.
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+In another terminal, execute:
+
+```bash
+curl http://localhost:8080/users/10
+```
+
+Expected output:
+
+```text
+Method: GET
+Path: /users/10
+Host: localhost:8080
+```
+
+Try another path:
+
+```bash
+curl http://localhost:8080/products
+```
+
+Expected output:
+
+```text
+Method: GET
+Path: /products
+Host: localhost:8080
+```
+
+Notice that the same handler processes both requests.
+
+The request information changes depending on what the client sends.
+
+---
+
+### Example 3: Sending an HTTP Request Using Go
+
+Go can also act as an HTTP client.
+
+The `net/http` package provides an HTTP client that can send requests to other servers.
+
+Let's create a program that sends a GET request to a local HTTP server.
+
+First, start the server from Example 1.
+
+Then create another file named `client.go`.
+
+File: `client.go`
+
+```go
+package main
+
+import (
+"fmt"
+"io"
+"log"
+"net/http"
+)
+
+func main() {
+resp, err := http.Get("http://localhost:8080")
+
+if err != nil {
+log.Fatal(err)
+}
+
+defer resp.Body.Close()
+
+body, err := io.ReadAll(resp.Body)
+
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Status:", resp.Status)
+fmt.Println("Status Code:", resp.StatusCode)
+fmt.Println("Response Body:", string(body))
+}
+```
+
+### Understanding the Code
+
+**Sending the request**
+
+```go
+resp, err := http.Get("http://localhost:8080")
+```
+
+The `http.Get` function sends an HTTP GET request to the specified URL.
+
+It returns:
+
+- An HTTP response.
+- An error, if the request could not be completed.
+
+Always check the error before using the response.
+
+**Closing the response body**
+
+```go
+defer resp.Body.Close()
+```
+
+The response body should be closed after reading it.
+
+Using `defer` ensures that the body is closed when the function returns.
+
+This is important for releasing resources and allowing HTTP connections to be reused where possible.
+
+**Reading the response**
+
+```go
+body, err := io.ReadAll(resp.Body)
+```
+
+The response body is an `io.Reader`.
+
+`io.ReadAll` reads the available body content into a byte slice.
+
+We convert it into a string to display it.
+
+**Reading the status**
+
+```go
+fmt.Println("Status:", resp.Status)
+fmt.Println("Status Code:", resp.StatusCode)
+```
+
+The response contains both a readable status and a numeric status code.
+
+For example, a successful response normally contains status code 200.
+
+### Run the Program
+
+Make sure Example 1 is still running.
+
+Open another terminal in the same directory.
+
+Run:
+
+```bash
+go run client.go
+```
+
+Expected output:
+
+```text
+Status: 200 OK
+Status Code: 200
+Response Body: Hello from Go HTTP server!
+```
+
+Your Go application has now acted as an HTTP client and communicated with another Go application acting as an HTTP server.
+
+### Important Note
+
+The `http.Get` helper is useful for simple GET requests.
+
+For more control, Go provides `http.NewRequest` and `http.Client`.
+
+These allow you to configure:
+
+- HTTP methods.
+- Request headers.
+- Request bodies.
+- Timeouts.
+- Redirect behavior.
+- Custom transports.
+
+You will use these features when building real backend applications.
+
+---
+
+### Example 4: Returning a Specific HTTP Status Code
+
+A server should return appropriate status codes instead of always responding with 200.
+
+Let's create a simple handler that returns a 201 Created response.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"encoding/json"
+"log"
+"net/http"
+)
+
+type User struct {
+ID int `json:"id"`
+Name string `json:"name"`
+}
+
+func createUserHandler(w http.ResponseWriter, r *http.Request) {
+user := User{
+ID: 1,
+Name: "Siam",
+}
+
+w.Header().Set("Content-Type", "application/json")
+
+w.WriteHeader(http.StatusCreated)
+
+json.NewEncoder(w).Encode(user)
+}
+
+func main() {
+http.HandleFunc("/users", createUserHandler)
+
+log.Println("Server running on :8080")
+
+log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+### Understanding the Code
+
+**Creating a structure**
+
+```go
+type User struct {
+ID int `json:"id"`
+Name string `json:"name"`
+}
+```
+
+The `User` structure represents user information.
+
+The JSON tags specify the field names used when converting the structure into JSON.
+
+**Setting the response header**
+
+```go
+w.Header().Set("Content-Type", "application/json")
+```
+
+This tells the client that the response body contains JSON.
+
+**Setting the status code**
+
+```go
+w.WriteHeader(http.StatusCreated)
+```
+
+This sends the 201 Created status code.
+
+Go provides named constants for common HTTP status codes.
+
+For example:
+
+- `http.StatusOK`
+- `http.StatusCreated`
+- `http.StatusBadRequest`
+- `http.StatusUnauthorized`
+- `http.StatusForbidden`
+- `http.StatusNotFound`
+- `http.StatusInternalServerError`
+
+**Encoding JSON**
+
+```go
+json.NewEncoder(w).Encode(user)
+```
+
+This converts the Go structure into JSON and writes it directly into the response.
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+In another terminal, execute:
+
+```bash
+curl -i http://localhost:8080/users
+```
+
+Expected output:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json
+Date: ...
+Content-Length: ...
+
+{"id":1,"name":"Siam"}
+```
+
+The Date and Content-Length values are generated by the HTTP server and may differ.
+
+### Important Detail About WriteHeader
+
+Call `WriteHeader` before writing the response body.
+
+If you write to the response body first, Go normally sends a 200 status automatically.
+
+For example, the following order is correct:
+
+```go
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(http.StatusCreated)
+json.NewEncoder(w).Encode(user)
+```
+
+This gives you control over the response status and headers.
+
+---
+
+## 13. How HTTP Fits Into a Go Backend Project
+
+Now that you understand the fundamentals, let's connect HTTP to a real backend application.
+
+Imagine you are building an e-commerce backend.
+
+Your frontend needs to communicate with the backend to manage users and products.
+
+You might create endpoints like these:
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/users` | Get all users |
+| GET | `/users/10` | Get one user |
+| POST | `/users` | Create a user |
+| PUT | `/users/10` | Replace user information |
+| PATCH | `/users/10` | Partially update a user |
+| DELETE | `/users/10` | Delete a user |
+| GET | `/products` | Get all products |
+| POST | `/products` | Create a product |
+
+Each endpoint represents an operation that the client can request.
+
+### How a Request Moves Through a Backend
+
+A typical Go backend request passes through several layers.
+
+1. The HTTP server receives the request.
+2. A router identifies the appropriate endpoint.
+3. Middleware performs common operations.
+4. A handler validates the incoming request.
+5. A service performs application logic.
+6. A repository communicates with the database.
+7. The handler prepares an HTTP response.
+8. The server sends the response to the client.
+
+A simplified architecture looks like this:
+
+```text
+Frontend Client
+|
+| HTTP Request
+v
+HTTP Server
+|
+v
+Router
+|
+v
+Middleware
+|
+v
+Handler
+|
+v
+Service
+|
+v
+Repository
+|
+v
+Database
+|
+v
+HTTP Response
+|
+v
+Frontend Client
+```
+
+This is a common architecture for backend applications.
+
+Not every application needs every layer, but separating responsibilities makes larger projects easier to maintain.
+
+### HTTP Is Not Your Business Logic
+
+HTTP is the communication layer.
+
+Your application logic is separate.
+
+For example, an HTTP handler might receive a request to create an order.
+
+The handler should not necessarily contain all the order-processing logic.
+
+Instead, it can validate the request and call a service responsible for creating the order.
+
+This separation becomes especially useful as your application grows.
+
+---
+
+## 14. Common Mistakes
+
+Understanding HTTP concepts is important, but knowing what to avoid is equally important.
+
+Here are common mistakes beginners make when working with HTTP and Go.
+
+### Mistake 1: Using GET to Modify Data
+
+Some beginners use GET requests to create, update, or delete resources.
+
+For example:
+
+```http
+GET /delete-user?id=10
+```
+
+This is a poor API design.
+
+GET is intended for safe retrieval operations.
+
+Browsers, proxies, and caching systems may treat GET requests differently from state-changing methods.
+
+Use DELETE for deleting resources.
+
+Use POST, PUT, or PATCH for appropriate state-changing operations.
+
+### Mistake 2: Returning 200 for Every Response
+
+A common mistake is returning 200 even when something fails.
+
+For example, a missing user should not normally produce a successful response.
+
+Use appropriate status codes.
+
+- 200 for successful requests.
+- 201 for successfully created resources.
+- 400 for invalid requests.
+- 401 for missing or invalid authentication.
+- 403 for forbidden access.
+- 404 for missing resources.
+- 500 for unexpected server errors.
+
+Meaningful status codes make API integration much easier.
+
+### Mistake 3: Forgetting to Close the Response Body
+
+When using Go's HTTP client, beginners sometimes forget to close the response body.
+
+Example of an incomplete pattern:
+
+```go
+resp, err := http.Get("http://localhost:8080")
+
+if err != nil {
+log.Fatal(err)
+}
+
+body, err := io.ReadAll(resp.Body)
+```
+
+The body is never closed.
+
+Always use:
+
+```go
+defer resp.Body.Close()
+```
+
+after successfully obtaining the response.
+
+This helps release resources and allows connection reuse.
+
+### Mistake 4: Writing the Response Body Before Setting the Status
+
+In Go, writing the response body usually commits the response headers and status.
+
+Consider this:
+
+```go
+fmt.Fprintln(w, "User created")
+w.WriteHeader(http.StatusCreated)
+```
+
+The status code will normally already be 200.
+
+The correct order is:
+
+```go
+w.WriteHeader(http.StatusCreated)
+fmt.Fprintln(w, "User created")
+```
+
+Set headers and status before writing the response body.
+
+### Mistake 5: Confusing 401 and 403
+
+These status codes represent different situations.
+
+401 means valid authentication credentials are missing or invalid.
+
+403 means the server refuses access even though the request is understood.
+
+For example:
+
+- An unauthenticated request to a protected endpoint: 401.
+- An authenticated normal user accessing an administrator-only endpoint: 403.
+
+Using them correctly improves authentication and authorization behavior.
+
+### Mistake 6: Thinking HTTPS Automatically Makes an Application Secure
+
+HTTPS protects information during transmission.
+
+However, it does not automatically prevent:
+
+- SQL injection.
+- Cross-site scripting.
+- Broken authorization.
+- Weak passwords.
+- Insecure business logic.
+- Improper input validation.
+
+HTTPS is one important part of application security, not a complete security solution.
+
+### Mistake 7: Putting Sensitive Information in Query Parameters
+
+Avoid placing passwords, secret keys, and authentication tokens in URLs.
+
+URLs may appear in browser history, server logs, monitoring systems, and other records.
+
+Use appropriate request headers or request bodies instead.
+
+### Mistake 8: Forgetting That HTTP Is Stateless
+
+A successful login request does not automatically authenticate every future request.
+
+Your application needs a session, cookie, token, or another appropriate mechanism to maintain authentication state.
+
+Do not assume the server automatically remembers a previous request.
+
+### Mistake 9: Ignoring Client Errors in Go
+
+Beginners sometimes assume that every HTTP request succeeds.
+
+For example:
+
+```go
+resp, err := http.Get("http://localhost:8080")
+
+if err != nil {
+log.Fatal(err)
+}
+```
+
+Checking `err` is necessary, but it is not enough.
+
+An HTTP response with status code 404 or 500 does not automatically produce a non-nil error.
+
+Your application must inspect `resp.StatusCode` and decide how to handle the response.
+
+### Mistake 10: Assuming a Response Always Has a Body
+
+Some successful responses, such as 204 No Content, intentionally have no response body.
+
+Do not assume every HTTP response contains JSON or text.
+
+Your client should handle empty responses appropriately.
+
+---
+
+## 15. Practice Exercises
+
+Practice is the best way to turn these concepts into practical knowledge.
+
+Try solving the following exercises before reading the solutions.
+
+### Exercise 1: Understand HTTP Methods
+
+You are building a simple user management API.
+
+Identify the appropriate HTTP method for each operation.
+
+1. Retrieve all users.
+2. Retrieve a user with ID 10.
+3. Create a new user.
+4. Replace all information about a user.
+5. Update only a user's email address.
+6. Delete a user.
+
+Think about why each method is appropriate.
+
+### Exercise 2: Identify HTTP Status Codes
+
+Choose the most appropriate status code for each situation.
+
+1. A request successfully retrieves a list of products.
+2. A new user account is successfully created.
+3. A client sends invalid JSON.
+4. A user tries to access a protected endpoint without valid authentication.
+5. An authenticated user attempts to access an administrator-only resource.
+6. A requested product does not exist.
+7. The server encounters an unexpected database failure.
+8. A resource has permanently moved to another URL.
+
+Write down your answers before checking the solutions.
+
+### Exercise 3: Build a Simple Go HTTP Server
+
+Create a Go HTTP server that listens on port 8080.
+
+Requirements:
+
+- Create a handler for the `/hello` endpoint.
+- Read the incoming HTTP method.
+- Return the method and a welcome message.
+- Use an appropriate content type for plain text.
+- Return a 200 status code.
+- Test the endpoint using curl.
+
+Expected response when using GET:
+
+```text
+Method: GET
+Welcome to Go HTTP!
+```
+
+Try accessing the endpoint with a POST request too.
+
+The server should display the method it receives.
+
+---
+
+### Solutions
+
+#### Solution 1: HTTP Methods
+
+1. Retrieve all users: GET.
+2. Retrieve user ID 10: GET.
+3. Create a new user: POST.
+4. Replace all user information: PUT.
+5. Update only the email address: PATCH.
+6. Delete a user: DELETE.
+
+The important idea is to select a method according to the intended operation.
+
+GET retrieves information.
+
+POST submits or creates information.
+
+PUT replaces a resource.
+
+PATCH modifies part of a resource.
+
+DELETE requests resource removal.
+
+#### Solution 2: HTTP Status Codes
+
+1. Product list retrieved successfully: 200 OK.
+2. User successfully created: 201 Created.
+3. Invalid JSON: 400 Bad Request.
+4. Missing valid authentication: 401 Unauthorized.
+5. Insufficient permissions: 403 Forbidden.
+6. Product does not exist: 404 Not Found.
+7. Unexpected database failure: 500 Internal Server Error.
+8. Resource permanently moved: 301 Moved Permanently.
+
+Remember that status codes describe the result of processing a request.
+
+Choosing an appropriate code helps the client understand what happened.
+
+#### Solution 3: Go HTTP Server
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func helloHandler(w http.ResponseWriter, r *http.Request) {
+w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+
+w.WriteHeader(http.StatusOK)
+
+fmt.Fprintf(w, "Method: %s\n", r.Method)
+fmt.Fprintln(w, "Welcome to Go HTTP!")
+}
+
+func main() {
+http.HandleFunc("/hello", helloHandler)
+
+log.Println("Server running on :8080")
+
+log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+Run the program:
+
+```bash
+go run main.go
+```
+
+Expected terminal output:
+
+```text
+Server running on :8080
+```
+
+Open another terminal.
+
+Send a GET request:
+
+```bash
+curl http://localhost:8080/hello
+```
+
+Expected response:
+
+```text
+Method: GET
+Welcome to Go HTTP!
+```
+
+Now try a POST request:
+
+```bash
+curl -X POST http://localhost:8080/hello
+```
+
+Expected response:
+
+```text
+Method: POST
+Welcome to Go HTTP!
+```
+
+### Understanding the Solution
+
+The handler receives an HTTP request.
+
+It reads the request method through:
+
+```go
+r.Method
+```
+
+The response content type is set using:
+
+```go
+w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+```
+
+The server returns the 200 status code through:
+
+```go
+w.WriteHeader(http.StatusOK)
+```
+
+Finally, the handler writes the response body.
+
+This small application demonstrates the relationship between HTTP methods, request information, response headers, status codes, and response bodies.
+
+---
+
+## 16. Summary
+
+HTTP is the foundation of communication between clients and servers in web applications.
+
+As a Go backend developer, you should understand how requests and responses work before building more advanced APIs.
+
+Here are the most important concepts from this lesson:
+
+- **HTTP:** Hypertext Transfer Protocol is a communication protocol used by clients and servers.
+- **Client:** An application that sends HTTP requests.
+- **Server:** An application that receives requests and returns responses.
+- **Request-response cycle:** The process of sending a request, processing it, and returning a response.
+- **GET:** Retrieves information from a server.
+- **POST:** Submits information or creates resources.
+- **PUT:** Replaces a resource.
+- **PATCH:** Applies partial modifications to a resource.
+- **DELETE:** Requests resource removal.
+- **2xx:** Indicates successful responses.
+- **3xx:** Indicates redirection.
+- **4xx:** Indicates client errors.
+- **5xx:** Indicates server errors.
+- **URL:** Identifies the location of a resource and how to access it.
+- **Headers:** Provide additional information about HTTP requests and responses.
+- **Request body:** Contains information sent from the client.
+- **Response body:** Contains information returned by the server.
+- **Stateless HTTP:** Each request is independent at the protocol level.
+- **Cookies, sessions, and tokens:** Help applications maintain state across requests.
+- **HTTPS:** Protects HTTP communication using TLS.
+- **HTTP/1.1:** Uses TCP and supports persistent connections.
+- **HTTP/2:** Introduces multiplexing and binary framing over TCP.
+- **HTTP/3:** Uses QUIC over UDP for improved transport behavior.
+- **Go net/http:** The standard library package for building HTTP clients and servers.
+
+### What You Should Be Able to Do Now
+
+After completing this lesson, you should be able to:
+
+- Explain how clients and servers communicate.
+- Describe the HTTP request-response cycle.
+- Choose appropriate HTTP methods.
+- Understand common HTTP status codes.
+- Identify the components of a URL.
+- Explain the difference between HTTP and HTTPS.
+- Understand the major differences between HTTP versions.
+- Create a basic HTTP server using Go.
+- Read incoming request information in Go.
+- Send HTTP requests using Go's standard library.
+- Return appropriate status codes and response bodies.
+
+### Next Lesson
+
+**HTTP Routing in Go**
+
+In the next lesson, you will learn how to handle different HTTP routes, match URL patterns, work with path parameters, and organize request handlers using Go's `net/http` package.
+
+You now understand the communication protocol. Next, let's learn how to organize the endpoints that receive those requests.

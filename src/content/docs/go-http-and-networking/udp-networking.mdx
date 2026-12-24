@@ -1,36 +1,1088 @@
 ---
 title: "UDP Networking"
-description: "Learn about udp networking in Go."
 order: 12
 section: "Go - HTTP & Networking"
-slug: "udp-networking"
+description: "Learn how to build UDP servers and clients in Go using datagrams, the net package, deadlines, and packet-based communication."
 ---
 
-## Overview
+Imagine sending postcards instead of making a telephone call. You write a message, put an address on it, and send it. The recipient may receive it, but you do not automatically know whether it arrived or whether another postcard arrived first.
 
-UDP Networking fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+UDP works in a similar way. It sends independent packets called datagrams without establishing a connection first. Go's `net` package provides tools to send and receive these datagrams directly.
 
-## Key Concepts
+---
 
-- Understand the core idea behind udp networking.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is UDP?
 
-## Example
+UDP stands for User Datagram Protocol. It is a transport-layer protocol used to send data between programs over a network.
+
+Unlike TCP, UDP does not establish a connection before sending data. A sender can transmit a datagram to a destination without first performing a connection handshake.
+
+### Important UDP characteristics
+
+#### 1. Connectionless communication
+
+UDP does not require a connection to be established before sending packets. A server can receive datagrams from different clients through the same socket.
+
+#### 2. Datagram-based communication
+
+UDP sends independent units of data called datagrams. Each datagram has its own boundaries, so the receiver can identify where one packet ends and another begins.
+
+#### 3. No delivery guarantee
+
+UDP does not guarantee that a datagram will reach its destination. Packets may be lost because of network problems, congestion, or other conditions.
+
+#### 4. No ordering guarantee
+
+Datagrams may arrive in a different order from the order in which they were sent. Applications that require ordering must implement their own mechanism.
+
+#### 5. Low overhead
+
+UDP has a smaller protocol overhead than TCP because it does not provide TCP's connection management, retransmission, or ordered delivery mechanisms.
+
+### TCP vs UDP
+
+| Feature | TCP | UDP |
+|---|---|---|
+| Communication | Connection-oriented | Connectionless |
+| Data format | Byte stream | Datagrams |
+| Message boundaries | Not preserved | Preserved |
+| Delivery guarantee | Reliable transport | No delivery guarantee |
+| Ordering | Ordered | Not guaranteed |
+| Retransmission | Built in | Application-managed |
+| Typical use | HTTP/1.1, HTTP/2, file transfer | DNS, games, streaming, metrics |
+
+Neither protocol is universally better. Choose based on what your application needs.
+
+---
+
+## 2. UDP and the Go net Package
+
+Go provides the `net` package for UDP communication.
+
+You can create UDP sockets, receive datagrams, send packets, and manage network deadlines.
+
+Important functions and types include:
+
+| Function or type | Purpose |
+|---|---|
+| `net.ListenPacket` | Creates a packet listener |
+| `net.ListenUDP` | Creates a UDP listener |
+| `net.DialUDP` | Creates a connected UDP socket |
+| `PacketConn` | Interface for packet-based communication |
+| `UDPConn` | UDP connection implementation |
+| `ReadFrom` | Reads a packet and returns its sender address |
+| `WriteTo` | Sends a packet to a specified address |
+| `SetDeadline` | Sets read and write deadlines |
+
+### Understanding UDP addresses
+
+A UDP address contains an IP address and a port.
+
+For example:
+
+```go
+addr := &net.UDPAddr{
+	IP:   net.ParseIP("127.0.0.1"),
+	Port: 8080,
+}
+```
+
+The IP address identifies the destination machine, while the port identifies the application endpoint.
+
+A UDP server can receive packets from many different clients through one listening socket. It does not need to create a separate connection for every client.
+
+---
+
+## 3. Building a UDP Server with net.ListenPacket
+
+Go provides `net.ListenPacket` to create a packet-oriented listener.
+
+Its basic shape is:
+
+```go
+conn, err := net.ListenPacket("udp", ":8080")
+```
+
+The first argument specifies the network protocol. The second argument specifies the local address where the server should receive packets.
+
+The returned value implements `net.PacketConn`, which provides methods for receiving and sending datagrams.
+
+### Creating a basic UDP server
+
+File: `udp-server.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"log"
+	"net"
+)
 
 func main() {
-	fmt.Println("Hello from UDP Networking")
+	conn, err := net.ListenPacket("udp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	fmt.Println("UDP server listening on :8080")
+
+	buffer := make([]byte, 1024)
+
+	for {
+		n, addr, err := conn.ReadFrom(buffer)
+		if err != nil {
+			log.Println("Read error:", err)
+			continue
+		}
+
+		message := string(buffer[:n])
+
+		fmt.Printf("Received from %s: %s\n", addr, message)
+	}
 }
 ```
 
-## Next Steps
+Run it:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying udp networking to a small project.
+```bash
+go run udp-server.go
+```
+
+Expected output:
+
+```text
+UDP server listening on :8080
+```
+
+The server continues running and waits for incoming datagrams.
+
+### Understanding the code
+
+`net.ListenPacket` creates a UDP socket bound to port 8080.
+
+`ReadFrom` blocks until a datagram arrives or an error occurs. It returns three values:
+
+- `n`: the number of bytes copied into the buffer.
+- `addr`: the address of the sender.
+- `err`: an error if the read operation failed.
+
+The server converts the received bytes into a string and prints the sender's address.
+
+Unlike a TCP server, this server does not call `Accept`. UDP does not establish individual client connections through an accept loop.
+
+---
+
+## 4. Sending UDP Datagrams with WriteTo
+
+A UDP server can reply to a client using the sender address returned by `ReadFrom`.
+
+The `WriteTo` method sends a datagram to a specified network address.
+
+Its basic shape is:
+
+```go
+n, err := conn.WriteTo(data, addr)
+```
+
+The `data` argument contains the bytes to send. The `addr` argument identifies the destination.
+
+### Building a UDP echo server
+
+An echo server returns received messages to their senders.
+
+File: `udp-echo-server.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+)
+
+func main() {
+	conn, err := net.ListenPacket("udp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	fmt.Println("UDP echo server listening on :8080")
+
+	buffer := make([]byte, 1024)
+
+	for {
+		n, addr, err := conn.ReadFrom(buffer)
+		if err != nil {
+			log.Println("Read error:", err)
+			continue
+		}
+
+		message := string(buffer[:n])
+
+		fmt.Printf("Received from %s: %s\n", addr, message)
+
+		response := []byte("Echo: " + message)
+
+		_, err = conn.WriteTo(response, addr)
+		if err != nil {
+			log.Println("Write error:", err)
+			continue
+		}
+	}
+}
+```
+
+Run it:
+
+```bash
+go run udp-echo-server.go
+```
+
+Expected initial output:
+
+```text
+UDP echo server listening on :8080
+```
+
+### Understanding WriteTo
+
+The server does not need to remember a separate connection object for each client.
+
+It receives a datagram, obtains the sender's address, and sends a response to that address. The same UDP socket can communicate with multiple clients.
+
+The `WriteTo` method returns the number of bytes written and an error. Always check the error because network operations can fail.
+
+UDP does not guarantee that a successfully written datagram will arrive at the destination. A successful write means the local system accepted the data for sending, not that the remote application received it.
+
+---
+
+## 5. Building a UDP Client with net.DialUDP
+
+Go provides `net.DialUDP` to create a UDP socket associated with a remote address.
+
+Despite the name, it does not establish a TCP-style connection or perform a handshake with the server.
+
+A connected UDP socket records a default remote address. This allows you to use `Read` and `Write` instead of specifying an address for every operation.
+
+### Creating a UDP client
+
+File: `udp-client.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+)
+
+func main() {
+	serverAddr, err := net.ResolveUDPAddr(
+		"udp",
+		"localhost:8080",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	conn, err := net.DialUDP("udp", nil, serverAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	message := []byte("Hello from UDP client")
+
+	_, err = conn.Write(message)
+	if err != nil {
+		log.Fatal("Write error:", err)
+	}
+
+	fmt.Println("Message sent:", string(message))
+
+	buffer := make([]byte, 1024)
+
+	n, err := conn.Read(buffer)
+	if err != nil {
+		log.Fatal("Read error:", err)
+	}
+
+	fmt.Println("Server response:", string(buffer[:n]))
+}
+```
+
+Run the server first:
+
+```bash
+go run udp-echo-server.go
+```
+
+Run the client in another terminal:
+
+```bash
+go run udp-client.go
+```
+
+Expected client output:
+
+```text
+Message sent: Hello from UDP client
+Server response: Echo: Hello from UDP client
+```
+
+Example server output:
+
+```text
+UDP echo server listening on :8080
+Received from 127.0.0.1:54321: Hello from UDP client
+```
+
+The client's source port may differ.
+
+### Understanding ResolveUDPAddr
+
+`net.ResolveUDPAddr` converts a network address string into a `*net.UDPAddr`.
+
+Using it explicitly makes the destination address clear before creating the socket.
+
+`net.DialUDP` then creates the client socket. Passing `nil` as the local address allows the operating system to choose an appropriate local address and port.
+
+The client uses `Write` to send a datagram to its configured remote address and `Read` to receive a response.
+
+### Using ListenPacket instead
+
+You can also create a UDP client with `net.ListenPacket`:
+
+File: `udp-packet-client.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+)
+
+func main() {
+	conn, err := net.ListenPacket("udp", ":0")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	serverAddr, err := net.ResolveUDPAddr("udp", "localhost:8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	message := []byte("Hello using ListenPacket")
+
+	_, err = conn.WriteTo(message, serverAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	buffer := make([]byte, 1024)
+
+	n, addr, err := conn.ReadFrom(buffer)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Printf("Response from %s: %s\n", addr, string(buffer[:n]))
+}
+```
+
+Run the echo server:
+
+```bash
+go run udp-echo-server.go
+```
+
+Run the client:
+
+```bash
+go run udp-packet-client.go
+```
+
+Expected output:
+
+```text
+Response from 127.0.0.1:8080: Echo: Hello using ListenPacket
+```
+
+The address `:0` asks the operating system to select an available local port.
+
+Use `net.DialUDP` when communicating primarily with one remote endpoint. Use `ListenPacket` when you want to send datagrams to different destinations or explicitly work with sender addresses.
+
+---
+
+## 6. UDP Packet Boundaries and Buffer Sizing
+
+One important difference between TCP and UDP is how received data is divided.
+
+TCP is a byte stream. A receiver may read part of a message or multiple messages together.
+
+UDP preserves datagram boundaries. Each successful `ReadFrom` receives data from one datagram, subject to the size of the supplied buffer.
+
+### Understanding buffer size
+
+Consider this code:
+
+```go
+buffer := make([]byte, 1024)
+
+n, addr, err := conn.ReadFrom(buffer)
+```
+
+The buffer can hold at most 1024 bytes.
+
+If a datagram contains more data than the buffer can hold, the extra bytes are discarded. The application cannot retrieve the remaining portion through another read because it belonged to the same datagram.
+
+This is called truncation.
+
+### Demonstrating truncation
+
+File: `udp-truncation.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+)
+
+func main() {
+	conn, err := net.ListenPacket("udp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	fmt.Println("UDP server listening on :8080")
+
+	buffer := make([]byte, 8)
+
+	for {
+		n, addr, err := conn.ReadFrom(buffer)
+		if err != nil {
+			log.Println("Read error:", err)
+			continue
+		}
+
+		fmt.Printf("Received %d bytes from %s: %q\n", n, addr, buffer[:n])
+	}
+}
+```
+
+Run it:
+
+```bash
+go run udp-truncation.go
+```
+
+Send a larger datagram using a small client:
+
+File: `udp-large-client.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net"
+)
+
+func main() {
+	addr, err := net.ResolveUDPAddr("udp", "localhost:8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	conn, err := net.DialUDP("udp", nil, addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	_, err = conn.Write([]byte("Hello UDP networking"))
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+Run the client in another terminal:
+
+```bash
+go run udp-large-client.go
+```
+
+Example server output:
+
+```text
+UDP server listening on :8080
+Received 8 bytes from 127.0.0.1:54321: "Hello UD"
+```
+
+The remaining bytes are not available through another `ReadFrom` call.
+
+### Choosing a buffer size
+
+Choose a buffer based on the maximum datagram size your application supports.
+
+IPv4 UDP payloads can theoretically contain up to 65,507 bytes, while IPv6 has different limits. In practice, large datagrams may be fragmented or dropped by the network, so applications should generally keep UDP messages small.
+
+A common approach is to define an application-level maximum packet size and reject messages that exceed it.
+
+For more advanced handling, Go's `UDPConn.ReadMsgUDP` can expose message flags that help detect truncation on supported platforms.
+
+---
+
+## 7. Setting UDP Deadlines
+
+UDP reads can block while waiting for a datagram.
+
+For example, a client may send a request and wait for a response that never arrives. Without a deadline, the application might wait indefinitely.
+
+Go provides deadline methods through `net.PacketConn` and `net.UDPConn`.
+
+- `SetDeadline` sets both read and write deadlines.
+- `SetReadDeadline` limits how long a read can wait.
+- `SetWriteDeadline` limits how long a write can take.
+
+### UDP client with a read deadline
+
+File: `udp-deadline-client.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+	"time"
+)
+
+func main() {
+	serverAddr, err := net.ResolveUDPAddr("udp", "localhost:8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	conn, err := net.DialUDP("udp", nil, serverAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	_, err = conn.Write([]byte("Hello server"))
+	if err != nil {
+		log.Fatal("Write error:", err)
+	}
+
+	err = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err != nil {
+		log.Fatal("Deadline error:", err)
+	}
+
+	buffer := make([]byte, 1024)
+
+	n, err := conn.Read(buffer)
+	if err != nil {
+		if networkErr, ok := err.(net.Error); ok && networkErr.Timeout() {
+			log.Println("Server response timed out")
+			return
+		}
+
+		log.Fatal("Read error:", err)
+	}
+
+	fmt.Println("Response:", string(buffer[:n]))
+}
+```
+
+Run the echo server:
+
+```bash
+go run udp-echo-server.go
+```
+
+Run the client:
+
+```bash
+go run udp-deadline-client.go
+```
+
+Expected output:
+
+```text
+Response: Echo: Hello server
+```
+
+If the server does not respond within three seconds, the client reports a timeout.
+
+### Understanding deadlines
+
+A deadline is an absolute time rather than a duration. `time.Now().Add(3 * time.Second)` creates a deadline three seconds in the future.
+
+After a deadline expires, the affected operation returns a timeout error. The deadline remains active until you change it or clear it.
+
+You can clear a deadline by setting it to the zero value of `time.Time`.
+
+Deadlines are particularly useful in UDP applications because UDP itself does not provide a built-in guarantee that a response will arrive.
+
+---
+
+## 8. When Should You Use UDP?
+
+UDP is useful when an application can tolerate some packet loss or when it needs to exchange small messages without maintaining a reliable byte-stream connection.
+
+It is especially useful when low latency and independent datagrams are important.
+
+### Common UDP use cases
+
+#### 1. DNS
+
+DNS commonly uses UDP for standard queries and responses. It allows clients to send a small query and receive a response without establishing a TCP connection first.
+
+Some DNS operations also use TCP, including certain large responses and zone transfers.
+
+#### 2. Online games
+
+Multiplayer games often exchange frequent position and state updates.
+
+For some updates, receiving the newest information is more valuable than waiting for an older packet to be retransmitted. UDP can help reduce communication overhead and avoid unnecessary delays.
+
+#### 3. Real-time audio and video
+
+Real-time communication applications may use UDP-based transport because late packets can be less useful than missing packets.
+
+Some streaming and real-time media systems use protocols built on UDP, including RTP and WebRTC-related transports.
+
+#### 4. Metrics and monitoring
+
+Applications may send small metrics or telemetry datagrams to monitoring systems.
+
+This can be useful when occasional packet loss is acceptable and the application should avoid waiting for a response.
+
+### When TCP is the better choice
+
+TCP is usually the better choice when every byte must arrive reliably and in order.
+
+Examples include:
+
+- File transfers.
+- Database connections.
+- Traditional HTTP APIs.
+- Sending important financial records.
+- Downloading application updates.
+- Communication that requires reliable delivery without building reliability into the application.
+
+### Choosing between TCP and UDP
+
+Ask these questions before choosing a transport protocol:
+
+- Can the application tolerate lost messages?
+- Does the application need messages in a specific order?
+- Is low latency more important than guaranteed delivery?
+- Can the application implement its own acknowledgment and retransmission logic?
+- Are messages small and independent?
+
+If reliability and ordering are essential, TCP is often the simpler choice.
+
+If independent datagrams and low communication overhead are more important, UDP may be appropriate.
+
+Remember that UDP is not automatically faster in every situation. Actual performance depends on the network, packet size, application protocol, and implementation.
+
+---
+
+## 9. Common Mistakes
+
+### 1. Assuming UDP guarantees delivery
+
+A successful `WriteTo` call does not mean the remote application received the datagram.
+
+UDP does not provide built-in acknowledgments or retransmissions. Add application-level acknowledgments and retry logic when delivery matters.
+
+### 2. Expecting packets to arrive in order
+
+UDP datagrams may arrive in a different order from the order in which they were sent.
+
+If order matters, include sequence numbers and implement ordering logic in the application.
+
+### 3. Using a buffer that is too small
+
+If a datagram is larger than the supplied buffer, the extra bytes are discarded.
+
+Choose a suitable maximum packet size and use a buffer large enough for the messages your protocol supports.
+
+### 4. Forgetting the sender address
+
+`ReadFrom` returns the sender's address.
+
+If your server needs to reply to the client, keep that address and pass it to `WriteTo`. Without it, the server may not know where to send the response.
+
+### 5. Treating UDP as a connected TCP socket
+
+`net.DialUDP` does not perform a TCP-style connection handshake.
+
+It associates the socket with a default remote endpoint. The network still provides no guarantee that datagrams will reach that endpoint.
+
+### 6. Waiting forever for a response
+
+UDP does not guarantee that a response will arrive.
+
+Use read deadlines and handle timeout errors so the application can recover when a server does not respond.
+
+### 7. Sending unnecessarily large datagrams
+
+Large UDP datagrams may be fragmented by the network. If one fragment is lost, the complete datagram may become unusable.
+
+Keep application datagrams reasonably small and avoid assuming that the theoretical maximum packet size is a good practical target.
+
+### 8. Ignoring network errors
+
+UDP operations can still fail because of invalid addresses, closed sockets, network problems, or operating system errors.
+
+Always check errors returned by `ListenPacket`, `ReadFrom`, `WriteTo`, and other network operations.
+
+---
+
+## 10. Practice Exercises
+
+### Exercise 1: Build a UDP greeting server
+
+Create a UDP server that listens on port 8080.
+
+Requirements:
+
+- Use `net.ListenPacket`.
+- Receive messages with `ReadFrom`.
+- Print the message and sender address.
+- Reply with `Hello from UDP server`.
+- Use `WriteTo` with the sender address.
+- Close the packet connection when the program exits.
+- Test it with a UDP client.
+
+### Exercise 2: Build a UDP message counter
+
+Create a UDP server that receives messages and counts how many datagrams it has received.
+
+Requirements:
+
+- Use a counter variable.
+- Increment the counter for each successfully received datagram.
+- Print the sender address and message number.
+- Reply with the current message count.
+- Set a read deadline so the server can periodically check whether it should stop.
+
+### Exercise 3: Build a UDP time service
+
+Create a UDP server that responds with the current time whenever a client sends `TIME`.
+
+Requirements:
+
+- Listen on port 8080.
+- Read datagrams using `ReadFrom`.
+- Accept the `TIME` command.
+- Return the current time using `time.Now()`.
+- Return an error message for unknown commands.
+- Build a client using `net.DialUDP`.
+- Set a read deadline on the client.
+
+### Solutions
+
+#### Solution 1: UDP greeting server
+
+File: `solution1.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+)
+
+func main() {
+	conn, err := net.ListenPacket("udp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	fmt.Println("Greeting server listening on :8080")
+
+	buffer := make([]byte, 1024)
+
+	for {
+		n, addr, err := conn.ReadFrom(buffer)
+		if err != nil {
+			log.Println("Read error:", err)
+			continue
+		}
+
+		message := string(buffer[:n])
+
+		fmt.Printf("Received from %s: %s\n", addr, message)
+
+		response := []byte("Hello from UDP server")
+
+		_, err = conn.WriteTo(response, addr)
+		if err != nil {
+			log.Println("Write error:", err)
+		}
+	}
+}
+```
+
+Run it:
+
+```bash
+go run solution1.go
+```
+
+Example client request:
+
+```bash
+echo "Hello server" | nc -u -w 1 localhost 8080
+```
+
+Depending on the `nc` implementation, the command may display the response or simply send the datagram. The server should print the received message and sender address.
+
+#### Solution 2: UDP message counter
+
+File: `solution2.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+	"time"
+)
+
+func main() {
+	conn, err := net.ListenPacket("udp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	fmt.Println("Counter server listening on :8080")
+
+	buffer := make([]byte, 1024)
+	count := 0
+
+	for {
+		err := conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		n, addr, err := conn.ReadFrom(buffer)
+		if err != nil {
+			if networkErr, ok := err.(net.Error); ok && networkErr.Timeout() {
+				fmt.Println("No messages received in the last 10 seconds")
+				continue
+			}
+
+			log.Println("Read error:", err)
+			continue
+		}
+
+		count++
+
+		message := string(buffer[:n])
+
+		fmt.Printf(
+			"Message %d from %s: %s\n",
+			count,
+			addr,
+			message,
+		)
+
+		response := []byte(fmt.Sprintf("Message count: %d", count))
+
+		_, err = conn.WriteTo(response, addr)
+		if err != nil {
+			log.Println("Write error:", err)
+		}
+	}
+}
+```
+
+Run it:
+
+```bash
+go run solution2.go
+```
+
+Example output after receiving three datagrams:
+
+```text
+Counter server listening on :8080
+Message 1 from 127.0.0.1:54321: Hello
+Message 2 from 127.0.0.1:54321: Go
+Message 3 from 127.0.0.1:54321: UDP
+```
+
+The server reports a timeout if no datagram arrives within ten seconds.
+
+#### Solution 3: UDP time service
+
+Server:
+
+File: `solution3-server.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+	"strings"
+	"time"
+)
+
+func main() {
+	conn, err := net.ListenPacket("udp", ":8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	fmt.Println("Time server listening on :8080")
+
+	buffer := make([]byte, 1024)
+
+	for {
+		n, addr, err := conn.ReadFrom(buffer)
+		if err != nil {
+			log.Println("Read error:", err)
+			continue
+		}
+
+		command := strings.TrimSpace(string(buffer[:n]))
+
+		var response string
+
+		switch strings.ToUpper(command) {
+		case "TIME":
+			response = time.Now().Format(time.RFC3339)
+
+		default:
+			response = "ERROR: unknown command"
+		}
+
+		_, err = conn.WriteTo([]byte(response), addr)
+		if err != nil {
+			log.Println("Write error:", err)
+		}
+	}
+}
+```
+
+Client:
+
+File: `solution3-client.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+	"time"
+)
+
+func main() {
+	serverAddr, err := net.ResolveUDPAddr("udp", "localhost:8080")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	conn, err := net.DialUDP("udp", nil, serverAddr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	_, err = conn.Write([]byte("TIME"))
+	if err != nil {
+		log.Fatal("Write error:", err)
+	}
+
+	err = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	buffer := make([]byte, 1024)
+
+	n, err := conn.Read(buffer)
+	if err != nil {
+		if networkErr, ok := err.(net.Error); ok && networkErr.Timeout() {
+			log.Println("Time server did not respond")
+			return
+		}
+
+		log.Fatal("Read error:", err)
+	}
+
+	fmt.Println("Server time:", string(buffer[:n]))
+}
+```
+
+Run the server:
+
+```bash
+go run solution3-server.go
+```
+
+Run the client in another terminal:
+
+```bash
+go run solution3-client.go
+```
+
+Example client output:
+
+```text
+Server time: 2026-12-24T21:35:00+06:00
+```
+
+The displayed time depends on when the request is handled and the server's local time zone.
+
+---
+
+## Summary
+
+- UDP is a connectionless transport protocol that sends independent datagrams.
+- UDP preserves packet boundaries but does not guarantee delivery or ordering.
+- Go's `net` package provides UDP networking through `ListenPacket`, `ListenUDP`, and `DialUDP`.
+- `net.ListenPacket` creates a UDP listener without requiring a connection acceptance loop.
+- `ReadFrom` receives one datagram and returns the sender's address.
+- `WriteTo` sends a datagram to a specified destination address.
+- `net.DialUDP` creates a UDP socket associated with a default remote endpoint without performing a TCP-style handshake.
+- `net.ListenPacket` can also be used to build UDP clients that communicate with different destinations.
+- Buffer size matters because datagrams larger than the receiving buffer are truncated.
+- `SetDeadline`, `SetReadDeadline`, and `SetWriteDeadline` help prevent network operations from waiting indefinitely.
+- UDP is useful for DNS, online games, real-time media, and metrics when its delivery characteristics fit the application.
+- TCP is generally the simpler choice when reliable and ordered delivery is essential.

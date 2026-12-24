@@ -1,36 +1,1880 @@
 ---
 title: "HTTP Client"
-description: "Learn about http client in Go."
 order: 4
 section: "Go - HTTP & Networking"
-slug: "http-client"
+description: "Learn how to send HTTP requests from Go programs using the standard library, configure timeouts, build requests, send JSON, inspect responses, and read response bodies safely."
 ---
 
-## Overview
+Imagine your Go program is a customer ordering something from another business. Your program sends a request, waits for a response, and then decides what to do with the result.
 
-HTTP Client fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Go provides the `net/http` package for this job. You can use simple functions such as `http.Get` for small tasks, or create a custom `http.Client` when you need control over timeouts, headers, request bodies, and cancellation.
 
-## Key Concepts
+In this lesson, you will learn how to send HTTP requests safely. You will also learn an important rule: a response with a 404 or 500 status code is not automatically returned as a Go error.
 
-- Understand the core idea behind http client.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Understanding the HTTP Client
+
+An HTTP client is a component that sends HTTP requests to a server and receives HTTP responses. Your Go application acts as a client whenever it communicates with another service.
+
+The `net/http` package provides the `http.Client` type. It handles the process of sending requests, receiving responses, and managing connections.
+
+A typical HTTP client workflow looks like this:
+
+1. Create an HTTP client.
+2. Build an HTTP request.
+3. Send the request.
+4. Check whether a network-level error occurred.
+5. Inspect the HTTP response status code.
+6. Read the response body.
+7. Close the response body.
+
+The client and server have different responsibilities. The client initiates communication, while the server receives the request and returns a response.
+
+### A simple example
+
+Suppose your application needs to retrieve information about a user from an API.
+
+Your application sends a GET request to the server. The server responds with a status code and possibly a response body containing the user's information.
+
+```text
+Go Application
+|
+| GET /users/10
+|
+v
+HTTP Server
+|
+| 200 OK
+```
+
+The `http.Client` manages the communication between your Go application and the remote server.
+
+---
+
+## 2. Using http.Get
+
+The `http.Get` function is one of the simplest ways to send an HTTP GET request. It is useful when you need to retrieve information from a server and do not need much customization.
+
+Its basic signature is:
+
+```go
+func Get(url string) (resp *Response, err error)
+```
+
+It accepts a URL and returns an HTTP response or an error.
+
+Here is a basic example using a local test server. A local server makes the example reliable because it does not depend on an external website.
+
+### Example: get.go
 
 ```go
 package main
 
-import "fmt"
+import (
+"fmt"
+"log"
+"net/http"
+"net/http/httptest"
+)
 
 func main() {
-	fmt.Println("Hello from HTTP Client")
+// Create a local test server.
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+fmt.Fprintln(w, "Hello from the server")
+},
+))
+defer server.Close()
+
+// Send a GET request.
+resp, err := http.Get(server.URL)
+if err != nil {
+log.Fatalf("request failed: %v", err)
+}
+defer resp.Body.Close()
+
+fmt.Println("Status:", resp.Status)
 }
 ```
 
-## Next Steps
+Run the program:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying http client to a small project.
+```bash
+go run get.go
+```
+
+Expected output:
+
+```text
+Status: 200 OK
+```
+
+The `httptest.NewServer` function starts a temporary HTTP server for testing. Its URL is assigned to `server.URL`, so the client can send a request to it without relying on an external service.
+
+Notice the following line:
+
+```go
+defer resp.Body.Close()
+```
+
+This is essential. The response body must be closed after you finish reading it. You will learn more about this later in the lesson.
+
+### When should you use http.Get?
+
+Use `http.Get` when:
+
+- You only need to send a GET request.
+- You do not need custom request headers.
+- You do not need a custom request body.
+- The default client behavior is appropriate for your application.
+
+For more control, create an `http.Client` and build the request yourself.
+
+---
+
+## 3. Using http.Post
+
+The `http.Post` function sends an HTTP POST request. It is useful when you want to submit data to a server.
+
+Its signature is:
+
+```go
+func Post(url, contentType string, body io.Reader) (resp *Response, err error)
+```
+
+It accepts three arguments:
+
+- `url`: The destination address.
+- `contentType`: The type of data being sent.
+- `body`: The request body, which implements `io.Reader`.
+
+For example, you might send plain text to a server using `http.Post`.
+
+### Example: post.go
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+"net/http/httptest"
+"strings"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+fmt.Println("Method:", r.Method)
+fmt.Println("Content-Type:", r.Header.Get("Content-Type"))
+
+fmt.Fprintln(w, "Data received")
+},
+))
+defer server.Close()
+
+body := strings.NewReader("Hello from Go client")
+
+resp, err := http.Post(server.URL, "text/plain", body)
+if err != nil {
+log.Fatalf("request failed: %v", err)
+}
+defer resp.Body.Close()
+
+fmt.Println("Status:", resp.Status)
+}
+```
+
+Run the program:
+
+```bash
+go run post.go
+```
+
+Expected output:
+
+```text
+Method: POST
+Content-Type: text/plain
+Status: 200 OK
+```
+
+The server receives the request and prints its method and content type. The client then prints the response status.
+
+### Important limitation
+
+`http.Post` is convenient, but it does not provide a direct way to configure custom headers or a request-specific context.
+
+When you need more control, use `http.NewRequest` or `http.NewRequestWithContext` with a custom client.
+
+---
+
+## 4. Why the Default HTTP Client Can Be Dangerous
+
+Go provides a default HTTP client through:
+
+```go
+http.DefaultClient
+```
+
+The convenience functions `http.Get` and `http.Post` use this default client.
+
+The default client does not have a timeout configured. This can become a serious problem when your application communicates with a slow or unresponsive server.
+
+Imagine your application calls an external API. The server accepts the connection but takes an extremely long time to respond.
+
+If many requests get stuck, your application can accumulate waiting goroutines and consume resources. This can eventually affect the entire application.
+
+### The dangerous pattern
+
+```go
+resp, err := http.Get("https://example.com")
+```
+
+This code does not set a request timeout. If the server becomes unresponsive, the request may wait indefinitely from the application's perspective.
+
+A timeout limits how long the client waits for the complete request operation.
+
+### Why timeouts matter
+
+Consider an application that depends on a third-party API.
+
+- The API may become temporarily unavailable.
+- A network connection may become unstable.
+- A server may respond extremely slowly.
+- A request may never complete successfully.
+
+Without a timeout, your application has no configured overall time limit for that operation.
+
+For production applications, avoid using the default client without considering timeout behavior.
+
+---
+
+## 5. Creating a Custom HTTP Client
+
+You can create your own HTTP client using the `http.Client` struct.
+
+The most important field for beginners is `Timeout`.
+
+```go
+client := &http.Client{
+Timeout: 5 * time.Second,
+}
+```
+
+This creates a client with a five-second timeout.
+
+If the complete request operation takes longer than the configured duration, the client returns an error.
+
+The timeout covers the entire request lifecycle, including connection establishment, redirects, and reading the response body.
+
+### Example: custom-client.go
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+"net/http/httptest"
+"time"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+time.Sleep(100 * time.Millisecond)
+fmt.Fprintln(w, "Delayed response")
+},
+))
+defer server.Close()
+
+client := &http.Client{
+Timeout: 2 * time.Second,
+}
+
+resp, err := client.Get(server.URL)
+if err != nil {
+log.Fatalf("request failed: %v", err)
+}
+defer resp.Body.Close()
+
+fmt.Println("Status:", resp.Status)
+}
+```
+
+Run the program:
+
+```bash
+go run custom-client.go
+```
+
+Expected output:
+
+```text
+Status: 200 OK
+```
+
+The server waits for a short time before responding. Because that delay is shorter than the client's timeout, the request succeeds.
+
+### What happens when a timeout is exceeded?
+
+You can test this by setting a very short timeout while making the server wait longer.
+
+### Example: timeout.go
+
+```go
+package main
+
+import (
+"fmt"
+"net/http"
+"net/http/httptest"
+"time"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+time.Sleep(500 * time.Millisecond)
+fmt.Fprintln(w, "Slow response")
+},
+))
+defer server.Close()
+
+client := &http.Client{
+Timeout: 100 * time.Millisecond,
+}
+
+resp, err := client.Get(server.URL)
+if err != nil {
+fmt.Println("Request failed:", err)
+return
+}
+defer resp.Body.Close()
+
+fmt.Println("Status:", resp.Status)
+}
+```
+
+Run the program:
+
+```bash
+go run timeout.go
+```
+
+Expected output:
+
+```text
+Request failed: Get "...": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+```
+
+The exact error wording can vary by Go version and where the timeout occurs. The important point is that the client stops waiting when its deadline is exceeded.
+
+### Choosing a timeout
+
+There is no universal timeout that works for every application. A request to a nearby internal service may need a short timeout, while an operation involving a slower external service may need more time.
+
+Choose a timeout based on the expected response time and the requirements of your application. Avoid leaving it unset for production code.
+
+---
+
+## 6. Building Requests with http.NewRequest
+
+The convenience functions are useful for simple operations, but real applications often need more control.
+
+For example, an API may require:
+
+- A custom `Authorization` header.
+- A specific `Content-Type`.
+- An `Accept` header.
+- A custom HTTP method.
+- A request body.
+
+The `http.NewRequest` function lets you build a request before sending it.
+
+Its signature is:
+
+```go
+func NewRequest(method, url string, body io.Reader) (*Request, error)
+```
+
+It accepts:
+
+- `method`: The HTTP method, such as GET or POST.
+- `url`: The destination URL.
+- `body`: An optional request body.
+
+After creating the request, you can modify its headers and send it using an HTTP client.
+
+### Example: new-request.go
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+"net/http/httptest"
+"time"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+fmt.Println("Method:", r.Method)
+fmt.Println("Authorization:", r.Header.Get("Authorization"))
+fmt.Println("Accept:", r.Header.Get("Accept"))
+
+fmt.Fprintln(w, "Request received")
+},
+))
+defer server.Close()
+
+client := &http.Client{
+Timeout: 5 * time.Second,
+}
+
+req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+if err != nil {
+log.Fatalf("failed to create request: %v", err)
+}
+
+req.Header.Set("Authorization", "Bearer example-token")
+req.Header.Set("Accept", "application/json")
+
+resp, err := client.Do(req)
+if err != nil {
+log.Fatalf("request failed: %v", err)
+}
+defer resp.Body.Close()
+
+fmt.Println("Status:", resp.Status)
+}
+```
+
+The example needs the `time` package for the timeout. Here is the complete import block for the runnable file:
+
+```go
+import (
+"fmt"
+"log"
+"net/http"
+"net/http/httptest"
+"time"
+)
+```
+
+Run the complete program:
+
+```bash
+go run new-request.go
+```
+
+Expected output:
+
+```text
+Method: GET
+Authorization: Bearer example-token
+Accept: application/json
+Status: 200 OK
+```
+
+The `req.Header.Set` method adds or replaces a header value. The `client.Do` method sends the prepared request and returns the response.
+
+### Why use client.Do?
+
+The `Do` method gives you control over the complete request object.
+
+You can use it for GET, POST, PUT, PATCH, DELETE, and other HTTP methods. It is especially useful when you need headers, a body, or a context.
+
+---
+
+## 7. Building Requests with http.NewRequestWithContext
+
+Sometimes you need to cancel a request before it finishes.
+
+For example, a user may leave a page while your application is waiting for an API response. Continuing that request may waste resources.
+
+Go provides contexts for managing cancellation and deadlines.
+
+The `http.NewRequestWithContext` function creates a request associated with a context.
+
+Its signature is:
+
+```go
+func NewRequestWithContext(
+ctx context.Context,
+method, url string,
+body io.Reader,
+) (*Request, error)
+```
+
+The context controls how long the request remains active. When the context is canceled or its deadline expires, the request can be stopped.
+
+### Example: request-context.go
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"net/http"
+"net/http/httptest"
+"time"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+time.Sleep(500 * time.Millisecond)
+fmt.Fprintln(w, "Slow response")
+},
+))
+defer server.Close()
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+100*time.Millisecond,
+)
+defer cancel()
+
+req, err := http.NewRequestWithContext(
+ctx,
+http.MethodGet,
+server.URL,
+nil,
+)
+if err != nil {
+fmt.Println("Failed to create request:", err)
+return
+}
+
+client := &http.Client{
+Timeout: 2 * time.Second,
+}
+
+resp, err := client.Do(req)
+if err != nil {
+fmt.Println("Request failed:", err)
+return
+}
+defer resp.Body.Close()
+
+fmt.Println("Status:", resp.Status)
+}
+```
+
+Run the program:
+
+```bash
+go run request-context.go
+```
+
+Expected output:
+
+```text
+Request failed: Get "...": context deadline exceeded
+```
+
+The exact error text may vary. The request is canceled because the context deadline expires before the server finishes responding.
+
+### Understanding context.WithTimeout
+
+The following code creates a context that expires after 100 milliseconds:
+
+```go
+ctx, cancel := context.WithTimeout(
+context.Background(),
+100*time.Millisecond,
+)
+defer cancel()
+```
+
+The returned `cancel` function releases resources associated with the context. Calling it when the operation finishes is good practice.
+
+### Client timeout versus context timeout
+
+Both mechanisms can limit request duration, but they serve different purposes.
+
+- `http.Client.Timeout` sets a timeout for requests made through that client.
+- `context.WithTimeout` sets a deadline for a particular operation or group of operations.
+
+A context is especially useful when a request belongs to a larger operation. For example, an incoming API request may call several external services, and all of them should stop when the original request is canceled.
+
+You can also use both together. The request ends when either applicable deadline is reached.
+
+---
+
+## 8. Setting Request Headers
+
+HTTP headers provide additional information about a request.
+
+For example, an API may require an authentication token or expect JSON data. You can add these details through the request's `Header` field.
+
+The header field is a map-like structure with helper methods.
+
+Common methods include:
+
+```go
+req.Header.Set("Authorization", "Bearer token")
+req.Header.Set("Content-Type", "application/json")
+req.Header.Add("Accept", "application/json")
+```
+
+The `Set` method replaces any existing value for that header. The `Add` method appends another value.
+
+### Common request headers
+
+| Header | Purpose |
+|---|---|
+| Authorization | Sends authentication credentials |
+| Content-Type | Describes the request body format |
+| Accept | Describes the response formats the client accepts |
+| User-Agent | Identifies the client application |
+
+For example, when sending JSON to an API, you generally set `Content-Type` to `application/json`.
+
+### Example: headers.go
+
+```go
+package main
+
+import (
+"fmt"
+"net/http"
+"net/http/httptest"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+fmt.Println("Content-Type:", r.Header.Get("Content-Type"))
+fmt.Println("Accept:", r.Header.Get("Accept"))
+fmt.Println("User-Agent:", r.Header.Get("User-Agent"))
+
+fmt.Fprintln(w, "Headers received")
+},
+))
+defer server.Close()
+
+req, err := http.NewRequest(
+http.MethodGet,
+server.URL,
+nil,
+)
+if err != nil {
+fmt.Println("Failed to create request:", err)
+return
+}
+
+req.Header.Set("Accept", "application/json")
+req.Header.Set("User-Agent", "MyGoApplication/1.0")
+
+client := &http.Client{}
+
+resp, err := client.Do(req)
+if err != nil {
+fmt.Println("Request failed:", err)
+return
+}
+defer resp.Body.Close()
+
+fmt.Println("Status:", resp.Status)
+}
+```
+
+Run the program:
+
+```bash
+go run headers.go
+```
+
+Expected output:
+
+```text
+Content-Type:
+Accept: application/json
+User-Agent: MyGoApplication/1.0
+Status: 200 OK
+```
+
+The content type is empty because this GET request does not contain a request body and the example does not set that header.
+
+Do not send authentication credentials to untrusted destinations. In production applications, use HTTPS when sending sensitive information.
+
+---
+
+## 9. Sending a JSON Request Body
+
+Most REST APIs exchange JSON data.
+
+For example, a user registration endpoint may expect a request body containing a name and email address.
+
+The `encoding/json` package can convert a struct into JSON.
+
+The `bytes` package provides a buffer that can be used as the request body.
+
+The general process is:
+
+1. Create a Go struct.
+2. Encode it into JSON.
+3. Create a request using the encoded data.
+4. Set the `Content-Type` header.
+5. Send the request using an HTTP client.
+
+### Example: json-request.go
+
+```go
+package main
+
+import (
+"bytes"
+"encoding/json"
+"fmt"
+"net/http"
+"net/http/httptest"
+)
+
+type User struct {
+Name string `json:"name"`
+Email string `json:"email"`
+}
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+var user User
+
+err := json.NewDecoder(r.Body).Decode(&user)
+if err != nil {
+http.Error(w, "invalid JSON", http.StatusBadRequest)
+return
+}
+
+fmt.Println("Received name:", user.Name)
+fmt.Println("Received email:", user.Email)
+
+w.WriteHeader(http.StatusCreated)
+fmt.Fprintln(w, "User created")
+},
+))
+defer server.Close()
+
+user := User{
+Name: "Alex",
+Email: "alex@example.com",
+}
+
+jsonData, err := json.Marshal(user)
+if err != nil {
+fmt.Println("Failed to encode JSON:", err)
+return
+}
+
+req, err := http.NewRequest(
+http.MethodPost,
+server.URL,
+bytes.NewBuffer(jsonData),
+)
+if err != nil {
+fmt.Println("Failed to create request:", err)
+return
+}
+
+req.Header.Set("Content-Type", "application/json")
+
+client := &http.Client{}
+
+resp, err := client.Do(req)
+if err != nil {
+fmt.Println("Request failed:", err)
+return
+}
+defer resp.Body.Close()
+
+fmt.Println("Status:", resp.Status)
+}
+```
+
+Run the program:
+
+```bash
+go run json-request.go
+```
+
+Expected output:
+
+```text
+Received name: Alex
+Received email: alex@example.com
+Status: 201 Created
+```
+
+The `json.Marshal` function converts the Go struct into JSON bytes. The `bytes.NewBuffer` function makes those bytes available as an `io.Reader`, which can be passed to `http.NewRequest`.
+
+The server uses `json.NewDecoder` to decode the incoming request body into a Go struct.
+
+### Understanding Content-Type
+
+The following line tells the server that the request body contains JSON:
+
+```go
+req.Header.Set("Content-Type", "application/json")
+```
+
+Without the correct content type, an API may reject the request or interpret its body incorrectly.
+
+Remember that `Content-Type` describes the body you send.
+
+`Accept` describes the response format you want to receive.
+
+---
+
+## 10. Reading the HTTP Response
+
+After sending a request, the server returns an HTTP response.
+
+The response contains several useful fields:
+
+- `Status`: The complete status text, such as `200 OK`.
+- `StatusCode`: The numeric status code, such as `200`.
+- `Header`: The response headers.
+- `Body`: The response body.
+- `Request`: The request that produced the response.
+
+You can read these fields after calling `client.Do`.
+
+The response body is an `io.ReadCloser`. That means it supports reading and closing.
+
+A common way to read a small response body is `io.ReadAll`.
+
+### Example: read-response.go
+
+```go
+package main
+
+import (
+"fmt"
+"io"
+"net/http"
+"net/http/httptest"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+w.Header().Set("Content-Type", "text/plain")
+fmt.Fprint(w, "Hello from Go HTTP server")
+},
+))
+defer server.Close()
+
+client := &http.Client{}
+
+resp, err := client.Get(server.URL)
+if err != nil {
+fmt.Println("Request failed:", err)
+return
+}
+defer resp.Body.Close()
+
+body, err := io.ReadAll(resp.Body)
+if err != nil {
+fmt.Println("Failed to read response:", err)
+return
+}
+
+fmt.Println("Status:", resp.Status)
+fmt.Println("Status code:", resp.StatusCode)
+fmt.Println("Content-Type:", resp.Header.Get("Content-Type"))
+fmt.Println("Body:", string(body))
+}
+```
+
+Run the program:
+
+```bash
+go run read-response.go
+```
+
+Expected output:
+
+```text
+Status: 200 OK
+Status code: 200
+Content-Type: text/plain
+Body: Hello from Go HTTP server
+```
+
+The `io.ReadAll` function reads the response body until the end of the stream. It returns the body as a byte slice.
+
+You can convert the byte slice into a string when you want to display text:
+
+```go
+fmt.Println(string(body))
+```
+
+### Reading JSON responses
+
+If an API returns JSON, you can decode the response directly into a struct instead of converting the entire body into a string.
+
+For example:
+
+```go
+type User struct {
+ID int `json:"id"`
+Name string `json:"name"`
+}
+```
+
+Then decode the response:
+
+```go
+var user User
+
+err := json.NewDecoder(resp.Body).Decode(&user)
+if err != nil {
+return err
+}
+```
+
+This approach is useful when the response body contains structured data. It avoids manually parsing JSON text.
+
+---
+
+## 11. Always Close resp.Body
+
+One of the most important rules when using Go's HTTP client is to close the response body.
+
+After a successful request, the client returns a response whose body must be closed by the caller.
+
+Use:
+
+```go
+defer resp.Body.Close()
+```
+
+Place it immediately after checking that the request succeeded.
+
+### Why is closing important?
+
+Go's HTTP transport manages network connections and can reuse them for future requests. Properly reading and closing the response body helps release the connection for reuse.
+
+If response bodies are repeatedly left open, your application may hold resources longer than necessary. This can reduce performance and eventually cause connection-related problems.
+
+### Correct pattern
+
+```go
+resp, err := client.Do(req)
+if err != nil {
+return err
+}
+defer resp.Body.Close()
+```
+
+The order matters.
+
+First, check the error. Only then should you access `resp.Body`.
+
+### What if the request fails?
+
+If `client.Do` returns an error, there may be no usable response body to close. Always check the error before accessing the response.
+
+### What if you only need the status code?
+
+You should still close the response body even if you do not need its contents.
+
+```go
+resp, err := client.Get(url)
+if err != nil {
+return err
+}
+defer resp.Body.Close()
+
+fmt.Println(resp.StatusCode)
+```
+
+For small responses, reading the body before closing it is generally useful because it allows connection reuse. For large responses, avoid reading unnecessary data into memory.
+
+---
+
+## 12. Checking HTTP Status Codes
+
+A successful call to `client.Do` does not necessarily mean the server performed the requested operation successfully.
+
+This is an important concept for Go developers.
+
+Suppose you request a user who does not exist. The server may return:
+
+```text
+404 Not Found
+```
+
+The HTTP request itself was successfully sent and a valid HTTP response was received. Therefore, the `client.Do` call can return a nil error.
+
+HTTP status codes describe the result of the server's processing. Network and request errors are reported through the Go `error` value.
+
+### Common status codes
+
+| Status | Meaning |
+|---|---|
+| 200 OK | Request succeeded |
+| 201 Created | A resource was created |
+| 204 No Content | Request succeeded without a response body |
+| 400 Bad Request | The request was invalid |
+| 401 Unauthorized | Authentication is required or invalid |
+| 403 Forbidden | The server refuses access |
+| 404 Not Found | The requested resource does not exist |
+| 500 Internal Server Error | The server encountered an error |
+| 503 Service Unavailable | The server is temporarily unavailable |
+
+### Example: status-code.go
+
+```go
+package main
+
+import (
+"fmt"
+"net/http"
+"net/http/httptest"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+http.Error(
+w,
+"user not found",
+http.StatusNotFound,
+)
+},
+))
+defer server.Close()
+
+client := &http.Client{}
+
+resp, err := client.Get(server.URL)
+
+fmt.Println("Go error:", err)
+
+if err != nil {
+return
+}
+defer resp.Body.Close()
+
+fmt.Println("Status code:", resp.StatusCode)
+
+if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+fmt.Println("Server returned an unsuccessful status")
+}
+}
+```
+
+Run the program:
+
+```bash
+go run status-code.go
+```
+
+Expected output:
+
+```text
+Go error: <nil>
+Status code: 404
+Server returned an unsuccessful status
+```
+
+This demonstrates why you must inspect `StatusCode`.
+
+The server returned a valid HTTP response, so Go did not treat the 404 status as a transport error.
+
+### Checking for success
+
+Many applications treat all 2xx responses as successful.
+
+```go
+if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+return fmt.Errorf("unexpected status: %s", resp.Status)
+}
+```
+
+This is a useful general check when an API operation expects a successful response.
+
+However, not every operation has the same expected status code. For example, a resource creation endpoint may return `201 Created`, while a deletion endpoint may return `204 No Content`.
+
+When an API contract specifies an exact status code, validate that exact value.
+
+---
+
+## 13. Limiting How Much Response Body You Read
+
+Reading an entire response body with `io.ReadAll` is convenient, but it can be dangerous when the response size is unknown.
+
+Imagine your application calls an API that accidentally returns a very large document. If you read the entire body into memory, the application may consume excessive memory or crash.
+
+A safer approach is to limit how many bytes you read.
+
+Go provides `io.LimitReader` for this purpose.
+
+Its basic usage is:
+
+```go
+limited := io.LimitReader(resp.Body, maxBytes)
+```
+
+It creates a reader that stops after reading the specified number of bytes.
+
+### Example: limit-body.go
+
+```go
+package main
+
+import (
+"fmt"
+"io"
+"net/http"
+"net/http/httptest"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+fmt.Fprint(
+w,
+"This is a response body that contains more than twenty bytes.",
+)
+},
+))
+defer server.Close()
+
+client := &http.Client{}
+
+resp, err := client.Get(server.URL)
+if err != nil {
+fmt.Println("Request failed:", err)
+return
+}
+defer resp.Body.Close()
+
+const maxBytes = 20
+
+body, err := io.ReadAll(
+io.LimitReader(resp.Body, maxBytes),
+)
+if err != nil {
+fmt.Println("Failed to read response:", err)
+return
+}
+
+fmt.Println("Bytes read:", len(body))
+fmt.Println("Body:", string(body))
+}
+```
+
+Run the program:
+
+```bash
+go run limit-body.go
+```
+
+Expected output:
+
+```text
+Bytes read: 20
+Body: This is a response
+```
+
+The program reads only the first 20 bytes of the response body. It does not load the remaining content into memory.
+
+### Understanding the limit
+
+The limit applies to the number of bytes read, not the number of characters. For UTF-8 text, one character may use multiple bytes.
+
+Also, `io.LimitReader` does not automatically tell you whether the original response was larger than the limit. It simply stops reading at the limit.
+
+If you need to detect oversized responses, read up to one byte beyond the allowed size.
+
+### Detecting a response that exceeds the limit
+
+For example, suppose your application accepts response bodies up to 1 MB. You can read at most 1 MB plus one byte and then check the length.
+
+```go
+const maxBytes = 1 << 20
+
+body, err := io.ReadAll(
+io.LimitReader(resp.Body, maxBytes+1),
+)
+if err != nil {
+return err
+}
+
+if int64(len(body)) > maxBytes {
+return fmt.Errorf("response body exceeds limit")
+}
+```
+
+This approach lets you distinguish a response that fits within the limit from one that exceeds it.
+
+You should also consider checking the response's `Content-Length` header when available. However, do not rely on that header alone because some responses do not provide it, and the actual body should still be read safely.
+
+---
+
+## 14. Combining the Concepts in a Practical API Client
+
+Now combine the main concepts into one practical example.
+
+Imagine your Go application needs to send a JSON request to an API and receive a JSON response. You need a timeout, context support, correct headers, status checking, response-body closing, and a body-size limit.
+
+The following example uses a local test server so that it can run without internet access.
+
+### Example: api-client.go
+
+```go
+package main
+
+import (
+"bytes"
+"context"
+"encoding/json"
+"errors"
+"fmt"
+"io"
+"net/http"
+"net/http/httptest"
+"time"
+)
+
+type CreateUserRequest struct {
+Name string `json:"name"`
+Email string `json:"email"`
+}
+
+type CreateUserResponse struct {
+ID int `json:"id"`
+Message string `json:"message"`
+}
+
+func createUser(
+ctx context.Context,
+client *http.Client,
+url string,
+request CreateUserRequest,
+) (*CreateUserResponse, error) {
+jsonData, err := json.Marshal(request)
+if err != nil {
+return nil, fmt.Errorf("encode request: %w", err)
+}
+
+req, err := http.NewRequestWithContext(
+ctx,
+http.MethodPost,
+url,
+bytes.NewBuffer(jsonData),
+)
+if err != nil {
+return nil, fmt.Errorf("create request: %w", err)
+}
+
+req.Header.Set("Content-Type", "application/json")
+req.Header.Set("Accept", "application/json")
+
+resp, err := client.Do(req)
+if err != nil {
+return nil, fmt.Errorf("send request: %w", err)
+}
+defer resp.Body.Close()
+
+const maxResponseBytes = 1 << 20
+
+body, err := io.ReadAll(
+io.LimitReader(resp.Body, maxResponseBytes+1),
+)
+if err != nil {
+return nil, fmt.Errorf("read response: %w", err)
+}
+
+if int64(len(body)) > maxResponseBytes {
+return nil, errors.New("response body exceeds limit")
+}
+
+if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+return nil, fmt.Errorf(
+"unexpected status %s: %s",
+resp.Status,
+string(body),
+)
+}
+
+var result CreateUserResponse
+
+if err := json.Unmarshal(body, &result); err != nil {
+return nil, fmt.Errorf("decode response: %w", err)
+}
+
+return &result, nil
+}
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+var request CreateUserRequest
+
+if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+http.Error(
+w,
+"invalid JSON",
+http.StatusBadRequest,
+)
+return
+}
+
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(http.StatusCreated)
+
+response := CreateUserResponse{
+ID: 101,
+Message: "User created successfully",
+}
+
+json.NewEncoder(w).Encode(response)
+},
+))
+defer server.Close()
+
+client := &http.Client{
+Timeout: 5 * time.Second,
+}
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+3*time.Second,
+)
+defer cancel()
+
+result, err := createUser(
+ctx,
+client,
+server.URL,
+CreateUserRequest{
+Name: "Alex",
+Email: "alex@example.com",
+},
+)
+if err != nil {
+fmt.Println("Failed to create user:", err)
+return
+}
+
+fmt.Println("User ID:", result.ID)
+fmt.Println("Message:", result.Message)
+}
+```
+
+Run the program:
+
+```bash
+go run api-client.go
+```
+
+Expected output:
+
+```text
+User ID: 101
+Message: User created successfully
+```
+
+### Understanding the design
+
+The `createUser` function accepts a context, an HTTP client, a URL, and request data. This makes the function reusable and easier to test.
+
+The function converts the input struct into JSON and creates a POST request. It then attaches the context and sets the appropriate headers.
+
+After receiving the response, it closes the body, checks the status code, limits the amount of data read, and decodes the JSON response.
+
+This structure is a useful starting point for writing API clients in real Go applications. Larger applications may add retries, logging, authentication, and more detailed error types.
+
+---
+
+## 15. Common Mistakes
+
+### 1. Using the default client without a timeout
+
+This code is convenient:
+
+```go
+resp, err := http.Get(url)
+```
+
+However, the default client has no overall timeout configured. A slow or unresponsive server can leave your application waiting.
+
+Better approach:
+
+Create a custom `http.Client` with a suitable timeout.
+
+```go
+client := &http.Client{
+Timeout: 5 * time.Second,
+}
+```
+
+### 2. Forgetting to close the response body
+
+A common mistake is reading the response and forgetting to close its body.
+
+```go
+resp, err := client.Get(url)
+if err != nil {
+return err
+}
+
+// Missing resp.Body.Close()
+```
+
+This can prevent efficient connection reuse and leave resources occupied.
+
+Better approach:
+
+Close the response body immediately after checking the request error.
+
+```go
+resp, err := client.Get(url)
+if err != nil {
+return err
+}
+defer resp.Body.Close()
+```
+
+### 3. Assuming a 404 response is a Go error
+
+A request can return a valid HTTP response with a 404 or 500 status code.
+
+```go
+resp, err := client.Get(url)
+if err != nil {
+return err
+}
+
+// A 404 response can still reach this point.
+```
+
+Better approach:
+
+Inspect the status code separately.
+
+```go
+if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+return fmt.Errorf("unexpected status: %s", resp.Status)
+}
+```
+
+### 4. Reading an unlimited response body
+
+Using `io.ReadAll` without considering the response size can consume excessive memory.
+
+```go
+body, err := io.ReadAll(resp.Body)
+```
+
+This may be acceptable for a small, trusted response, but it is risky when the size is unknown.
+
+Better approach:
+
+Limit the amount of data you read.
+
+```go
+body, err := io.ReadAll(
+io.LimitReader(resp.Body, 1024*1024),
+)
+```
+
+### 5. Sending JSON without setting Content-Type
+
+A server may expect JSON but receive a request without the appropriate content type.
+
+Better approach:
+
+Set the header when sending JSON.
+
+```go
+req.Header.Set("Content-Type", "application/json")
+```
+
+### 6. Ignoring request errors
+
+A request may fail because of DNS problems, connection failures, timeouts, or context cancellation.
+
+Better approach:
+
+Always check the returned error before accessing the response.
+
+```go
+resp, err := client.Do(req)
+if err != nil {
+return err
+}
+defer resp.Body.Close()
+```
+
+### 7. Forgetting to cancel a context
+
+When you create a context with a timeout or cancellation function, you should call the returned cancel function when the operation finishes.
+
+Better approach:
+
+```go
+ctx, cancel := context.WithTimeout(
+context.Background(),
+3*time.Second,
+)
+defer cancel()
+```
+
+### 8. Creating a new HTTP client for every request
+
+Creating a new client repeatedly can prevent your application from benefiting from shared transport settings and connection pooling.
+
+Better approach:
+
+Reuse a configured client when appropriate. An `http.Client` is safe for concurrent use by multiple goroutines.
+
+---
+
+## 16. Practice Exercises
+
+Complete these exercises to test your understanding. Use `httptest.NewServer` so your programs do not depend on external websites.
+
+### Exercise 1: Create a GET API Client
+
+Build a program that:
+
+- Starts a local HTTP test server.
+- Returns the message `Welcome to Go HTTP Client`.
+- Creates a custom HTTP client with a two-second timeout.
+- Sends a GET request.
+- Reads and prints the response body.
+- Prints the HTTP status code.
+- Closes the response body correctly.
+
+Expected output:
+
+```text
+Status: 200
+Message: Welcome to Go HTTP Client
+```
+
+### Exercise 2: Send JSON Data
+
+Build a program that sends a POST request containing this data:
+
+```json
+{"name":"Alex","email":"alex@example.com"}
+```
+
+Your program should:
+
+- Define a struct for the request data.
+- Convert the struct into JSON.
+- Set the `Content-Type` header.
+- Decode the JSON on the server.
+- Return a `201 Created` response.
+- Check the response status code.
+
+Expected output:
+
+```text
+Received: Alex
+Email: alex@example.com
+Status: 201
+```
+
+### Exercise 3: Handle Timeout and Large Responses
+
+Build a program with a local test server that:
+
+- Waits for 500 milliseconds before responding.
+- Returns a response body larger than 100 bytes.
+- Uses a context with a 100-millisecond timeout.
+- Demonstrates that the request is canceled.
+- In a separate request, uses a suitable timeout and reads no more than 100 bytes.
+- Closes every successful response body.
+
+Expected output should demonstrate:
+
+```text
+First request: context deadline exceeded
+Second request bytes read: 100
+```
+
+The exact error message may vary depending on the Go version.
+
+### Solutions
+
+#### Solution 1: Create a GET API Client
+
+File: `exercise-1.go`
+
+```go
+package main
+
+import (
+"fmt"
+"io"
+"net/http"
+"net/http/httptest"
+"strings"
+"time"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+fmt.Fprintln(w, "Welcome to Go HTTP Client")
+},
+))
+defer server.Close()
+
+client := &http.Client{
+Timeout: 2 * time.Second,
+}
+
+resp, err := client.Get(server.URL)
+if err != nil {
+fmt.Println("Request failed:", err)
+return
+}
+defer resp.Body.Close()
+
+body, err := io.ReadAll(resp.Body)
+if err != nil {
+fmt.Println("Failed to read response:", err)
+return
+}
+
+fmt.Println("Status:", resp.StatusCode)
+fmt.Println("Message:", strings.TrimSpace(string(body)))
+}
+```
+
+Run:
+
+```bash
+go run exercise-1.go
+```
+
+Expected output:
+
+```text
+Status: 200
+Message: Welcome to Go HTTP Client
+```
+
+The server adds a newline because `fmt.Fprintln` prints a line ending. The solution removes that final newline before printing the message.
+
+#### Solution 2: Send JSON Data
+
+File: `exercise-2.go`
+
+```go
+package main
+
+import (
+"bytes"
+"encoding/json"
+"fmt"
+"net/http"
+"net/http/httptest"
+)
+
+type User struct {
+Name string `json:"name"`
+Email string `json:"email"`
+}
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+var user User
+
+if err := json.NewDecoder(r.Body).Decode(&user); err != nil {
+http.Error(w, "invalid JSON", http.StatusBadRequest)
+return
+}
+
+fmt.Println("Received:", user.Name)
+fmt.Println("Email:", user.Email)
+
+w.WriteHeader(http.StatusCreated)
+fmt.Fprintln(w, "User created")
+},
+))
+defer server.Close()
+
+user := User{
+Name: "Alex",
+Email: "alex@example.com",
+}
+
+jsonData, err := json.Marshal(user)
+if err != nil {
+fmt.Println("Failed to encode JSON:", err)
+return
+}
+
+req, err := http.NewRequest(
+http.MethodPost,
+server.URL,
+bytes.NewBuffer(jsonData),
+)
+if err != nil {
+fmt.Println("Failed to create request:", err)
+return
+}
+
+req.Header.Set("Content-Type", "application/json")
+
+client := &http.Client{}
+
+resp, err := client.Do(req)
+if err != nil {
+fmt.Println("Request failed:", err)
+return
+}
+defer resp.Body.Close()
+
+if resp.StatusCode != http.StatusCreated {
+fmt.Println("Unexpected status:", resp.Status)
+return
+}
+
+fmt.Println("Status:", resp.StatusCode)
+}
+```
+
+Run:
+
+```bash
+go run exercise-2.go
+```
+
+Expected output:
+
+```text
+Received: Alex
+Email: alex@example.com
+Status: 201
+```
+
+The client converts the struct into JSON before sending it. The server decodes the JSON into another struct and returns a `201 Created` response.
+
+#### Solution 3: Handle Timeout and Large Responses
+
+File: `exercise-3.go`
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"io"
+"net/http"
+"net/http/httptest"
+"strings"
+"time"
+)
+
+func main() {
+server := httptest.NewServer(http.HandlerFunc(
+func(w http.ResponseWriter, r *http.Request) {
+time.Sleep(500 * time.Millisecond)
+
+fmt.Fprint(w, strings.Repeat("A", 500))
+},
+))
+defer server.Close()
+
+client := &http.Client{
+Timeout: 2 * time.Second,
+}
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+100*time.Millisecond,
+)
+defer cancel()
+
+req, err := http.NewRequestWithContext(
+ctx,
+http.MethodGet,
+server.URL,
+nil,
+)
+if err != nil {
+fmt.Println("Failed to create request:", err)
+return
+}
+
+resp, err := client.Do(req)
+if err != nil {
+fmt.Println("First request:", err)
+} else {
+resp.Body.Close()
+fmt.Println("First request unexpectedly succeeded")
+}
+
+secondResp, err := client.Get(server.URL)
+if err != nil {
+fmt.Println("Second request failed:", err)
+return
+}
+defer secondResp.Body.Close()
+
+body, err := io.ReadAll(
+io.LimitReader(secondResp.Body, 100),
+)
+if err != nil {
+fmt.Println("Failed to read response:", err)
+return
+}
+
+fmt.Println("Second request bytes read:", len(body))
+}
+```
+
+Run:
+
+```bash
+go run exercise-3.go
+```
+
+Expected output:
+
+```text
+First request: Get "...": context deadline exceeded
+Second request bytes read: 100
+```
+
+The first request is canceled because its context expires before the server finishes. The second request succeeds, but the client reads only the first 100 bytes of the response body.
+
+---
+
+## Summary
+
+- The `net/http` package provides Go's standard HTTP client functionality.
+- `http.Get` sends a simple GET request, while `http.Post` sends a simple POST request.
+- The default HTTP client has no overall timeout configured, so use a custom client for predictable request behavior.
+- Create a custom `http.Client` with the `Timeout` field to limit the complete request operation.
+- Use `http.NewRequest` when you need to configure the HTTP method, headers, or request body.
+- Use `http.NewRequestWithContext` when a request needs cancellation or a deadline.
+- Set headers such as `Content-Type`, `Accept`, and `Authorization` when the API requires them.
+- Use `encoding/json` to encode request data and decode JSON responses.
+- Always close `resp.Body` after a successful request.
+- Check `resp.StatusCode` because HTTP responses such as 404 and 500 are not automatically returned as Go errors.
+- Use `io.LimitReader` to prevent reading an unexpectedly large response body into memory.
+- Reuse configured HTTP clients when appropriate because they support connection pooling and concurrent use.

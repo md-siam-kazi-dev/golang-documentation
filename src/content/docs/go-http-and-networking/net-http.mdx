@@ -1,36 +1,2663 @@
 ---
 title: "net/http"
-description: "Learn about net/http in Go."
 order: 2
 section: "Go - HTTP & Networking"
-slug: "net-http"
+description: "Learn how Go's standard net/http package provides HTTP servers, clients, handlers, routing, and request-response handling."
 ---
 
-## Overview
+Imagine you are building a restaurant where different customers arrive with different requests. One customer wants to see the menu, another wants to place an order, and someone else wants to check an existing order. You need a system that receives each request and sends it to the correct place.
 
-net/http fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Go's `net/http` package provides exactly this kind of system for web applications. It gives you the tools to create HTTP servers, send HTTP requests, define handlers, manage routes, and communicate with other services.
 
-## Key Concepts
+In the previous lesson, you learned how HTTP works. Now, you will learn how Go implements HTTP communication through its standard library.
 
-- Understand the core idea behind net/http.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is the net/http Package?
+
+`net/http` is a standard library package in Go that provides functionality for building HTTP clients and servers.
+
+It is one of the most important packages for Go backend development because it allows you to create web applications without installing an external framework.
+
+You can use it to build:
+
+- REST APIs.
+- Web servers.
+- HTTP clients.
+- Request handlers.
+- Routing systems.
+- Middleware.
+- File servers.
+- Reverse proxies.
+
+Because it belongs to the Go standard library, you do not need to install an external dependency.
+
+You can import it directly:
+
+```go
+import "net/http"
+```
+
+### What Does net/http Contain?
+
+The package provides several important types and functions.
+
+**HTTP Server**
+
+The server functionality allows your application to listen for incoming HTTP requests and send responses.
+
+Important components include:
+
+- `http.Server`
+- `http.ListenAndServe`
+- `http.Serve`
+
+**HTTP Client**
+
+The client functionality allows your Go application to communicate with external HTTP services.
+
+Important components include:
+
+- `http.Client`
+- `http.Get`
+- `http.Post`
+- `http.NewRequest`
+- `http.NewRequestWithContext`
+
+**Handlers**
+
+Handlers define how incoming requests should be processed.
+
+Important components include:
+
+- `http.Handler`
+- `http.HandlerFunc`
+- `http.Handle`
+- `http.HandleFunc`
+
+**Routing**
+
+Routing determines which handler should process an incoming request.
+
+Important components include:
+
+- `http.ServeMux`
+- `http.NewServeMux`
+
+**Request and Response Types**
+
+These types provide access to incoming request information and outgoing response data.
+
+Important components include:
+
+- `http.Request`
+- `http.ResponseWriter`
+- `http.Response`
+
+### Why Is net/http Important?
+
+Go provides a powerful HTTP implementation directly in its standard library.
+
+You can build a complete backend API using only `net/http` and other standard library packages.
+
+For example, you can create an API that:
+
+1. Receives a request from a frontend.
+2. Identifies the requested endpoint.
+3. Reads the request body.
+4. Validates incoming information.
+5. Processes application logic.
+6. Sends a JSON response.
+
+Understanding this package is essential before learning advanced Go backend architecture.
+
+---
+
+## 2. Understanding HTTP Handlers
+
+A handler is a component responsible for processing an incoming HTTP request and producing an HTTP response.
+
+Whenever a request reaches your Go server, an appropriate handler processes it.
+
+For example, a user management application might have different handlers for:
+
+- Retrieving users.
+- Creating users.
+- Updating users.
+- Deleting users.
+
+Go represents handlers through an interface called `http.Handler`.
+
+### The http.Handler Interface
+
+The `http.Handler` interface is one of the most important concepts in Go HTTP programming.
+
+Its definition is simple:
+
+```go
+type Handler interface {
+ServeHTTP(ResponseWriter, *Request)
+}
+```
+
+Any type that implements the `ServeHTTP` method automatically satisfies the `http.Handler` interface.
+
+This is an example of Go's implicit interface implementation.
+
+You do not need to explicitly declare that a type implements `http.Handler`.
+
+### Understanding ServeHTTP
+
+The `ServeHTTP` method receives two arguments.
+
+**http.ResponseWriter**
+
+This argument allows the handler to construct and send an HTTP response.
+
+You can use it to:
+
+- Write response data.
+- Set response headers.
+- Set HTTP status codes.
+- Return JSON or plain text.
+
+**\*http.Request**
+
+This argument contains information about the incoming HTTP request.
+
+You can use it to access:
+
+- HTTP method.
+- URL path.
+- Query parameters.
+- Request headers.
+- Request body.
+- Cookies.
+- Context information.
+
+### Creating Your Own Handler Type
+
+Let's create a custom type that implements `http.Handler`.
+
+File: `main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+type HomeHandler struct{}
+
+func (h HomeHandler) ServeHTTP(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Hello from custom handler!")
+}
 
 func main() {
-	fmt.Println("Hello from net/http")
+handler := HomeHandler{}
+
+err := http.ListenAndServe(":8080", handler)
+
+log.Fatal(err)
 }
 ```
 
-## Next Steps
+### Understanding the Code
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying net/http to a small project.
+First, we define a custom type.
+
+```go
+type HomeHandler struct{}
+```
+
+This is an empty struct because the handler does not need to store any data.
+
+Next, we implement the required method.
+
+```go
+func (h HomeHandler) ServeHTTP(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Hello from custom handler!")
+}
+```
+
+Because `HomeHandler` implements `ServeHTTP`, it satisfies the `http.Handler` interface.
+
+Finally, we pass the handler to `http.ListenAndServe`.
+
+```go
+http.ListenAndServe(":8080", handler)
+```
+
+The server sends incoming requests to this handler.
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Open another terminal:
+
+```bash
+curl http://localhost:8080
+```
+
+Expected output:
+
+```text
+Hello from custom handler!
+```
+
+You have created an HTTP handler without using `http.HandleFunc`.
+
+### Why Are Interfaces Used?
+
+Go uses interfaces to allow different types to provide the same behavior.
+
+The HTTP server does not need to know the internal structure of your handler.
+
+It only needs a value that implements `http.Handler`.
+
+This makes HTTP handling flexible and allows you to create reusable components.
+
+For example, a logging handler, authentication handler, and custom application handler can all satisfy the same interface.
+
+---
+
+## 3. Understanding http.HandlerFunc
+
+Implementing the `ServeHTTP` method manually is useful, but it can become repetitive when you only need simple functions.
+
+Go provides `http.HandlerFunc` to solve this problem.
+
+`http.HandlerFunc` is an adapter that allows an ordinary function to behave like an `http.Handler`.
+
+Its underlying type is:
+
+```go
+type HandlerFunc func(ResponseWriter, *Request)
+```
+
+It also implements the `ServeHTTP` method.
+
+Conceptually, its implementation looks like this:
+
+```go
+func (f HandlerFunc) ServeHTTP(
+w ResponseWriter,
+r *Request,
+) {
+f(w, r)
+}
+```
+
+This means you can write a normal function and convert it into an HTTP handler.
+
+### Creating a Handler with HandlerFunc
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func homeHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Hello from HandlerFunc!")
+}
+
+func main() {
+var handler http.Handler = http.HandlerFunc(homeHandler)
+
+err := http.ListenAndServe(":8080", handler)
+
+log.Fatal(err)
+}
+```
+
+### Understanding the Code
+
+First, we create a normal Go function.
+
+```go
+func homeHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Hello from HandlerFunc!")
+}
+```
+
+This function has the same parameter signature required by `http.HandlerFunc`.
+
+Next, we convert the function into an HTTP handler.
+
+```go
+http.HandlerFunc(homeHandler)
+```
+
+The conversion creates a value that implements the `http.Handler` interface.
+
+This is possible because `http.HandlerFunc` already provides the required `ServeHTTP` method.
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Send a request:
+
+```bash
+curl http://localhost:8080
+```
+
+Expected output:
+
+```text
+Hello from HandlerFunc!
+```
+
+### Difference Between Handler and HandlerFunc
+
+These two concepts are related but different.
+
+**http.Handler**
+
+An interface requiring a `ServeHTTP` method.
+
+**http.HandlerFunc**
+
+A function type that implements the `http.Handler` interface.
+
+You can use either approach when creating HTTP handlers.
+
+For most simple endpoints, `http.HandleFunc` is convenient because it handles the conversion automatically.
+
+### When Should You Use Each?
+
+Use a custom `http.Handler` implementation when:
+
+- Your handler needs to maintain configuration.
+- You want a reusable handler type.
+- You need to organize complex behavior.
+- You want to attach dependencies to a handler.
+
+Use `http.HandlerFunc` when:
+
+- Your handler is a simple function.
+- You do not need a custom handler type.
+- You want straightforward endpoint definitions.
+
+Both approaches are valid Go HTTP programming techniques.
+
+---
+
+## 4. Understanding ServeMux
+
+A server needs a way to decide which handler should process each incoming request.
+
+Imagine your application has these endpoints:
+
+- `/users`
+- `/products`
+- `/orders`
+
+You do not want every request to be handled by the same function.
+
+You need a routing system.
+
+Go provides `http.ServeMux` for this purpose.
+
+A ServeMux is an HTTP request multiplexer.
+
+It matches incoming requests against registered patterns and sends them to the corresponding handlers.
+
+### Creating a ServeMux
+
+Go provides the `http.NewServeMux` function.
+
+It creates a new independent request multiplexer.
+
+Example:
+
+```go
+mux := http.NewServeMux()
+```
+
+You can register handlers on this multiplexer.
+
+```go
+mux.HandleFunc("/", homeHandler)
+mux.HandleFunc("/users", usersHandler)
+mux.HandleFunc("/products", productsHandler)
+```
+
+Each pattern is associated with a handler.
+
+When a request arrives, the multiplexer selects the matching handler.
+
+### Creating Multiple Routes
+
+Let's create a small application with three endpoints.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func homeHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Home Page")
+}
+
+func usersHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Users Page")
+}
+
+func productsHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Products Page")
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/", homeHandler)
+mux.HandleFunc("/users", usersHandler)
+mux.HandleFunc("/products", productsHandler)
+
+log.Println("Server running on :8080")
+
+log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+### Understanding the Code
+
+First, we create a new multiplexer.
+
+```go
+mux := http.NewServeMux()
+```
+
+Then we register three handlers.
+
+```go
+mux.HandleFunc("/", homeHandler)
+mux.HandleFunc("/users", usersHandler)
+mux.HandleFunc("/products", productsHandler)
+```
+
+Each route points to a different function.
+
+Finally, we pass the multiplexer to the HTTP server.
+
+```go
+http.ListenAndServe(":8080", mux)
+```
+
+The server uses this multiplexer to find the correct handler for incoming requests.
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Test the root route:
+
+```bash
+curl http://localhost:8080/
+```
+
+Expected output:
+
+```text
+Home Page
+```
+
+Test the users route:
+
+```bash
+curl http://localhost:8080/users
+```
+
+Expected output:
+
+```text
+Users Page
+```
+
+Test the products route:
+
+```bash
+curl http://localhost:8080/products
+```
+
+Expected output:
+
+```text
+Products Page
+```
+
+### How Does ServeMux Choose a Handler?
+
+ServeMux matches incoming request paths against registered patterns.
+
+When multiple patterns match, Go generally selects the most specific matching pattern.
+
+For example:
+
+```go
+mux.HandleFunc("/users", usersHandler)
+mux.HandleFunc("/users/profile", profileHandler)
+```
+
+A request to `/users/profile` matches the more specific pattern.
+
+This behavior helps you organize routes without writing a large collection of manual path comparisons.
+
+---
+
+## 5. Understanding DefaultServeMux and Global Registration
+
+Go provides a default request multiplexer.
+
+It is available through:
+
+```go
+http.DefaultServeMux
+```
+
+When you use `http.HandleFunc` without creating your own multiplexer, Go registers the handler on this default multiplexer.
+
+For example:
+
+```go
+http.HandleFunc("/", homeHandler)
+```
+
+This is equivalent to registering the handler on `http.DefaultServeMux`.
+
+### Using the Default ServeMux
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func homeHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Welcome Home")
+}
+
+func usersHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Users")
+}
+
+func main() {
+http.HandleFunc("/", homeHandler)
+http.HandleFunc("/users", usersHandler)
+
+log.Println("Server running on :8080")
+
+log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+Notice that the second argument to `ListenAndServe` is `nil`.
+
+```go
+http.ListenAndServe(":8080", nil)
+```
+
+When the handler argument is nil, Go uses `http.DefaultServeMux`.
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Test the users endpoint:
+
+```bash
+curl http://localhost:8080/users
+```
+
+Expected output:
+
+```text
+Users
+```
+
+### Why Is DefaultServeMux Fine for Learning?
+
+It keeps the initial code simple.
+
+You do not need to create a multiplexer manually.
+
+You can focus on understanding:
+
+- HTTP handlers.
+- Request processing.
+- Response writing.
+- Route registration.
+
+This makes it convenient for small experiments and beginner examples.
+
+### Why Is an Explicit ServeMux Better in Real Applications?
+
+For production applications, creating an explicit multiplexer is generally a better practice.
+
+Example:
+
+```go
+mux := http.NewServeMux()
+
+mux.HandleFunc("/users", usersHandler)
+
+http.ListenAndServe(":8080", mux)
+```
+
+There are several reasons.
+
+**Better Isolation**
+
+An explicit multiplexer belongs to your application rather than relying on a shared global variable.
+
+**Easier Testing**
+
+You can create a separate multiplexer for tests without depending on global registrations.
+
+**Better Organization**
+
+Different parts of your application can register routes on a multiplexer that is passed explicitly.
+
+**Avoiding Global State**
+
+Global registration makes application behavior depend on shared mutable state.
+
+This can create problems when multiple components register routes or tests run in the same process.
+
+**Multiple Servers**
+
+An application can create different multiplexers for different servers or purposes.
+
+For example, one server might expose public API routes while another serves internal monitoring endpoints.
+
+### Recommended Approach
+
+For learning:
+
+```go
+http.HandleFunc("/users", usersHandler)
+```
+
+For real applications:
+
+```go
+mux := http.NewServeMux()
+
+mux.HandleFunc("/users", usersHandler)
+
+http.ListenAndServe(":8080", mux)
+```
+
+Prefer explicit routing when building structured backend applications.
+
+---
+
+## 6. Understanding ListenAndServe
+
+`http.ListenAndServe` starts an HTTP server and listens for incoming requests.
+
+It is one of the easiest ways to start an HTTP server in Go.
+
+Its signature is:
+
+```go
+func ListenAndServe(
+addr string,
+handler Handler,
+) error
+```
+
+It accepts two arguments.
+
+### Address
+
+The first argument specifies the network address on which the server should listen.
+
+Examples:
+
+```go
+":8080"
+```
+
+Listens on port 8080 on available network interfaces.
+
+```go
+"localhost:8080"
+```
+
+Listens on port 8080 on the local loopback interface.
+
+```go
+":3000"
+```
+
+Listens on port 3000 on available network interfaces.
+
+For local development, `localhost:8080` is useful when you only want local access.
+
+### Handler
+
+The second argument specifies the HTTP handler responsible for incoming requests.
+
+You can pass:
+
+- A custom type implementing `http.Handler`.
+- An `http.HandlerFunc` value.
+- An explicit `http.ServeMux`.
+
+You can also pass nil to use `http.DefaultServeMux`.
+
+### What Does ListenAndServe Return?
+
+`ListenAndServe` returns an error if the server cannot start or stops unexpectedly.
+
+For example, it might fail because:
+
+- The port is already being used.
+- The address is invalid.
+- The server encounters a network error.
+
+A common pattern is:
+
+```go
+err := http.ListenAndServe(":8080", mux)
+
+if err != nil {
+log.Fatal(err)
+}
+```
+
+Or more concisely:
+
+```go
+log.Fatal(http.ListenAndServe(":8080", mux))
+```
+
+The server normally runs continuously, so execution remains inside `ListenAndServe` until it returns.
+
+### Using http.Server Directly
+
+For more control, Go provides the `http.Server` type.
+
+It allows you to configure additional server settings.
+
+Important fields include:
+
+- `Addr`
+- `Handler`
+- `ReadTimeout`
+- `ReadHeaderTimeout`
+- `WriteTimeout`
+- `IdleTimeout`
+- `MaxHeaderBytes`
+
+Let's create a server with explicit configuration.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+"time"
+)
+
+func homeHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Configured HTTP Server")
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/", homeHandler)
+
+server := &http.Server{
+Addr: ":8080",
+Handler: mux,
+ReadHeaderTimeout: 5 * time.Second,
+ReadTimeout: 10 * time.Second,
+WriteTimeout: 10 * time.Second,
+IdleTimeout: 60 * time.Second,
+}
+
+log.Println("Server running on :8080")
+
+log.Fatal(server.ListenAndServe())
+}
+```
+
+### Understanding the Configuration
+
+**Addr**
+
+```go
+Addr: ":8080",
+```
+
+Specifies the address used by the server.
+
+**Handler**
+
+```go
+Handler: mux,
+```
+
+Specifies which handler processes incoming requests.
+
+**ReadHeaderTimeout**
+
+```go
+ReadHeaderTimeout: 5 * time.Second,
+```
+
+Limits how long the server waits to read request headers.
+
+**ReadTimeout**
+
+```go
+ReadTimeout: 10 * time.Second,
+```
+
+Sets a limit for reading the entire request, including its body.
+
+**WriteTimeout**
+
+```go
+WriteTimeout: 10 * time.Second,
+```
+
+Sets a limit for writing a response.
+
+**IdleTimeout**
+
+```go
+IdleTimeout: 60 * time.Second,
+```
+
+Controls how long an idle keep-alive connection can remain open.
+
+These settings help protect your server from resource exhaustion caused by slow or abandoned connections.
+
+Timeout values should be selected according to your application's requirements.
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Expected terminal output:
+
+```text
+Server running on :8080
+```
+
+Test it:
+
+```bash
+curl http://localhost:8080
+```
+
+Expected response:
+
+```text
+Configured HTTP Server
+```
+
+### ListenAndServe vs http.Server
+
+`http.ListenAndServe` is convenient for basic applications.
+
+`http.Server` gives you more configuration and lifecycle control.
+
+For production services, explicitly configuring a server is generally preferable.
+
+You will learn graceful shutdown and server lifecycle management in a later lesson.
+
+---
+
+## 7. Understanding http.Request
+
+`http.Request` represents an incoming HTTP request or an outgoing HTTP request created by a client.
+
+When your handler receives a request, Go provides a pointer to this structure.
+
+Example:
+
+```go
+func handler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+// Access request information.
+}
+```
+
+The `r` variable contains the request information.
+
+You will frequently use it when developing REST APIs.
+
+### Important Request Fields
+
+**Method**
+
+```go
+r.Method
+```
+
+Returns the HTTP method.
+
+Possible values include:
+
+- GET
+- POST
+- PUT
+- PATCH
+- DELETE
+
+**URL**
+
+```go
+r.URL
+```
+
+Contains information about the requested URL.
+
+For example:
+
+```go
+r.URL.Path
+```
+
+Returns the URL path.
+
+```go
+r.URL.RawQuery
+```
+
+Returns the encoded query string.
+
+**Host**
+
+```go
+r.Host
+```
+
+Contains the request host.
+
+**Header**
+
+```go
+r.Header
+```
+
+Provides access to request headers.
+
+For example:
+
+```go
+contentType := r.Header.Get("Content-Type")
+```
+
+**Body**
+
+```go
+r.Body
+```
+
+Contains the request body as an `io.ReadCloser`.
+
+It is commonly used to read JSON submitted by clients.
+
+**URL Query Parameters**
+
+```go
+r.URL.Query()
+```
+
+Returns query parameters as a `url.Values` value.
+
+For example:
+
+```go
+name := r.URL.Query().Get("name")
+```
+
+If the URL is:
+
+`http://localhost:8080/search?name=Siam`
+
+The returned name is `Siam`.
+
+**Context**
+
+```go
+r.Context()
+```
+
+Returns the request context.
+
+The context can carry cancellation signals, deadlines, and request-scoped values.
+
+It is especially useful when a request performs database operations or communicates with other services.
+
+### Example: Reading Request Information
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func infoHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+name := r.URL.Query().Get("name")
+
+contentType := r.Header.Get("Accept")
+
+fmt.Fprintf(w, "Method: %s\n", r.Method)
+fmt.Fprintf(w, "Path: %s\n", r.URL.Path)
+fmt.Fprintf(w, "Name: %s\n", name)
+fmt.Fprintf(w, "Accept: %s\n", contentType)
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/info", infoHandler)
+
+log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Send a request:
+
+```bash
+curl -H "Accept: application/json" \
+"http://localhost:8080/info?name=Siam"
+```
+
+Expected output:
+
+```text
+Method: GET
+Path: /info
+Name: Siam
+Accept: application/json
+```
+
+This example demonstrates how a handler can access different parts of an HTTP request.
+
+### Reading a Request Body
+
+A request body is especially important when receiving JSON from a frontend.
+
+For example, a frontend might send:
+
+```json
+{
+"name": "Siam",
+"email": "siam@example.com"
+}
+```
+
+Go can decode this information into a structure using the `encoding/json` package.
+
+You will explore request body parsing, validation, and JSON handling in later lessons.
+
+For now, remember that `r.Body` contains the incoming body and should be handled carefully.
+
+---
+
+## 8. Understanding http.ResponseWriter
+
+`http.ResponseWriter` is an interface used by HTTP handlers to construct responses.
+
+It allows your application to communicate the result of a request back to the client.
+
+Every normal HTTP handler receives a `ResponseWriter`.
+
+Its interface is:
+
+```go
+type ResponseWriter interface {
+Header() Header
+Write([]byte) (int, error)
+WriteHeader(statusCode int)
+}
+```
+
+It provides three important methods.
+
+### Header()
+
+The `Header()` method returns the response headers.
+
+You can use it to set or modify response headers.
+
+Example:
+
+```go
+w.Header().Set(
+"Content-Type",
+"application/json",
+)
+```
+
+This tells the client that the response contains JSON.
+
+You can also set custom headers.
+
+```go
+w.Header().Set("X-App-Name", "Go API")
+```
+
+### Write()
+
+The `Write()` method writes response body data.
+
+Example:
+
+```go
+w.Write([]byte("Hello from Go"))
+```
+
+It writes bytes into the HTTP response.
+
+You can also use `fmt.Fprintln` or JSON encoders for more convenient output.
+
+### WriteHeader()
+
+The `WriteHeader()` method sends the HTTP status code.
+
+Example:
+
+```go
+w.WriteHeader(http.StatusCreated)
+```
+
+This returns a 201 Created response.
+
+You should call it before writing the response body.
+
+If you do not explicitly call `WriteHeader`, the first body write normally causes Go to send a 200 OK response.
+
+### Example: Working with ResponseWriter
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func handler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.Header().Set(
+"Content-Type",
+"text/plain; charset=utf-8",
+)
+
+w.Header().Set("X-App-Name", "Go Server")
+
+w.WriteHeader(http.StatusOK)
+
+fmt.Fprintln(w, "Request processed successfully")
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/status", handler)
+
+log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Execute:
+
+```bash
+curl -i http://localhost:8080/status
+```
+
+Expected output:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+X-App-Name: Go Server
+Date: ...
+
+Request processed successfully
+```
+
+The Date header is generated by Go and may vary.
+
+### Important ResponseWriter Rules
+
+Remember these rules:
+
+- Set response headers before writing the response.
+- Call `WriteHeader` before writing the body when you need a specific status.
+- The first call to `WriteHeader` determines the final status.
+- Writing the body without calling `WriteHeader` normally sends 200 OK.
+- Do not attempt to change headers after the response has been committed.
+
+Understanding `ResponseWriter` is essential for building proper HTTP APIs.
+
+---
+
+## 9. Go 1.22+ Routing Patterns
+
+Go 1.22 introduced significant improvements to the standard HTTP ServeMux.
+
+Before Go 1.22, the standard multiplexer primarily matched URL paths.
+
+Developers often needed to check HTTP methods manually inside handlers.
+
+Go 1.22 introduced enhanced routing patterns that support:
+
+- HTTP methods.
+- Named path wildcards.
+- Rest-of-path wildcards.
+
+This makes standard library routing more powerful.
+
+### Method-Based Routing
+
+Previously, you might register a handler like this:
+
+```go
+mux.HandleFunc("/users", usersHandler)
+```
+
+Then manually check the method:
+
+```go
+if r.Method != http.MethodGet {
+http.Error(
+w,
+"Method not allowed",
+http.StatusMethodNotAllowed,
+)
+return
+}
+```
+
+Go 1.22 allows you to include the method directly in the route pattern.
+
+Example:
+
+```go
+mux.HandleFunc("GET /users", getUsersHandler)
+mux.HandleFunc("POST /users", createUserHandler)
+```
+
+Now the multiplexer matches both the HTTP method and the path.
+
+### Creating Method-Based Routes
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func getUsersHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Getting users")
+}
+
+func createUserHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Creating user")
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("GET /users", getUsersHandler)
+mux.HandleFunc("POST /users", createUserHandler)
+
+log.Println("Server running on :8080")
+
+log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Test GET:
+
+```bash
+curl http://localhost:8080/users
+```
+
+Expected output:
+
+```text
+Getting users
+```
+
+Test POST:
+
+```bash
+curl -X POST http://localhost:8080/users
+```
+
+Expected output:
+
+```text
+Creating user
+```
+
+Try using DELETE:
+
+```bash
+curl -i -X DELETE http://localhost:8080/users
+```
+
+Expected result:
+
+```http
+HTTP/1.1 405 Method Not Allowed
+```
+
+Because the route exists but does not support DELETE, the multiplexer returns a method-not-allowed response.
+
+This removes the need for manual method checks in many simple routing situations.
+
+### Important HTTP Method Matching Behavior
+
+Go's method-aware patterns also account for GET and HEAD.
+
+A route registered for GET also matches HEAD requests.
+
+HEAD responses do not normally include a response body.
+
+This follows HTTP semantics and is handled by the standard HTTP server.
+
+---
+
+## 10. Understanding Path Wildcards
+
+Real APIs often need to work with dynamic resource identifiers.
+
+For example:
+
+`/users/10`
+
+`/users/20`
+
+`/users/100`
+
+You do not want to create a separate handler for every possible user ID.
+
+Go 1.22 introduced named path wildcards.
+
+You can register a route like this:
+
+```go
+mux.HandleFunc("GET /users/{id}", getUserHandler)
+```
+
+The `{id}` portion is a wildcard.
+
+It matches one path segment and makes the matched value available through the request.
+
+### Reading Path Values
+
+Go provides:
+
+```go
+r.PathValue("id")
+```
+
+This retrieves the value captured by the named wildcard.
+
+For example, if the request URL is:
+
+`/users/10`
+
+Then:
+
+```go
+r.PathValue("id")
+```
+
+returns:
+
+```text
+10
+```
+
+### Example: Getting a User by ID
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func getUserHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+id := r.PathValue("id")
+
+fmt.Fprintf(w, "User ID: %s\n", id)
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"GET /users/{id}",
+getUserHandler,
+)
+
+log.Println("Server running on :8080")
+
+log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+### Understanding the Code
+
+The route contains a named wildcard.
+
+```go
+"GET /users/{id}"
+```
+
+The multiplexer matches GET requests where the path contains a user ID.
+
+The handler retrieves the captured value.
+
+```go
+id := r.PathValue("id")
+```
+
+The returned value is a string.
+
+If you need an integer, you must parse and validate it.
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Send a request:
+
+```bash
+curl http://localhost:8080/users/10
+```
+
+Expected output:
+
+```text
+User ID: 10
+```
+
+Try another ID:
+
+```bash
+curl http://localhost:8080/users/250
+```
+
+Expected output:
+
+```text
+User ID: 250
+```
+
+The same handler processes both requests.
+
+This is useful for building REST API endpoints.
+
+### Parsing Path Values into Integers
+
+Path values are returned as strings.
+
+You can convert them using `strconv.Atoi`.
+
+Example:
+
+```go
+id, err := strconv.Atoi(r.PathValue("id"))
+
+if err != nil {
+http.Error(
+w,
+"Invalid user ID",
+http.StatusBadRequest,
+)
+return
+}
+```
+
+This validates whether the supplied path value is a valid integer.
+
+Always validate user-provided path values before using them in application logic.
+
+---
+
+## 11. Understanding Rest-of-Path Wildcards
+
+Sometimes you need to match multiple path segments rather than just one.
+
+For example, imagine a file server with paths such as:
+
+- `/files/images/photo.png`
+- `/files/documents/report.pdf`
+- `/files/backups/2026/database.sql`
+
+A normal wildcard such as `{name}` matches only one path segment.
+
+Go provides the rest-of-path wildcard `{name...}` for matching multiple remaining segments.
+
+Example:
+
+```go
+mux.HandleFunc("GET /files/{filepath...}", fileHandler)
+```
+
+The wildcard matches the remaining path.
+
+You can retrieve its value using:
+
+```go
+r.PathValue("filepath")
+```
+
+For example, the request:
+
+`/files/images/photo.png`
+
+Produces the path value:
+
+```text
+images/photo.png
+```
+
+### Example: Matching Multiple Path Segments
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func fileHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+path := r.PathValue("filepath")
+
+fmt.Fprintf(w, "Requested file: %s\n", path)
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"GET /files/{filepath...}",
+fileHandler,
+)
+
+log.Println("Server running on :8080")
+
+log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Execute:
+
+```bash
+curl http://localhost:8080/files/images/photo.png
+```
+
+Expected output:
+
+```text
+Requested file: images/photo.png
+```
+
+Try another path:
+
+```bash
+curl http://localhost:8080/files/documents/report.pdf
+```
+
+Expected output:
+
+```text
+Requested file: documents/report.pdf
+```
+
+The same route handles different nested paths.
+
+### Important Wildcard Rules
+
+There are a few details to remember.
+
+**Single-segment wildcard**
+
+```go
+/users/{id}
+```
+
+Matches one path segment.
+
+**Rest-of-path wildcard**
+
+```go
+/files/{path...}
+```
+
+Matches the remaining path segments.
+
+**Wildcard placement**
+
+Named wildcards must follow the routing pattern syntax supported by ServeMux.
+
+A rest-of-path wildcard must appear at the end of the pattern.
+
+Understanding these rules helps you design cleaner routing structures.
+
+---
+
+## 12. Understanding Route Precedence and Conflicts
+
+When an application has many routes, multiple patterns might match the same request.
+
+Go's ServeMux has rules for deciding which pattern should handle the request.
+
+Generally, the most specific matching pattern takes precedence.
+
+For example:
+
+```go
+mux.HandleFunc("GET /users/{id}", userHandler)
+
+mux.HandleFunc("GET /users/admin", adminHandler)
+```
+
+The `/users/admin` pattern is more specific than the wildcard pattern.
+
+A request to:
+
+`/users/admin`
+
+Matches the specific administrator route.
+
+A request to:
+
+`/users/10`
+
+Matches the wildcard route.
+
+### Conflicting Patterns
+
+Go can detect conflicting route patterns during registration.
+
+For example, two patterns may overlap without either being more specific than the other.
+
+In such situations, registering both patterns can cause a panic.
+
+This behavior helps developers identify ambiguous routing rules instead of silently selecting an unexpected handler.
+
+### Practical Recommendation
+
+Keep route patterns clear and predictable.
+
+Use explicit routes for fixed resources.
+
+Use named wildcards for dynamic resource identifiers.
+
+Avoid creating overlapping patterns without understanding which requests they match.
+
+This becomes increasingly important as your API grows.
+
+---
+
+## 13. Combining Everything in a Small API
+
+You now understand:
+
+- `http.Handler`.
+- `http.HandlerFunc`.
+- `http.ServeMux`.
+- `http.ListenAndServe`.
+- `http.Request`.
+- `http.ResponseWriter`.
+- Method-based routing.
+- Path wildcards.
+
+Let's combine these concepts into one small application.
+
+We will build a simple user API using only Go's standard library.
+
+The application will support:
+
+- Getting all users.
+- Getting a user by ID.
+- Creating a user.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"encoding/json"
+"log"
+"net/http"
+)
+
+type User struct {
+ID string `json:"id"`
+Name string `json:"name"`
+}
+
+var users = []User{
+{ID: "1", Name: "Siam"},
+{ID: "2", Name: "Rahim"},
+}
+
+func getUsersHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.Header().Set(
+"Content-Type",
+"application/json",
+)
+
+json.NewEncoder(w).Encode(users)
+}
+
+func getUserHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+id := r.PathValue("id")
+
+for _, user := range users {
+if user.ID == id {
+w.Header().Set(
+"Content-Type",
+"application/json",
+)
+
+json.NewEncoder(w).Encode(user)
+
+return
+}
+}
+
+http.Error(
+w,
+"User not found",
+http.StatusNotFound,
+)
+}
+
+func createUserHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+var user User
+
+err := json.NewDecoder(r.Body).Decode(&user)
+
+if err != nil {
+http.Error(
+w,
+"Invalid JSON",
+http.StatusBadRequest,
+)
+
+return
+}
+
+users = append(users, user)
+
+w.Header().Set(
+"Content-Type",
+"application/json",
+)
+
+w.WriteHeader(http.StatusCreated)
+
+json.NewEncoder(w).Encode(user)
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("GET /users", getUsersHandler)
+
+mux.HandleFunc(
+"GET /users/{id}",
+getUserHandler,
+)
+
+mux.HandleFunc(
+"POST /users",
+createUserHandler,
+)
+
+log.Println("API running on :8080")
+
+log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+### Understanding the Application
+
+**User structure**
+
+```go
+type User struct {
+ID string `json:"id"`
+Name string `json:"name"`
+}
+```
+
+This structure represents the data returned by the API.
+
+**Users collection**
+
+```go
+var users = []User{
+{ID: "1", Name: "Siam"},
+{ID: "2", Name: "Rahim"},
+}
+```
+
+This slice stores sample user information in memory.
+
+It is only for learning. Data will not survive an application restart.
+
+**GET /users**
+
+Returns the complete users collection.
+
+**`GET /users/{id}`**
+
+Retrieves a user using the ID captured from the URL.
+
+**POST /users**
+
+Reads JSON from the request body and adds a user to the collection.
+
+**Explicit ServeMux**
+
+All routes are registered on a separate multiplexer.
+
+The server receives this multiplexer through `ListenAndServe`.
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Expected terminal output:
+
+```text
+API running on :8080
+```
+
+### Test 1: Get All Users
+
+```bash
+curl http://localhost:8080/users
+```
+
+Expected output:
+
+```json
+[
+{
+"id": "1",
+"name": "Siam"
+},
+{
+"id": "2",
+"name": "Rahim"
+}
+]
+```
+
+### Test 2: Get One User
+
+```bash
+curl http://localhost:8080/users/1
+```
+
+Expected output:
+
+```json
+{
+"id": "1",
+"name": "Siam"
+}
+```
+
+### Test 3: Create a User
+
+```bash
+curl -X POST http://localhost:8080/users \
+-H "Content-Type: application/json" \
+-d '{"id":"3","name":"Karim"}'
+```
+
+Expected output:
+
+```json
+{
+"id": "3",
+"name": "Karim"
+}
+```
+
+The server returns status code 201 Created.
+
+### Test 4: Request a Missing User
+
+```bash
+curl -i http://localhost:8080/users/99
+```
+
+Expected status:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+Expected response body:
+
+```text
+User not found
+```
+
+### Important Production Considerations
+
+This example demonstrates routing and request handling, not a production-ready user API.
+
+There are some limitations:
+
+- The user collection is stored in memory.
+- The application does not validate user IDs during creation.
+- The application does not implement authentication.
+- The shared slice is not protected against concurrent access.
+- The application does not implement database persistence.
+- The application does not limit request body size.
+
+Real backend applications need additional validation, synchronization, error handling, security, and database integration.
+
+The purpose of this example is to show how Go's standard HTTP components work together.
+
+---
+
+## 14. Common Mistakes
+
+Beginners often understand individual HTTP functions but struggle when combining them into a complete application.
+
+Here are common mistakes you should avoid.
+
+### Mistake 1: Forgetting to Pass the Multiplexer
+
+Consider this code:
+
+```go
+mux := http.NewServeMux()
+
+mux.HandleFunc("/users", usersHandler)
+
+http.ListenAndServe(":8080", nil)
+```
+
+The server does not use the explicitly created `mux`.
+
+Because the handler argument is nil, Go uses `http.DefaultServeMux`.
+
+The `/users` route was registered on a different multiplexer, so the request will not reach that handler.
+
+Correct approach:
+
+```go
+http.ListenAndServe(":8080", mux)
+```
+
+Always pass the multiplexer you registered your routes on.
+
+### Mistake 2: Thinking HandlerFunc and Handler Are Identical
+
+`http.Handler` is an interface.
+
+`http.HandlerFunc` is a function type that implements that interface.
+
+They are related, but they are not the same thing.
+
+Understanding this distinction helps you understand how Go's HTTP system uses interfaces and adapters.
+
+### Mistake 3: Using Global Route Registration in Large Applications
+
+Global registration is convenient:
+
+```go
+http.HandleFunc("/users", usersHandler)
+```
+
+However, it relies on `http.DefaultServeMux`.
+
+Large applications benefit from explicit multiplexers because they reduce global state and improve testability.
+
+Prefer:
+
+```go
+mux := http.NewServeMux()
+
+mux.HandleFunc("/users", usersHandler)
+```
+
+### Mistake 4: Forgetting the HTTP Method in Go 1.22 Patterns
+
+A route like this:
+
+```go
+mux.HandleFunc("/users", usersHandler)
+```
+
+Does not restrict the handler to GET requests.
+
+It matches requests based on the path.
+
+If you need method-specific routing, use:
+
+```go
+mux.HandleFunc("GET /users", usersHandler)
+```
+
+This makes the intended behavior clearer.
+
+### Mistake 5: Forgetting That Path Values Are Strings
+
+Consider:
+
+```go
+id := r.PathValue("id")
+```
+
+The returned value is a string.
+
+You cannot directly use it as an integer.
+
+Convert and validate it when numeric values are required.
+
+```go
+id, err := strconv.Atoi(r.PathValue("id"))
+
+if err != nil {
+http.Error(w, "Invalid ID", http.StatusBadRequest)
+return
+}
+```
+
+### Mistake 6: Registering Conflicting Routes
+
+ServeMux can panic when two registered patterns conflict.
+
+This often happens when developers create overlapping wildcard patterns.
+
+Understand route specificity and test route registration when building larger applications.
+
+### Mistake 7: Writing a Response Before Setting Headers
+
+Incorrect:
+
+```go
+fmt.Fprintln(w, "Hello")
+
+w.Header().Set("Content-Type", "application/json")
+```
+
+The response may already have been committed before the header is changed.
+
+Correct:
+
+```go
+w.Header().Set("Content-Type", "application/json")
+
+fmt.Fprintln(w, "Hello")
+```
+
+Always prepare headers before writing the response.
+
+### Mistake 8: Ignoring Server Errors
+
+Avoid starting a server without checking its returned error.
+
+Incorrect:
+
+```go
+http.ListenAndServe(":8080", mux)
+```
+
+Better:
+
+```go
+log.Fatal(http.ListenAndServe(":8080", mux))
+```
+
+This ensures startup or unexpected server errors are reported.
+
+### Mistake 9: Using Old Routing Assumptions
+
+Before Go 1.22, the standard ServeMux did not support method-based routing and named path wildcards in the modern form.
+
+If you are using Go 1.22 or later, take advantage of the improved routing patterns.
+
+For older Go versions, you may need to check methods and parse paths manually.
+
+Always know which Go version your project targets.
+
+### Mistake 10: Forgetting That Handlers Can Run Concurrently
+
+Go's HTTP server can process multiple requests concurrently.
+
+That means two requests may execute the same handler at the same time.
+
+If your handler modifies shared data, you need appropriate synchronization.
+
+For example, a shared map or slice may require a mutex.
+
+Never assume HTTP handlers execute one after another.
+
+---
+
+## 15. Practice Exercises
+
+Try these exercises to strengthen your understanding of Go's HTTP package.
+
+Do not immediately copy the solutions.
+
+Write the code yourself, run it, and observe how the server responds.
+
+### Exercise 1: Create a Custom HTTP Handler
+
+Create a custom Go type named `AboutHandler`.
+
+Requirements:
+
+- Implement the `http.Handler` interface.
+- Implement the `ServeHTTP` method.
+- Return the message `This is the About page`.
+- Start the server on port 8080.
+- Test it using curl.
+
+Expected response:
+
+```text
+This is the About page
+```
+
+Focus on understanding how a custom type satisfies the `http.Handler` interface.
+
+### Exercise 2: Build Method-Based Routes
+
+Create a server with two routes.
+
+Requirements:
+
+- `GET /products` returns `Product list`.
+- `POST /products` returns `Product created`.
+- Use an explicit `http.ServeMux`.
+- Use Go 1.22+ method-based routing.
+- Return status 201 for the POST endpoint.
+
+Expected GET response:
+
+```text
+Product list
+```
+
+Expected POST response:
+
+```text
+Product created
+```
+
+Test both methods using curl.
+
+### Exercise 3: Create a Dynamic User Route
+
+Create an endpoint that retrieves a user using a dynamic ID.
+
+Requirements:
+
+- Register `GET /users/{id}`.
+- Read the ID using `r.PathValue`.
+- Return the user ID in the response.
+- Reject an invalid numeric ID with status 400.
+- Return a 200 response for a valid numeric ID.
+
+Example request:
+
+```bash
+curl http://localhost:8080/users/25
+```
+
+Expected response:
+
+```text
+User ID: 25
+```
+
+Example invalid request:
+
+```bash
+curl -i http://localhost:8080/users/abc
+```
+
+Expected status:
+
+```http
+HTTP/1.1 400 Bad Request
+```
+
+---
+
+### Solutions
+
+#### Solution 1: Custom HTTP Handler
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+type AboutHandler struct{}
+
+func (h AboutHandler) ServeHTTP(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "This is the About page")
+}
+
+func main() {
+handler := AboutHandler{}
+
+log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080
+```
+
+Expected output:
+
+```text
+This is the About page
+```
+
+The `AboutHandler` type implements the `ServeHTTP` method, so it satisfies the `http.Handler` interface.
+
+#### Solution 2: Method-Based Routes
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func getProducts(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "Product list")
+}
+
+func createProduct(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.WriteHeader(http.StatusCreated)
+
+fmt.Fprintln(w, "Product created")
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("GET /products", getProducts)
+
+mux.HandleFunc("POST /products", createProduct)
+
+log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test GET:
+
+```bash
+curl http://localhost:8080/products
+```
+
+Expected output:
+
+```text
+Product list
+```
+
+Test POST:
+
+```bash
+curl -i -X POST http://localhost:8080/products
+```
+
+Expected status:
+
+```http
+HTTP/1.1 201 Created
+```
+
+Expected body:
+
+```text
+Product created
+```
+
+The method is part of the route pattern, so GET and POST are handled separately.
+
+#### Solution 3: Dynamic User Route
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+"strconv"
+)
+
+func getUserHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+id, err := strconv.Atoi(r.PathValue("id"))
+
+if err != nil {
+http.Error(
+w,
+"Invalid user ID",
+http.StatusBadRequest,
+)
+
+return
+}
+
+fmt.Fprintf(w, "User ID: %d\n", id)
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"GET /users/{id}",
+getUserHandler,
+)
+
+log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test a valid ID:
+
+```bash
+curl http://localhost:8080/users/25
+```
+
+Expected output:
+
+```text
+User ID: 25
+```
+
+Test an invalid ID:
+
+```bash
+curl -i http://localhost:8080/users/abc
+```
+
+Expected status:
+
+```http
+HTTP/1.1 400 Bad Request
+```
+
+The handler reads the wildcard value using `r.PathValue`.
+
+Then `strconv.Atoi` converts the string into an integer.
+
+If conversion fails, the server returns a 400 Bad Request response.
+
+This is a simple example of validating incoming URL parameters.
+
+---
+
+## Summary
+
+Go's `net/http` package provides everything needed to build basic HTTP servers and clients using the standard library.
+
+Understanding its core components will help you build REST APIs without depending on external frameworks.
+
+Here are the most important concepts from this lesson:
+
+- **net/http:** Go's standard library package for HTTP clients, servers, handlers, and routing.
+- **http.Handler:** An interface that requires a `ServeHTTP` method.
+- **http.HandlerFunc:** A function type that implements the `http.Handler` interface.
+- **ServeHTTP:** The method called to process an incoming HTTP request.
+- **http.ServeMux:** Go's standard HTTP request multiplexer used for routing.
+- **http.NewServeMux:** Creates an independent HTTP request multiplexer.
+- **DefaultServeMux:** The global default multiplexer used when a nil handler is supplied to `ListenAndServe`.
+- **http.HandleFunc:** Registers a handler function on the default multiplexer.
+- **mux.HandleFunc:** Registers a handler function on an explicitly created multiplexer.
+- **http.ListenAndServe:** Starts an HTTP server and listens for incoming requests.
+- **http.Server:** Provides additional server configuration, including timeouts and handler selection.
+- **http.Request:** Contains information about an incoming or outgoing HTTP request.
+- **http.ResponseWriter:** Allows handlers to construct HTTP responses.
+- **r.Method:** Retrieves the HTTP request method.
+- **r.URL.Path:** Retrieves the requested URL path.
+- **r.Header:** Provides access to request headers.
+- **r.Body:** Provides access to the incoming request body.
+- **r.URL.Query():** Retrieves query parameters.
+- **r.Context():** Provides request cancellation, deadlines, and request-scoped context.
+- **Go 1.22+ method routing:** Allows patterns such as `GET /users`.
+- **Path wildcards:** Allow dynamic routes such as `/users/{id}`.
+- **r.PathValue:** Retrieves values captured by named route wildcards.
+- **Rest-of-path wildcard:** Uses patterns such as `/files/{path...}` to match multiple remaining path segments.
+- **Explicit ServeMux:** Provides better isolation, testability, and application organization than relying on global route registration.
+
+### What You Should Be Able to Do Now
+
+After completing this lesson, you should be able to:
+
+- Import and use Go's `net/http` package.
+- Explain the `http.Handler` interface.
+- Create custom HTTP handlers.
+- Understand the `http.HandlerFunc` adapter.
+- Register routes using `http.ServeMux`.
+- Start an HTTP server using `http.ListenAndServe`.
+- Configure an HTTP server using `http.Server`.
+- Read information from `http.Request`.
+- Write responses using `http.ResponseWriter`.
+- Understand why explicit multiplexers are preferred in larger applications.
+- Create method-based routes using Go 1.22+.
+- Read dynamic URL parameters using `r.PathValue`.
+- Build a small REST API using only the Go standard library.
+
+### Next Lesson
+
+**HTTP Routing and Handlers**
+
+In the next lesson, you will go deeper into routing and handler organization, including how to structure endpoints, work with multiple handlers, and build cleaner HTTP applications in Go.
+
+You now know the tools Go provides for HTTP communication. Next, let's learn how to organize those tools into maintainable backend applications.

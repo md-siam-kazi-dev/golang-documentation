@@ -1,36 +1,1275 @@
 ---
 title: "Middleware"
-description: "Learn about middleware in Go."
 order: 10
 section: "Go - HTTP & Networking"
-slug: "middleware"
+description: "Learn how to build, chain, and apply HTTP middleware in Go to handle logging, recovery, authentication, and request context."
 ---
 
-## Overview
+Imagine entering a building where every visitor passes through a security desk before reaching their destination. The security desk checks access, records visits, and handles problems without changing what happens inside each room.
 
-Middleware fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+HTTP middleware works in a similar way. A request passes through one or more middleware functions before reaching its final handler. Each middleware can inspect the request, perform a task, and decide whether the request should continue.
 
-## Key Concepts
+---
 
-- Understand the core idea behind middleware.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Middleware?
 
-## Example
+Middleware is a function that wraps an HTTP handler and adds behavior before or after that handler runs.
+
+Instead of writing logging, authentication, or recovery logic inside every handler, you can implement that logic once and reuse it across many routes.
+
+Common middleware responsibilities include:
+
+- Logging incoming requests.
+- Measuring request duration.
+- Recovering from panics.
+- Checking authentication.
+- Adding security headers.
+- Handling request IDs.
+- Enforcing rate limits.
+
+### The chain-of-responsibility idea
+
+Middleware follows the chain-of-responsibility pattern. Each middleware receives a handler, performs its work, and decides whether to call the next handler.
+
+A request travels through the chain toward the final handler. The response travels back through the same chain in reverse order.
+
+For example:
+
+```text
+Request
+   |
+   v
+Logging Middleware
+   |
+   v
+Authentication Middleware
+   |
+   v
+Recovery Middleware
+   |
+   v
+Final Handler
+   |
+   v
+Response
+```
+
+Each layer has a separate responsibility. The final handler does not need to know how logging or authentication is implemented.
+
+---
+
+## 2. The Middleware Function Shape
+
+Go middleware commonly uses this function signature:
+
+```go
+func(http.Handler) http.Handler
+```
+
+It accepts an existing handler and returns a new handler.
+
+Here is a minimal example:
+
+```go
+// middleware.go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func greetingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Println("Before handler")
+
+		next.ServeHTTP(w, r)
+
+		fmt.Println("After handler")
+	})
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Hello from handler")
+	})
+
+	handler := greetingMiddleware(mux)
+
+	fmt.Println("Server running on :8080")
+	http.ListenAndServe(":8080", handler)
+}
+```
+
+Run it:
+
+```bash
+go run middleware.go
+```
+
+In another terminal:
+
+```bash
+curl http://localhost:8080/
+```
+
+Expected response:
+
+```text
+Hello from handler
+```
+
+Expected server output after the request:
+
+```text
+Server running on :8080
+Before handler
+After handler
+```
+
+### Understanding the implementation
+
+The `next` parameter represents the handler that should execute after the middleware finishes its initial work.
+
+`http.HandlerFunc` converts a function with the correct signature into an `http.Handler`. This makes it convenient to write middleware without creating a separate handler type.
+
+The call to `next.ServeHTTP` passes control to the next handler. Code after that call executes when the next handler returns.
+
+If middleware never calls `next.ServeHTTP`, the request does not reach the next handler.
+
+---
+
+## 3. Logging Middleware
+
+Logging middleware records information about incoming requests. It helps developers understand which routes are being accessed and how long requests take.
+
+A useful access log often includes:
+
+- HTTP method.
+- Request path.
+- Response status code.
+- Request duration.
+
+To capture the response status, middleware needs to wrap `http.ResponseWriter`.
+
+### Why wrap ResponseWriter?
+
+A normal `http.ResponseWriter` does not expose the final status code after a handler finishes.
+
+We can create a small wrapper that records the status passed to `WriteHeader`.
+
+```go
+// logging.go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+)
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (sw *statusWriter) WriteHeader(code int) {
+	sw.status = code
+	sw.ResponseWriter.WriteHeader(code)
+}
+
+func (sw *statusWriter) Write(data []byte) (int, error) {
+	if sw.status == 0 {
+		sw.WriteHeader(http.StatusOK)
+	}
+
+	return sw.ResponseWriter.Write(data)
+}
+
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+
+		sw := &statusWriter{
+			ResponseWriter: w,
+			status:         0,
+		}
+
+		next.ServeHTTP(sw, r)
+
+		if sw.status == 0 {
+			sw.status = http.StatusOK
+		}
+
+		duration := time.Since(start)
+
+		log.Printf(
+			"%s %s %d %s",
+			r.Method,
+			r.URL.Path,
+			sw.status,
+			duration,
+		)
+	})
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Welcome")
+	})
+
+	mux.HandleFunc("GET /products", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintln(w, "Product list")
+	})
+
+	mux.HandleFunc("GET /missing", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "Not found", http.StatusNotFound)
+	})
+
+	handler := loggingMiddleware(mux)
+
+	log.Println("Server running on :8080")
+	log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run it:
+
+```bash
+go run logging.go
+```
+
+Try these requests:
+
+```bash
+curl http://localhost:8080/
+curl http://localhost:8080/products
+curl http://localhost:8080/missing
+```
+
+Example server output:
+
+```text
+2026/12/24 GET / 200 120.5µs
+2026/12/24 GET /products 200 95.2µs
+2026/12/24 GET /missing 404 88.1µs
+```
+
+The duration values will vary between requests.
+
+### Important details
+
+The wrapper embeds `http.ResponseWriter`. Embedding allows it to expose the original writer's methods while overriding the methods it needs to observe.
+
+The `Write` method handles an important HTTP behavior: if a handler writes a body without explicitly calling `WriteHeader`, Go sends a `200 OK` response automatically.
+
+The middleware records the status after the handler finishes. This gives it access to the status captured by the wrapper.
+
+This is a basic wrapper suitable for ordinary handlers. More advanced handlers may rely on optional ResponseWriter interfaces such as `http.Flusher`, `http.Hijacker`, or `io.ReaderFrom`. A production wrapper should preserve the optional interfaces it needs to support.
+
+---
+
+## 4. Panic Recovery Middleware
+
+A panic happens when a Go program encounters an unexpected condition and stops normal execution of the current function.
+
+In an HTTP server, an unhandled panic in a handler can interrupt that request. Recovery middleware can catch the panic, log the problem, and return a server error instead of allowing the panic to escape the handler chain.
+
+Go provides `recover()` for handling panics.
+
+### Building recovery middleware
+
+```go
+// recovery.go
+package main
+
+import (
+	"log"
+	"net/http"
+	"runtime/debug"
+)
+
+func recoveryMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if value := recover(); value != nil {
+				log.Printf("Panic recovered: %v", value)
+				log.Printf("%s", debug.Stack())
+
+				http.Error(
+					w,
+					"Internal Server Error",
+					http.StatusInternalServerError,
+				)
+			}
+		}()
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("Server is working"))
+	})
+
+	mux.HandleFunc("GET /panic", func(w http.ResponseWriter, r *http.Request) {
+		panic("something went wrong")
+	})
+
+	handler := recoveryMiddleware(mux)
+
+	log.Println("Server running on :8080")
+	log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run it:
+
+```bash
+go run recovery.go
+```
+
+Test the normal route:
+
+```bash
+curl http://localhost:8080/
+```
+
+Expected response:
+
+```text
+Server is working
+```
+
+Test the panic route:
+
+```bash
+curl -i http://localhost:8080/panic
+```
+
+Expected response status and body:
+
+```text
+HTTP/1.1 500 Internal Server Error
+Content-Type: text/plain; charset=utf-8
+
+Internal Server Error
+```
+
+The server log includes the panic message and stack trace.
+
+### Understanding recover
+
+`defer` schedules a function to run when the surrounding function returns, including when it is unwinding because of a panic.
+
+`recover()` stops a panic only when called from a deferred function in the same goroutine as the panic. It cannot recover a panic from another goroutine.
+
+There is also an important response-writing detail: recovery middleware cannot undo a response that has already been sent. If a handler writes a successful response and then panics, the middleware cannot reliably replace that response with a 500 status.
+
+For this reason, avoid writing response data before operations that might panic when possible. Recovery middleware is a safety boundary, not a replacement for proper error handling.
+
+---
+
+## 5. Authentication Middleware
+
+Authentication middleware checks whether a request has valid credentials before allowing it to reach a protected handler.
+
+For a simple example, we can use an API key sent through the `Authorization` header. Real applications should use an established authentication design, securely store credentials, and avoid hardcoded secrets.
+
+### Building a simple auth middleware
+
+```go
+// auth.go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+const apiKey = "secret-demo-key"
+
+func authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		providedKey := r.Header.Get("Authorization")
+
+		if providedKey != "Bearer "+apiKey {
+			http.Error(
+				w,
+				"Unauthorized",
+				http.StatusUnauthorized,
+			)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /public", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "This route is public")
+	})
+
+	mux.Handle("GET /private", authMiddleware(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintln(w, "Welcome to the private route")
+		}),
+	))
+
+	fmt.Println("Server running on :8080")
+	http.ListenAndServe(":8080", mux)
+}
+```
+
+Run it:
+
+```bash
+go run auth.go
+```
+
+Try without a token:
+
+```bash
+curl -i http://localhost:8080/private
+```
+
+Expected response:
+
+```text
+HTTP/1.1 401 Unauthorized
+
+Unauthorized
+```
+
+Try with the demo token:
+
+```bash
+curl -i \
+  -H "Authorization: Bearer secret-demo-key" \
+  http://localhost:8080/private
+```
+
+Expected response body:
+
+```text
+Welcome to the private route
+```
+
+### Why return is important
+
+When authentication fails, the middleware sends a `401 Unauthorized` response and returns.
+
+Without `return`, execution would continue and the protected handler could still run. Always stop the chain when a request fails an access check.
+
+A 401 response means valid authentication credentials are missing or invalid. A `403 Forbidden` response is appropriate when the user is authenticated but does not have permission to access the resource.
+
+The example uses a fixed key only to demonstrate middleware behavior. Do not use this hardcoded approach as production authentication.
+
+---
+
+## 6. Chaining Middleware
+
+Most HTTP applications need more than one middleware.
+
+For example, a request may need logging, authentication, recovery, and security headers. You can combine middleware by wrapping one handler with another.
+
+Consider this chain:
+
+```go
+handler := loggingMiddleware(
+	authMiddleware(
+		recoveryMiddleware(mux),
+	),
+)
+```
+
+The request enters the outermost middleware first. It then moves inward until it reaches the final handler.
+
+The response returns outward through the chain.
+
+### Creating a reusable chain function
+
+A helper makes middleware composition easier to read.
+
+```go
+// chain.go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+)
+
+type Middleware func(http.Handler) http.Handler
+
+func chain(
+	handler http.Handler,
+	middlewares ...Middleware,
+) http.Handler {
+	for i := len(middlewares) - 1; i >= 0; i-- {
+		handler = middlewares[i](handler)
+	}
+
+	return handler
+}
+
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+
+		log.Println("Logging: request started")
+
+		next.ServeHTTP(w, r)
+
+		log.Printf("Logging: request finished in %s", time.Since(start))
+	})
+}
+
+func authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Println("Auth: checking request")
+
+		if r.Header.Get("Authorization") != "Bearer demo-key" {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func recoveryMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if value := recover(); value != nil {
+				log.Printf("Recovered panic: %v", value)
+				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+			}
+		}()
+
+		log.Println("Recovery: ready")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /private", func(w http.ResponseWriter, r *http.Request) {
+		log.Println("Handler: processing request")
+		fmt.Fprintln(w, "Protected content")
+	})
+
+	handler := chain(
+		mux,
+		loggingMiddleware,
+		authMiddleware,
+		recoveryMiddleware,
+	)
+
+	log.Println("Server running on :8080")
+	log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run it:
+
+```bash
+go run chain.go
+```
+
+Send an authenticated request:
+
+```bash
+curl \
+  -H "Authorization: Bearer demo-key" \
+  http://localhost:8080/private
+```
+
+Expected response:
+
+```text
+Protected content
+```
+
+Example server log:
+
+```text
+Logging: request started
+Auth: checking request
+Recovery: ready
+Handler: processing request
+Logging: request finished in 150µs
+```
+
+### Understanding execution order
+
+The `chain` function loops backward through the middleware list. This preserves the order in which you provide middleware when requests enter the chain.
+
+For this example:
+
+1. Logging runs first.
+2. Authentication checks the request.
+3. Recovery establishes its panic handler.
+4. The final route handler runs.
+
+When the route handler returns, execution moves outward again. Logging can therefore measure the complete time spent inside the inner chain.
+
+If authentication rejects a request, recovery and the final handler are not reached. Logging still records the request because it surrounds the authentication middleware.
+
+### Choosing a middleware order
+
+Order matters because middleware can stop a request before later middleware executes.
+
+A common arrangement is:
+
+```text
+Request ID
+   |
+   v
+Recovery
+   |
+   v
+Logging
+   |
+   v
+Authentication
+   |
+   v
+Authorization
+   |
+   v
+Handler
+```
+
+Recovery is often placed outside the other middleware so it can recover panics that occur inside them. Logging can surround authentication so rejected requests are recorded too.
+
+There is no universal order for every application. Choose an order that ensures the middleware responsible for handling a failure is already active when that failure can occur.
+
+---
+
+## 7. Applying Middleware to a Whole Mux or a Single Route
+
+Middleware can be applied at different levels.
+
+You can wrap an entire `ServeMux` to apply middleware to every route. You can also wrap one handler when only a specific route needs that behavior.
+
+### Middleware for the whole mux
+
+```go
+// whole-mux.go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+)
+
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("Request: %s %s", r.Method, r.URL.Path)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /public", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Public page")
+	})
+
+	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Admin page")
+	})
+
+	handler := loggingMiddleware(mux)
+
+	log.Println("Server running on :8080")
+	log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run it:
+
+```bash
+go run whole-mux.go
+```
+
+Both routes pass through logging middleware.
+
+### Middleware for a single route
+
+```go
+// single-route.go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+)
+
+func authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer admin-key" {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /public", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Public page")
+	})
+
+	adminHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Admin page")
+	})
+
+	mux.Handle("GET /admin", authMiddleware(adminHandler))
+
+	log.Println("Server running on :8080")
+	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run it:
+
+```bash
+go run single-route.go
+```
+
+The public route works without credentials. The admin route requires the demo authorization header.
+
+### Which approach should you use?
+
+Use whole-mux middleware when the behavior should apply to every route, such as request logging, recovery, or common security headers.
+
+Use route-level middleware when behavior belongs only to selected routes, such as admin authentication or a special permission check.
+
+You can combine both approaches. A route wrapped individually will still pass through middleware applied around the entire mux.
+
+---
+
+## 8. Passing Values with Request Context
+
+Sometimes middleware needs to share information with a handler.
+
+For example, authentication middleware might identify the current user. The final handler needs that user information to decide which data to return.
+
+Go provides `context.Context` for carrying request-scoped values, deadlines, and cancellation signals.
+
+An HTTP request already has a context available through `r.Context()`.
+
+### Adding a value to request context
+
+Use a custom key type instead of a plain string. This reduces the chance of key collisions with other packages.
+
+```go
+// context-values.go
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+)
+
+type contextKey string
+
+const userIDKey contextKey = "userID"
+
+func userMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		userID := "user-123"
+
+		ctx := context.WithValue(r.Context(), userIDKey, userID)
+
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func profileHandler(w http.ResponseWriter, r *http.Request) {
+	userID, ok := r.Context().Value(userIDKey).(string)
+	if !ok {
+		http.Error(w, "User information missing", http.StatusInternalServerError)
+		return
+	}
+
+	fmt.Fprintf(w, "Profile for %s\n", userID)
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /profile", profileHandler)
+
+	handler := userMiddleware(mux)
+
+	fmt.Println("Server running on :8080")
+	http.ListenAndServe(":8080", handler)
+}
+```
+
+Run it:
+
+```bash
+go run context-values.go
+```
+
+Make a request:
+
+```bash
+curl http://localhost:8080/profile
+```
+
+Expected response:
+
+```text
+Profile for user-123
+```
+
+### Understanding the code
+
+`context.WithValue` creates a new context containing a key-value pair. It does not modify the original context.
+
+`r.WithContext(ctx)` creates a shallow copy of the request with the new context attached. Passing that request to the next handler makes the value available through `r.Context()`.
+
+The handler retrieves the value with `Value` and uses a type assertion to check that it is a string.
+
+### Context value cautions
+
+Context values are intended for request-scoped data that must travel across API boundaries and processes within the application.
+
+Good examples include:
+
+- An authenticated user ID.
+- A request ID.
+- A trace identifier.
+- A small amount of request-scoped metadata.
+
+Avoid using context as a general storage system. Do not use it to pass optional function parameters, large objects, database records, or application configuration.
+
+Use a custom key type rather than a built-in type such as `string`. This prevents unrelated packages from accidentally using the same key.
+
+Also, do not store sensitive credentials or passwords in context. Context values may be accessible to multiple layers of the request handling code.
+
+---
+
+## 9. Testing Middleware
+
+Middleware is ordinary Go code, so you can test it using the standard library's `net/http/httptest` package.
+
+A middleware test should verify both what the middleware does and whether it correctly calls the next handler.
+
+### Testing authentication middleware
+
+```go
+// middleware_test.go
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func testAuthMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer test-key" {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func TestAuthMiddleware(t *testing.T) {
+	called := false
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	})
+
+	handler := testAuthMiddleware(next)
+
+	t.Run("rejects missing token", func(t *testing.T) {
+		called = false
+
+		req := httptest.NewRequest(http.MethodGet, "/private", nil)
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected status 401, got %d", rec.Code)
+		}
+
+		if called {
+			t.Fatal("next handler should not be called")
+		}
+	})
+
+	t.Run("allows valid token", func(t *testing.T) {
+		called = false
+
+		req := httptest.NewRequest(http.MethodGet, "/private", nil)
+		req.Header.Set("Authorization", "Bearer test-key")
+
+		rec := httptest.NewRecorder()
+
+		handler.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected status 200, got %d", rec.Code)
+		}
+
+		if !called {
+			t.Fatal("next handler should be called")
+		}
+	})
+}
+```
+
+Run the tests:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestAuthMiddleware
+=== RUN   TestAuthMiddleware/rejects_missing_token
+=== RUN   TestAuthMiddleware/allows_valid_token
+--- PASS: TestAuthMiddleware (0.00s)
+    --- PASS: TestAuthMiddleware/rejects_missing_token (0.00s)
+    --- PASS: TestAuthMiddleware/allows_valid_token (0.00s)
+PASS
+ok      example.com/middleware
+```
+
+The exact package path and timing may differ.
+
+### What should you test?
+
+For authentication middleware, test that missing or invalid credentials are rejected and valid credentials reach the next handler.
+
+For logging middleware, test that the wrapped handler still produces the expected response. If you want to verify log output, use a logger whose output can be redirected to a test buffer.
+
+For recovery middleware, create a handler that panics and check that the middleware returns a server error. Also test that normal handlers continue to work.
+
+---
+
+## 10. Common Mistakes
+
+### 1. Forgetting to call next.ServeHTTP
+
+If middleware does not call `next.ServeHTTP`, the next handler never executes.
+
+This is intentional when rejecting a request, but forgetting the call can make every request stop unexpectedly.
+
+### 2. Forgetting return after authentication fails
+
+Sending a 401 response does not automatically stop Go execution.
+
+Always return after writing the unauthorized response. Otherwise, the protected handler may still run.
+
+### 3. Calling WriteHeader more than once
+
+An HTTP response status should be committed only once. After the first `WriteHeader` or body write, later status changes cannot replace the original status.
+
+A response wrapper should record the first status rather than treating every call as a new final status.
+
+### 4. Assuming recover catches every panic
+
+`recover()` only catches a panic when called from a deferred function in the same goroutine.
+
+If a handler starts another goroutine and that goroutine panics, the surrounding HTTP recovery middleware cannot catch it. The goroutine needs its own recovery strategy if recovery is appropriate.
+
+### 5. Placing logging inside authentication
+
+If logging runs only after authentication, rejected requests may never be logged.
+
+Place logging outside authentication when you want to record both successful and rejected requests.
+
+### 6. Using context as general-purpose storage
+
+Context is not a replacement for function arguments, application configuration, or a database.
+
+Use it for request-scoped values that need to travel through the handler chain.
+
+### 7. Storing context values with string keys
+
+Using a plain string as a context key can cause collisions between packages.
+
+Define a custom key type and use a package-specific key.
+
+### 8. Assuming a simple ResponseWriter wrapper supports everything
+
+A wrapper that only implements `WriteHeader` and `Write` may hide optional interfaces supported by the original writer.
+
+This can break handlers that rely on flushing, connection hijacking, or optimized copying. Preserve the interfaces your application needs or use a carefully designed wrapper.
+
+---
+
+## 11. Practice Exercises
+
+### Exercise 1: Build a request logging middleware
+
+Create a middleware named `loggingMiddleware`.
+
+Requirements:
+
+- Log the HTTP method.
+- Log the request path.
+- Log the time taken by the handler.
+- Apply it to an entire `ServeMux`.
+- Create a `GET /hello` route that returns `Hello`.
+
+Run the server and send a request to verify the log output.
+
+### Exercise 2: Protect an admin route
+
+Create an authentication middleware that checks the following header:
+
+```text
+Authorization: Bearer admin-secret
+```
+
+Requirements:
+
+- Return `401 Unauthorized` if the header is missing or invalid.
+- Do not call the next handler when authentication fails.
+- Return `Welcome Admin` when authentication succeeds.
+- Keep a separate public route that does not require authentication.
+
+### Exercise 3: Share a request ID through context
+
+Create middleware that generates a request ID and stores it in request context.
+
+Requirements:
+
+- Define a custom context key type.
+- Use a request ID such as `req-123`.
+- Pass the updated request to the next handler.
+- Read the ID inside a `GET /request-info` handler.
+- Return the ID in the response body.
+
+### Solutions
+
+#### Solution 1: Request logging middleware
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+)
+
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+
+		next.ServeHTTP(w, r)
+
+		log.Printf(
+			"%s %s took %s",
+			r.Method,
+			r.URL.Path,
+			time.Since(start),
+		)
+	})
+}
 
 func main() {
-	fmt.Println("Hello from Middleware")
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /hello", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Hello")
+	})
+
+	handler := loggingMiddleware(mux)
+
+	log.Fatal(http.ListenAndServe(":8080", handler))
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying middleware to a small project.
+```bash
+go run solution1.go
+```
+
+Expected response:
+
+```text
+Hello
+```
+
+Example log:
+
+```text
+GET /hello took 100µs
+```
+
+#### Solution 2: Admin authentication middleware
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer admin-secret" {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /public", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Public page")
+	})
+
+	admin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, "Welcome Admin")
+	})
+
+	mux.Handle("GET /admin", authMiddleware(admin))
+
+	http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run solution2.go
+```
+
+Expected successful request:
+
+```bash
+curl -H "Authorization: Bearer admin-secret" \
+  http://localhost:8080/admin
+```
+
+Response:
+
+```text
+Welcome Admin
+```
+
+#### Solution 3: Request ID in context
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+)
+
+type contextKey string
+
+const requestIDKey contextKey = "requestID"
+
+func requestIDMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestID := "req-123"
+
+		ctx := context.WithValue(r.Context(), requestIDKey, requestID)
+
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func requestInfoHandler(w http.ResponseWriter, r *http.Request) {
+	requestID, ok := r.Context().Value(requestIDKey).(string)
+	if !ok {
+		http.Error(w, "Request ID missing", http.StatusInternalServerError)
+		return
+	}
+
+	fmt.Fprintf(w, "Request ID: %s\n", requestID)
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /request-info", requestInfoHandler)
+
+	handler := requestIDMiddleware(mux)
+
+	http.ListenAndServe(":8080", handler)
+}
+```
+
+Run:
+
+```bash
+go run solution3.go
+```
+
+Expected response:
+
+```text
+Request ID: req-123
+```
+
+In a real application, generate a unique request ID for each incoming request instead of using the same fixed value.
+
+---
+
+## Summary
+
+- Middleware wraps an HTTP handler to add reusable behavior before or after a request is processed.
+- The standard middleware signature is `func(http.Handler) http.Handler`.
+- `next.ServeHTTP(w, r)` passes the request to the next handler in the chain.
+- Logging middleware can record request methods, paths, response statuses, and durations.
+- A wrapped `http.ResponseWriter` can capture the response status code.
+- Recovery middleware uses `defer` and `recover()` to handle panics in the same goroutine.
+- Authentication middleware checks credentials and must stop execution when access is denied.
+- Middleware executes in wrapping order for requests and reverse order for responses.
+- Whole-mux middleware applies to every route, while route-level middleware protects selected handlers.
+- `context.WithValue` and `r.WithContext` allow middleware to pass request-scoped values to handlers.
+- Context values should be small, request-scoped, and stored with custom key types.
+- Use `httptest` to test middleware behavior without starting a real HTTP server.

@@ -1,38 +1,2278 @@
 ---
 title: "Introduction to Testing"
-description: "Learn about introduction to testing in Go."
+description: "Learn how Go's built-in testing tools help you catch bugs, protect your code from regressions, and write reliable, maintainable programs."
 order: 1
 section: "Go - Testing"
-slug: "introduction-to-testing"
 ---
 
-Introduction to Testing is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine building a house. Before handing over the keys, you would check whether the doors open, the lights work, and the water flows correctly. You would not simply assume everything works because the house looks good.
 
-## Overview
+Software needs the same kind of checking.
 
-Introduction to Testing fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+When you write Go code, it might work perfectly today but break tomorrow after you change a function, fix a bug, or add a new feature. Testing helps you detect these problems before they reach users.
 
-## Key Concepts
+Go makes testing especially convenient because it includes a testing package in its standard library. You do not need to install an external testing framework to start writing tests.
 
-- Understand the core idea behind introduction to testing.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+In this lesson, you will learn how Go testing works, how to write your first test, how to run tests from the terminal, and how to understand test results.
 
-## Example
+By the end, you will be able to write and run basic automated tests for your Go programs.
+
+---
+
+## 1. What Is Software Testing?
+
+Software testing is the process of checking whether a program behaves as expected.
+
+Suppose you write a function that adds two integers.
 
 ```go
 package main
 
 import "fmt"
 
+func add(a, b int) int {
+	return a + b
+}
+
 func main() {
-	fmt.Println("Hello from Introduction to Testing")
+	result := add(10, 20)
+
+	fmt.Println(result)
 }
 ```
 
-## Next Steps
+The program prints:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying introduction to testing to a small project.
+```text
+30
+```
+
+At first glance, everything looks correct.
+
+But what happens when you pass negative numbers?
+
+What happens when one number is zero?
+
+What happens when both numbers are negative?
+
+You could manually run the program with different inputs every time you change the function.
+
+However, this becomes difficult when your application contains hundreds of functions.
+
+Testing allows you to automate these checks.
+
+Instead of manually checking the output, you write code that verifies whether the actual result matches the expected result.
+
+For example:
+
+```go
+package main
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+	result := add(10, 20)
+
+	if result != 30 {
+		t.Errorf("expected 30, got %d", result)
+	}
+}
+```
+
+This test checks whether the `add` function returns the correct result.
+
+If the result is 30, the test passes.
+
+If the result is something else, the test fails and reports the problem.
+
+### Why Should You Write Tests?
+
+There are several important reasons to test your code.
+
+### 1.1 Catch Bugs Early
+
+A bug is an error or unexpected behavior in a program.
+
+Imagine you originally wrote this function:
+
+```go
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+```
+
+Later, you accidentally change it:
+
+```go
+func calculateTotal(price, quantity int) int {
+	return price + quantity
+}
+```
+
+Your application might still compile successfully because both versions are valid Go code.
+
+However, the second version produces incorrect results.
+
+A test can detect this problem immediately.
+
+```go
+func TestCalculateTotal(t *testing.T) {
+	result := calculateTotal(100, 3)
+
+	if result != 300 {
+		t.Errorf("expected 300, got %d", result)
+	}
+}
+```
+
+Without testing, you might discover this bug only after a user reports an incorrect bill.
+
+With testing, you discover it during development.
+
+### 1.2 Prevent Regressions
+
+A regression happens when previously working functionality breaks after a code change.
+
+For example:
+
+1. You write a function that calculates shopping cart totals.
+2. You test it manually and confirm that it works.
+3. You add a discount feature.
+4. Your changes accidentally break the original calculation.
+
+This is a regression.
+
+A test suite is a collection of automated tests that you can run whenever you change your code.
+
+If an existing test starts failing, you know that something previously working may have broken.
+
+This is particularly useful when working on large applications.
+
+### 1.3 Refactor With Confidence
+
+Refactoring means improving the internal structure of code without changing its external behavior.
+
+For example, you might replace a long function with several smaller functions.
+
+You may also rename variables, reorganize files, or simplify complicated logic.
+
+These changes can accidentally introduce bugs.
+
+Tests provide confidence that your program still behaves correctly after refactoring.
+
+You do not have to rely entirely on manually checking every feature.
+
+### 1.4 Tests Act as Living Documentation
+
+Documentation explains how code should work.
+
+Tests demonstrate how code actually behaves.
+
+Consider this function:
+
+```go
+func isAdult(age int) bool {
+	return age >= 18
+}
+```
+
+A test can show how the function behaves for different values:
+
+```go
+func TestIsAdult(t *testing.T) {
+	if !isAdult(18) {
+		t.Error("18 should be considered an adult")
+	}
+
+	if isAdult(17) {
+		t.Error("17 should not be considered an adult")
+	}
+}
+```
+
+Someone reading this test can immediately understand the expected behavior.
+
+Unlike ordinary documentation, tests can also be executed to verify that the behavior remains correct.
+
+---
+
+## 2. Go's Built-in Testing Package
+
+Go provides a standard library package called `testing`.
+
+This package contains tools for writing and running automated tests.
+
+You do not need to install a third-party testing framework to get started.
+
+You only need:
+
+- A working Go installation.
+- A Go module or project.
+- A source file containing the code you want to test.
+- A test file ending with `_test.go`.
+
+The `testing` package provides several useful features:
+
+- Writing unit tests.
+- Checking whether functions produce expected results.
+- Reporting test failures.
+- Skipping tests.
+- Running benchmarks.
+- Running example tests.
+- Managing test execution.
+
+In this lesson, we will focus on basic unit testing.
+
+### 2.1 What Is a Unit Test?
+
+A unit test checks a small, individual part of a program.
+
+Usually, the unit is a function or method.
+
+For example, imagine a calculator application containing these functions:
+
+```go
+func Add(a, b int) int {
+	return a + b
+}
+
+func Subtract(a, b int) int {
+	return a - b
+}
+
+func Multiply(a, b int) int {
+	return a * b
+}
+```
+
+You can write separate tests for each function.
+
+- `TestAdd` checks addition.
+- `TestSubtract` checks subtraction.
+- `TestMultiply` checks multiplication.
+
+Each test focuses on a specific behavior.
+
+This makes it easier to identify exactly which part of your application is broken.
+
+### 2.2 The `go test` Command
+
+Go includes a command-line tool named `go test`.
+
+It discovers test files, compiles the relevant Go code, executes the tests, and reports the results.
+
+For example:
+
+```bash
+go test
+```
+
+You do not need to manually compile your test files or write a separate test runner.
+
+Go handles those steps for you.
+
+The `go test` command is part of the Go toolchain, so you do not need to install another program.
+
+You can check your Go installation with:
+
+```bash
+go version
+```
+
+Example output:
+
+```text
+go version go1.22.2 linux/amd64
+```
+
+Your exact version and operating system may produce different output.
+
+### 2.3 Create a Go Testing Project
+
+Let's create a small project that we will use throughout this lesson.
+
+Open your terminal and run:
+
+```bash
+mkdir go-testing-intro
+cd go-testing-intro
+
+go mod init example.com/go-testing-intro
+```
+
+The `mkdir` command creates a directory.
+
+The `cd` command moves into that directory.
+
+The `go mod init` command initializes a Go module.
+
+A Go module is a collection of related Go packages managed together.
+
+You should now have a project that looks like this:
+
+```text
+go-testing-intro/
+└── go.mod
+```
+
+The `go.mod` file contains information about your module.
+
+For this lesson, we will keep the project simple and place our source code and test files in the same directory.
+
+---
+
+## 3. Understanding Go Test Files
+
+Go has a special naming convention for test files.
+
+A test file must end with:
+
+```text
+_test.go
+```
+
+For example:
+
+```text
+calculator.go
+calculator_test.go
+```
+
+Here:
+
+- `calculator.go` contains the actual application code.
+- `calculator_test.go` contains tests for that code.
+
+Go recognizes files ending in `_test.go` as test files.
+
+These files are included when running `go test`, but they are not included in ordinary application builds.
+
+### 3.1 Where Should Test Files Live?
+
+For ordinary package tests, test files are usually placed in the same directory as the source files they test.
+
+For example:
+
+```text
+my-project/
+├── go.mod
+├── main.go
+├── calculator.go
+├── calculator_test.go
+├── user.go
+└── user_test.go
+```
+
+This organization keeps related code together.
+
+You do not need to create a separate directory named `tests` for basic Go tests.
+
+In fact, placing test files beside their corresponding source files is a common Go convention.
+
+### 3.2 A Simple Example
+
+Let's create a file named `calculator.go`.
+
+**File: `calculator.go`**
+
+```go
+package main
+
+func add(a, b int) int {
+	return a + b
+}
+
+func subtract(a, b int) int {
+	return a - b
+}
+```
+
+This file contains two functions:
+
+- `add` adds two integers.
+- `subtract` subtracts the second integer from the first.
+
+Now create another file named `calculator_test.go`.
+
+**File: `calculator_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+	result := add(10, 20)
+
+	if result != 30 {
+		t.Errorf("expected 30, got %d", result)
+	}
+}
+
+func TestSubtract(t *testing.T) {
+	result := subtract(20, 5)
+
+	if result != 15 {
+		t.Errorf("expected 15, got %d", result)
+	}
+}
+```
+
+Notice that both files use:
+
+```go
+package main
+```
+
+They belong to the same package.
+
+This allows the test file to access the functions defined in `calculator.go`, including unexported functions such as `add` and `subtract`.
+
+### 3.3 Why Use the Same Package?
+
+Go allows two common approaches to writing package tests.
+
+**Same-package testing:**
+
+```go
+package main
+```
+
+This allows tests to access both exported and unexported identifiers from the package.
+
+**External-package testing:**
+
+```go
+package main_test
+```
+
+This treats the tests as an external consumer of the package.
+
+External-package tests can access only exported identifiers through the package's public API.
+
+For beginners, using the same package is usually the easiest way to start.
+
+---
+
+## 4. Writing Your First Go Test
+
+Now let's understand the structure of a Go test function.
+
+Go expects a test function to follow a specific naming convention.
+
+The basic structure is:
+
+```go
+func TestSomething(t *testing.T) {
+	// Test code goes here.
+}
+```
+
+Let's break it down.
+
+### 4.1 The `Test` Prefix
+
+A recognized test function must begin with the word `Test`.
+
+For example:
+
+```go
+func TestAdd(t *testing.T) {
+}
+
+func TestSubtract(t *testing.T) {
+}
+
+func TestCalculateTotal(t *testing.T) {
+}
+```
+
+The name after `Test` should begin with an uppercase letter.
+
+These are not recognized as ordinary test functions:
+
+```go
+func testAdd(t *testing.T) {
+}
+
+func Testadd(t *testing.T) {
+}
+
+func AddTest(t *testing.T) {
+}
+```
+
+The first function does not start with the required uppercase `Test` prefix.
+
+The second does not have an uppercase character immediately after `Test`.
+
+The third does not begin with `Test`.
+
+### 4.2 The `*testing.T` Parameter
+
+Every ordinary Go test function receives a pointer to a `testing.T` value.
+
+For example:
+
+```go
+func TestAdd(t *testing.T) {
+	result := add(5, 5)
+
+	if result != 10 {
+		t.Errorf("expected 10, got %d", result)
+	}
+}
+```
+
+The `t` parameter provides methods that help you control and report the test result.
+
+The most commonly used methods for beginners are:
+
+- `t.Error`
+- `t.Errorf`
+- `t.Fatal`
+- `t.Fatalf`
+- `t.Log`
+- `t.Skip`
+
+We will focus on error reporting first.
+
+The name `t` is simply a variable name. You could use another name, but `t` is the standard Go convention.
+
+### 4.3 A Complete First Passing Test
+
+Let's create a simple function that checks whether a number is even.
+
+**File: `number.go`**
+
+```go
+package main
+
+func isEven(number int) bool {
+	return number%2 == 0
+}
+```
+
+The `%` operator calculates the remainder after division.
+
+If a number can be divided by 2 without leaving a remainder, it is even.
+
+Now write a test.
+
+**File: `number_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestIsEven(t *testing.T) {
+	result := isEven(4)
+
+	if result != true {
+		t.Errorf("expected true, got %v", result)
+	}
+}
+```
+
+Let's understand what happens.
+
+First, the test calls the function:
+
+```go
+result := isEven(4)
+```
+
+The function returns `true`.
+
+Next, the test checks the result:
+
+```go
+if result != true {
+	t.Errorf("expected true, got %v", result)
+}
+```
+
+If the result is not `true`, the test reports an error.
+
+Because the result is correct, the condition is false and the error is not reported.
+
+The test passes.
+
+You can simplify the condition using:
+
+```go
+if !result {
+	t.Errorf("expected true, got false")
+}
+```
+
+Both approaches are valid.
+
+### 4.4 Run Your First Test
+
+Open the terminal in your project directory.
+
+Run:
+
+```bash
+go test
+```
+
+Expected output:
+
+```text
+PASS
+ok example.com/go-testing-intro 0.003s
+```
+
+The exact execution time and package path may differ.
+
+Congratulations! You have written and executed your first Go test.
+
+---
+
+## 5. Understanding `t.Errorf` and `t.Fatalf`
+
+When a test discovers unexpected behavior, it needs a way to report the problem.
+
+Go provides multiple methods for this.
+
+Two important methods are:
+
+- `t.Errorf`
+- `t.Fatalf`
+
+Both report a test failure, but they behave differently.
+
+### 5.1 Understanding `t.Errorf`
+
+The `t.Errorf` method reports an error and marks the current test as failed.
+
+However, it does not stop the test function.
+
+This means the remaining test code continues executing.
+
+Example:
+
+**File: `calculator_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestCalculator(t *testing.T) {
+	result := add(10, 20)
+
+	if result != 40 {
+		t.Errorf("expected 40, got %d", result)
+	}
+
+	t.Log("Checking completed")
+}
+```
+
+The actual result is 30, not 40.
+
+Therefore, the test fails.
+
+However, the following statement still executes:
+
+```go
+t.Log("Checking completed")
+```
+
+The test function continues running even after `t.Errorf` reports an error.
+
+The `t.Log` method records additional information in the test output.
+
+By default, logged messages are displayed when the test fails or when verbose output is enabled.
+
+### 5.2 Understanding `t.Fatalf`
+
+The `t.Fatalf` method reports an error and immediately stops the current test function.
+
+It is useful when continuing the test would be meaningless or unsafe.
+
+Example:
+
+```go
+package main
+
+import "testing"
+
+func TestCalculator(t *testing.T) {
+	result := add(10, 20)
+
+	if result != 40 {
+		t.Fatalf("expected 40, got %d", result)
+	}
+
+	t.Log("Checking completed")
+}
+```
+
+Here, the expected result is incorrect.
+
+When `t.Fatalf` executes, the current test function stops.
+
+The following statement does not execute:
+
+```go
+t.Log("Checking completed")
+```
+
+### 5.3 Comparing Both Methods
+
+Consider the following differences:
+
+| Method | Reports failure | Stops current test function |
+|---|---|---|
+| `t.Error` | Yes | No |
+| `t.Errorf` | Yes | No |
+| `t.Fatal` | Yes | Yes |
+| `t.Fatalf` | Yes | Yes |
+
+The difference between `Error` and `Errorf` is formatting.
+
+The `Errorf` method supports formatting verbs such as `%d`, `%s`, and `%v`.
+
+The same applies to `Fatal` and `Fatalf`.
+
+### 5.4 When Should You Use Each Method?
+
+Use `t.Errorf` when you want the test to continue checking other conditions.
+
+For example:
+
+```go
+func TestNumber(t *testing.T) {
+	if add(2, 3) != 5 {
+		t.Errorf("addition failed")
+	}
+
+	if subtract(5, 2) != 3 {
+		t.Errorf("subtraction failed")
+	}
+
+	if multiply(3, 3) != 9 {
+		t.Errorf("multiplication failed")
+	}
+}
+```
+
+This test can report multiple failures.
+
+Use `t.Fatalf` when a failed condition makes the remaining test steps invalid.
+
+For example:
+
+```go
+func TestUserName(t *testing.T) {
+	name := getUserName()
+
+	if name == "" {
+		t.Fatalf("username should not be empty")
+	}
+
+	if len(name) < 3 {
+		t.Errorf("username must contain at least 3 characters")
+	}
+}
+```
+
+If the username is empty, there is little value in checking its minimum length.
+
+Therefore, `t.Fatalf` is appropriate for the first condition.
+
+**Important:** These methods stop only the current test function, not the entire test suite.
+
+Other test functions can still execute.
+
+---
+
+## 6. Writing Your First Failing Test
+
+So far, we have written a passing test.
+
+Now let's intentionally create a failing test.
+
+Understanding failures is important because testing is not only about seeing green results. It is also about identifying problems when something goes wrong.
+
+### 6.1 Create the Function
+
+**File: `math.go`**
+
+```go
+package main
+
+func multiply(a, b int) int {
+	return a * b
+}
+```
+
+This function multiplies two integers.
+
+For example:
+
+```go
+multiply(5, 4)
+```
+
+Returns:
+
+```text
+20
+```
+
+### 6.2 Write an Incorrect Test
+
+**File: `math_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestMultiply(t *testing.T) {
+	result := multiply(5, 4)
+
+	if result != 25 {
+		t.Errorf("expected 25, got %d", result)
+	}
+}
+```
+
+Notice that the expected result is 25.
+
+However, the actual result is 20.
+
+We intentionally wrote the wrong expectation to see how Go reports a failure.
+
+### 6.3 Run the Test
+
+Execute:
+
+```bash
+go test
+```
+
+Expected output will look similar to:
+
+```text
+--- FAIL: TestMultiply (0.00s)
+math_test.go:9: expected 25, got 20
+FAIL
+exit status 1
+FAIL example.com/go-testing-intro 0.003s
+```
+
+Let's understand this output.
+
+**`--- FAIL: TestMultiply`**
+
+This tells you which test function failed.
+
+**`math_test.go:9`**
+
+This identifies the file and line number where the failure was reported.
+
+**`expected 25, got 20`**
+
+This is the error message written in your test.
+
+**`FAIL`**
+
+This indicates that the test suite did not pass.
+
+**`exit status 1`**
+
+The command returned a non-zero exit status because the tests failed.
+
+### 6.4 Fix the Test
+
+The actual function is correct.
+
+The problem is the expected value.
+
+Change:
+
+```go
+if result != 25 {
+	t.Errorf("expected 25, got %d", result)
+}
+```
+
+To:
+
+```go
+if result != 20 {
+	t.Errorf("expected 20, got %d", result)
+}
+```
+
+Now run:
+
+```bash
+go test
+```
+
+Expected output:
+
+```text
+PASS
+ok example.com/go-testing-intro 0.003s
+```
+
+Your test now passes.
+
+### 6.5 What Did We Learn?
+
+A failing test does not automatically mean your application code is wrong.
+
+The problem could be:
+
+- Incorrect application logic.
+- An incorrect expected value.
+- An incorrect test condition.
+- An incorrect assumption about the function's behavior.
+
+When a test fails, investigate the actual and expected results before changing your application code.
+
+---
+
+## 7. Running Tests With Different Commands
+
+The `go test` command supports several flags that help you control test execution.
+
+A flag is an additional option that changes how a command behaves.
+
+Let's learn the most useful commands for beginners.
+
+### 7.1 Run All Tests With `go test`
+
+The simplest command is:
+
+```bash
+go test
+```
+
+This runs the tests in the current package.
+
+Go automatically discovers test files ending in `_test.go`.
+
+You do not need to list every test file manually.
+
+If all tests pass, you will see output similar to:
+
+```text
+PASS
+ok example.com/go-testing-intro 0.003s
+```
+
+If one or more tests fail, Go reports the failures and returns a non-zero exit status.
+
+### 7.2 Run Tests With Verbose Output
+
+Sometimes, the default output does not show enough information.
+
+You might want to know exactly which tests ran.
+
+For that, use the `-v` flag.
+
+The letter `v` means verbose.
+
+Run:
+
+```bash
+go test -v
+```
+
+Example output:
+
+```text
+=== RUN TestAdd
+--- PASS: TestAdd (0.00s)
+=== RUN TestSubtract
+--- PASS: TestSubtract (0.00s)
+=== RUN TestIsEven
+--- PASS: TestIsEven (0.00s)
+PASS
+ok example.com/go-testing-intro 0.003s
+```
+
+Let's understand the output.
+
+**`=== RUN TestAdd`**
+
+Go has started executing the `TestAdd` function.
+
+**`--- PASS: TestAdd`**
+
+The test completed successfully.
+
+**`--- FAIL: TestAdd`**
+
+This would indicate that the test failed.
+
+**`PASS`**
+
+All tests in the package passed.
+
+**`ok`**
+
+The package's tests completed successfully.
+
+The `-v` flag is especially useful when your project contains many tests.
+
+### 7.3 Run a Specific Test With `-run`
+
+Imagine you have 20 test functions.
+
+You are currently working on the addition function and do not want to run every test.
+
+You can use the `-run` flag.
+
+For example:
+
+```bash
+go test -run TestAdd
+```
+
+This runs tests whose names match the supplied regular expression.
+
+A regular expression is a pattern used to match text.
+
+In this example, the pattern is simple: `TestAdd`.
+
+If your package contains these tests:
+
+```go
+func TestAdd(t *testing.T) {
+}
+
+func TestSubtract(t *testing.T) {
+}
+
+func TestMultiply(t *testing.T) {
+}
+```
+
+Only `TestAdd` matches the pattern.
+
+You can also combine the `-run` flag with verbose output:
+
+```bash
+go test -v -run TestAdd
+```
+
+Expected output:
+
+```text
+=== RUN TestAdd
+--- PASS: TestAdd (0.00s)
+PASS
+ok example.com/go-testing-intro 0.003s
+```
+
+### 7.4 Match Part of a Test Name
+
+The `-run` flag accepts regular expressions, so you can match parts of test names.
+
+For example:
+
+```bash
+go test -run Test
+```
+
+This can match all test functions whose names contain the matching `Test` prefix.
+
+You can also match a group of tests:
+
+```bash
+go test -run 'TestAdd|TestSubtract'
+```
+
+The vertical bar means OR in a regular expression.
+
+This matches either `TestAdd` or `TestSubtract`.
+
+### 7.5 Run Tests in All Packages
+
+When your project grows, it may contain multiple packages.
+
+Running:
+
+```bash
+go test ./...
+```
+
+executes tests in the current module's packages and their subdirectories.
+
+The `./...` pattern means the current directory and all packages below it.
+
+For example:
+
+```text
+my-project/
+├── go.mod
+├── main.go
+├── calculator/
+│   ├── calculator.go
+│   └── calculator_test.go
+└── user/
+    ├── user.go
+    └── user_test.go
+```
+
+You can run tests across these packages with:
+
+```bash
+go test ./...
+```
+
+This is a useful command when working on larger applications.
+
+### 7.6 Run Tests With Verbose Output Across Packages
+
+You can combine flags:
+
+```bash
+go test -v ./...
+```
+
+This runs tests in all packages and displays individual test execution details.
+
+### 7.7 Useful Commands to Remember
+
+```bash
+# Run tests in the current package.
+go test
+
+# Show detailed test execution.
+go test -v
+
+# Run a particular test.
+go test -run TestAdd
+
+# Run a particular test with verbose output.
+go test -v -run TestAdd
+
+# Run tests in all packages.
+go test ./...
+
+# Run all package tests with verbose output.
+go test -v ./...
+```
+
+You will use these commands frequently while developing Go applications.
+
+---
+
+## 8. Understanding How Go Discovers Tests
+
+You now know how to write test functions and execute them.
+
+But how does Go know which functions are tests?
+
+Go uses naming conventions and test file discovery rules.
+
+Understanding these rules helps you avoid situations where your test code compiles but your tests never execute.
+
+### 8.1 Test Files Must End With `_test.go`
+
+Suppose you create this file:
+
+```text
+calculator_test.go
+```
+
+Go recognizes it as a test file.
+
+However, if you create:
+
+```text
+calculator_testing.go
+```
+
+Go does not treat it as a test file.
+
+The filename must end with `_test.go`.
+
+### 8.2 Test Functions Must Start With `Test`
+
+A normal test function follows this structure:
+
+```go
+func TestSomething(t *testing.T) {
+}
+```
+
+For example:
+
+```go
+func TestAdd(t *testing.T) {
+}
+
+func TestCalculateTotal(t *testing.T) {
+}
+```
+
+Go's test runner looks for test functions that follow the required naming convention.
+
+### 8.3 The Parameter Must Be `*testing.T`
+
+A normal test function accepts a pointer to `testing.T`.
+
+Correct:
+
+```go
+func TestAdd(t *testing.T) {
+}
+```
+
+Incorrect:
+
+```go
+func TestAdd() {
+}
+```
+
+Incorrect:
+
+```go
+func TestAdd(t testing.T) {
+}
+```
+
+The test function must use the correct signature so the Go test runner can recognize and execute it.
+
+### 8.4 Test Functions Should Not Return Values
+
+A test function reports success or failure through the `testing.T` value.
+
+Correct:
+
+```go
+func TestAdd(t *testing.T) {
+	result := add(2, 3)
+
+	if result != 5 {
+		t.Errorf("expected 5, got %d", result)
+	}
+}
+```
+
+Incorrect:
+
+```go
+func TestAdd(t *testing.T) bool {
+	return true
+}
+```
+
+Test functions should not return values.
+
+### 8.5 Test Files Usually Use the Same Package Name
+
+If your source file contains:
+
+```go
+package main
+```
+
+Your test file can also contain:
+
+```go
+package main
+```
+
+This is a common approach for beginner-friendly package testing.
+
+The package declaration must still be valid for the directory.
+
+### 8.6 Tests Are Not Part of Normal Application Execution
+
+Suppose you run:
+
+```bash
+go run .
+```
+
+Go runs your application.
+
+It does not execute ordinary test functions from `_test.go` files.
+
+To execute tests, use:
+
+```bash
+go test
+```
+
+This separation allows you to develop and verify your application without mixing test execution into normal application behavior.
+
+---
+
+## 9. Build a Complete Beginner Testing Example
+
+Let's put everything together by creating a small application that calculates shopping totals.
+
+This example will demonstrate:
+
+- Writing application code.
+- Creating a test file.
+- Writing multiple test functions.
+- Checking correct results.
+- Reporting errors.
+- Running tests from the terminal.
+
+### 9.1 Project Structure
+
+Create a project with the following structure:
+
+```text
+shopping-calculator/
+├── go.mod
+├── calculator.go
+└── calculator_test.go
+```
+
+Initialize the module:
+
+```bash
+mkdir shopping-calculator
+cd shopping-calculator
+
+go mod init example.com/shopping-calculator
+```
+
+### 9.2 Write the Application Code
+
+**File: `calculator.go`**
+
+```go
+package main
+
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+
+func applyDiscount(total, discount int) int {
+	return total - discount
+}
+
+func isEligibleForDiscount(total int) bool {
+	return total >= 1000
+}
+```
+
+Let's understand the functions.
+
+**`calculateTotal`**
+
+Multiplies the item price by its quantity.
+
+For example:
+
+```go
+calculateTotal(100, 3)
+```
+
+Returns:
+
+```text
+300
+```
+
+**`applyDiscount`**
+
+Subtracts the discount from the original total.
+
+For example:
+
+```go
+applyDiscount(1000, 100)
+```
+
+Returns:
+
+```text
+900
+```
+
+**`isEligibleForDiscount`**
+
+Checks whether the shopping total is at least 1000.
+
+For example:
+
+```go
+isEligibleForDiscount(1500)
+```
+
+Returns:
+
+```text
+true
+```
+
+These functions are intentionally simple so we can focus on testing.
+
+### 9.3 Write the Test Code
+
+**File: `calculator_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestCalculateTotal(t *testing.T) {
+	result := calculateTotal(100, 3)
+
+	expected := 300
+
+	if result != expected {
+		t.Errorf("expected %d, got %d", expected, result)
+	}
+}
+
+func TestApplyDiscount(t *testing.T) {
+	result := applyDiscount(1000, 100)
+
+	expected := 900
+
+	if result != expected {
+		t.Errorf("expected %d, got %d", expected, result)
+	}
+}
+
+func TestIsEligibleForDiscount(t *testing.T) {
+	result := isEligibleForDiscount(1500)
+
+	expected := true
+
+	if result != expected {
+		t.Errorf("expected %v, got %v", expected, result)
+	}
+}
+
+func TestIsNotEligibleForDiscount(t *testing.T) {
+	result := isEligibleForDiscount(500)
+
+	expected := false
+
+	if result != expected {
+		t.Errorf("expected %v, got %v", expected, result)
+	}
+}
+```
+
+We have created four independent test functions.
+
+Each test checks one expected behavior.
+
+### 9.4 Run All Tests
+
+Execute:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestCalculateTotal
+--- PASS: TestCalculateTotal (0.00s)
+=== RUN TestApplyDiscount
+--- PASS: TestApplyDiscount (0.00s)
+=== RUN TestIsEligibleForDiscount
+--- PASS: TestIsEligibleForDiscount (0.00s)
+=== RUN TestIsNotEligibleForDiscount
+--- PASS: TestIsNotEligibleForDiscount (0.00s)
+PASS
+ok example.com/shopping-calculator 0.003s
+```
+
+All four tests passed.
+
+### 9.5 Intentionally Introduce a Bug
+
+Now imagine that someone accidentally changes the `calculateTotal` function.
+
+**File: `calculator.go`**
+
+```go
+package main
+
+func calculateTotal(price, quantity int) int {
+	return price + quantity
+}
+
+func applyDiscount(total, discount int) int {
+	return total - discount
+}
+
+func isEligibleForDiscount(total int) bool {
+	return total >= 1000
+}
+```
+
+The first function now adds the values instead of multiplying them.
+
+This is a bug.
+
+Run the tests again:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestCalculateTotal
+calculator_test.go:12: expected 300, got 103
+--- FAIL: TestCalculateTotal (0.00s)
+=== RUN TestApplyDiscount
+--- PASS: TestApplyDiscount (0.00s)
+=== RUN TestIsEligibleForDiscount
+--- PASS: TestIsEligibleForDiscount (0.00s)
+=== RUN TestIsNotEligibleForDiscount
+--- PASS: TestIsNotEligibleForDiscount (0.00s)
+FAIL
+exit status 1
+FAIL example.com/shopping-calculator 0.003s
+```
+
+Only `TestCalculateTotal` failed.
+
+The other tests passed.
+
+This is one of the biggest advantages of automated testing.
+
+You can immediately identify which behavior is broken instead of manually checking the entire application.
+
+### 9.6 Fix the Bug
+
+Restore the multiplication operation:
+
+```go
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Now all four tests should pass again.
+
+You have successfully created a small application and protected its behavior with automated tests.
+
+---
+
+## 10. A Few Important Testing Concepts
+
+Before moving to the exercises, let's understand a few terms that you will encounter frequently when working with Go tests.
+
+### 10.1 Expected Value
+
+The expected value is the result you believe a function should return.
+
+Example:
+
+```go
+expected := 30
+```
+
+If you call:
+
+```go
+add(10, 20)
+```
+
+The expected value is 30.
+
+### 10.2 Actual Value
+
+The actual value is the result returned by the function when the test executes.
+
+Example:
+
+```go
+actual := add(10, 20)
+```
+
+The actual value is also 30.
+
+A test compares the actual value with the expected value.
+
+```go
+if actual != expected {
+	t.Errorf("expected %d, got %d", expected, actual)
+}
+```
+
+### 10.3 Assertion
+
+An assertion is a condition used to check whether something is true.
+
+Go's standard `testing` package does not require a special assertion framework.
+
+You can use ordinary Go conditions:
+
+```go
+if result != 10 {
+	t.Errorf("expected 10, got %d", result)
+}
+```
+
+This is a simple assertion written with an `if` statement.
+
+### 10.4 Test Failure
+
+A test failure happens when a test reports that the actual behavior does not match the expected behavior.
+
+For example:
+
+```go
+func TestAdd(t *testing.T) {
+	result := add(2, 3)
+
+	if result != 10 {
+		t.Errorf("expected 10, got %d", result)
+	}
+}
+```
+
+The actual result is 5.
+
+The expected result is 10.
+
+Therefore, the test fails.
+
+### 10.5 Test Suite
+
+A test suite is a collection of tests that verify different parts of a program.
+
+For example:
+
+```go
+func TestAdd(t *testing.T) {
+}
+
+func TestSubtract(t *testing.T) {
+}
+
+func TestMultiply(t *testing.T) {
+}
+```
+
+These tests together form a small test suite.
+
+When you execute:
+
+```bash
+go test
+```
+
+Go runs the recognized tests in the package.
+
+### 10.6 Unit Testing and Manual Testing
+
+Manual testing means checking software by executing it yourself and observing the results.
+
+Automated testing means writing code that performs these checks automatically.
+
+Both are useful.
+
+However, automated tests are especially valuable when you need to repeat the same checks frequently.
+
+For example, if you change a shopping cart calculation, you can run the existing tests in seconds rather than manually testing every previous scenario.
+
+### 10.7 A Note About Test Output
+
+When a test passes, Go usually shows a short summary.
+
+When a test fails, Go provides details about the failing test and the error messages reported by your test code.
+
+You can use verbose mode to see more information:
+
+```bash
+go test -v
+```
+
+You should become comfortable reading this output because it is one of the main ways you will debug test failures.
+
+---
+
+## Common Mistakes
+
+Here are some mistakes beginners frequently make when starting with Go testing.
+
+### 1. Forgetting the `_test.go` Suffix
+
+**Wrong:**
+
+```text
+calculator.go
+calculator_testing.go
+```
+
+Go does not recognize `calculator_testing.go` as a test file.
+
+**Right:**
+
+```text
+calculator.go
+calculator_test.go
+```
+
+Always use the `_test.go` suffix.
+
+### 2. Using the Wrong Test Function Name
+
+**Wrong:**
+
+```go
+func testAdd(t *testing.T) {
+}
+```
+
+The function does not begin with the required uppercase `Test` prefix.
+
+**Right:**
+
+```go
+func TestAdd(t *testing.T) {
+}
+```
+
+Use `Test` followed by a name beginning with an uppercase letter.
+
+### 3. Forgetting to Import `testing`
+
+**Wrong:**
+
+```go
+package main
+
+func TestAdd(t *testing.T) {
+}
+```
+
+The `testing` package has not been imported.
+
+**Right:**
+
+```go
+package main
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+}
+```
+
+Import the standard library package before using `testing.T`.
+
+### 4. Using the Wrong Parameter Type
+
+**Wrong:**
+
+```go
+func TestAdd(t testing.T) {
+}
+```
+
+This uses a value instead of the required pointer type.
+
+**Right:**
+
+```go
+func TestAdd(t *testing.T) {
+}
+```
+
+Use `*testing.T` for ordinary test functions.
+
+### 5. Thinking `t.Errorf` Stops the Test
+
+**Wrong:**
+
+```go
+func TestAdd(t *testing.T) {
+	result := add(2, 3)
+
+	if result != 5 {
+		t.Errorf("incorrect result")
+	}
+
+	// This code still executes.
+	t.Log("Test continues")
+}
+```
+
+Some beginners expect `t.Errorf` to stop execution.
+
+It does not.
+
+**Right:**
+
+```go
+func TestAdd(t *testing.T) {
+	result := add(2, 3)
+
+	if result != 5 {
+		t.Fatalf("incorrect result")
+	}
+
+	// This code executes only if the condition above passes.
+	t.Log("Test continues")
+}
+```
+
+Use `t.Fatalf` when you need to stop the current test function.
+
+### 6. Writing the Wrong Expected Value
+
+**Wrong:**
+
+```go
+func TestAdd(t *testing.T) {
+	result := add(5, 5)
+
+	if result != 20 {
+		t.Errorf("expected 20, got %d", result)
+	}
+}
+```
+
+The expected value is incorrect.
+
+**Right:**
+
+```go
+func TestAdd(t *testing.T) {
+	result := add(5, 5)
+
+	if result != 10 {
+		t.Errorf("expected 10, got %d", result)
+	}
+}
+```
+
+Always calculate and verify your expected values.
+
+### 7. Expecting `go run` to Execute Tests
+
+**Wrong:**
+
+```bash
+go run .
+```
+
+This runs your application, not your test suite.
+
+**Right:**
+
+```bash
+go test
+```
+
+Use `go test` to execute tests.
+
+### 8. Running Only the Current Package When You Need All Packages
+
+**Wrong:**
+
+```bash
+go test
+```
+
+This tests the current package only.
+
+It does not automatically test every package in your module.
+
+**Right:**
+
+```bash
+go test ./...
+```
+
+Use `./...` when you want to run tests across the current module's package tree.
+
+### 9. Creating an Unnecessary Separate Tests Directory
+
+**Wrong:**
+
+```text
+my-project/
+├── calculator.go
+└── tests/
+    └── calculator_test.go
+```
+
+This is not required for ordinary package testing and can make package relationships less straightforward.
+
+**Right:**
+
+```text
+my-project/
+├── calculator.go
+└── calculator_test.go
+```
+
+Keep related package tests beside their source files unless you have a specific reason to organize them differently.
+
+---
+
+## Practice Exercises
+
+Now it is your turn.
+
+Try completing these exercises without looking at the solutions first.
+
+Each exercise focuses on the concepts you learned in this lesson.
+
+### Exercise 1: Test an Addition Function
+
+Create a function named `add` that accepts two integers and returns their sum.
+
+Write a test named `TestAdd`.
+
+Your test should verify these cases:
+
+- Adding 5 and 5 returns 10.
+- Adding 10 and 20 returns 30.
+- Adding -5 and 5 returns 0.
+
+**Requirements:**
+
+- Create `addition.go`.
+- Create `addition_test.go`.
+- Use the standard `testing` package.
+- Use `t.Errorf` when a result is incorrect.
+- Run your test with `go test -v`.
+
+### Exercise 2: Test an Even Number Function
+
+Create a function named `isEven` that accepts an integer and returns a boolean.
+
+Write a test named `TestIsEven`.
+
+Verify these cases:
+
+- 2 is even.
+- 4 is even.
+- 7 is not even.
+- 0 is even.
+- -6 is even.
+
+**Requirements:**
+
+- Create `even.go`.
+- Create `even_test.go`.
+- Verify both `true` and `false` results.
+- Make sure every expected result is correct.
+
+### Exercise 3: Understand Test Failures
+
+Create a function named `calculateDiscount`.
+
+The function accepts two integers:
+
+- `total`: The original price.
+- `discount`: The discount amount.
+
+It returns the final price after subtracting the discount.
+
+Write tests that verify:
+
+- A total of 1000 with a discount of 100 returns 900.
+- A total of 500 with a discount of 50 returns 450.
+- A total of 200 with a discount of 0 returns 200.
+
+After writing the tests:
+
+1. Intentionally change the function so that it adds the discount instead of subtracting it.
+2. Run `go test -v`.
+3. Read the failure output.
+4. Restore the correct function.
+5. Run the tests again.
+
+**Requirements:**
+
+- Create `discount.go`.
+- Create `discount_test.go`.
+- Use `t.Errorf` for incorrect results.
+- Observe how Go identifies failing tests.
+
+---
+
+### Solutions
+
+Here are complete solutions for all three exercises.
+
+Try to solve the exercises yourself before reading this section.
+
+### Solution 1: Test an Addition Function
+
+**File: `addition.go`**
+
+```go
+package main
+
+func add(a, b int) int {
+	return a + b
+}
+```
+
+**File: `addition_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+	result1 := add(5, 5)
+
+	if result1 != 10 {
+		t.Errorf("add(5, 5): expected 10, got %d", result1)
+	}
+
+	result2 := add(10, 20)
+
+	if result2 != 30 {
+		t.Errorf("add(10, 20): expected 30, got %d", result2)
+	}
+
+	result3 := add(-5, 5)
+
+	if result3 != 0 {
+		t.Errorf("add(-5, 5): expected 0, got %d", result3)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestAdd
+--- PASS: TestAdd (0.00s)
+PASS
+ok example.com/go-testing-intro 0.003s
+```
+
+The test passes because all three calculations return the expected results.
+
+### Solution 2: Test an Even Number Function
+
+**File: `even.go`**
+
+```go
+package main
+
+func isEven(number int) bool {
+	return number%2 == 0
+}
+```
+
+**File: `even_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestIsEven(t *testing.T) {
+	if !isEven(2) {
+		t.Errorf("expected 2 to be even")
+	}
+
+	if !isEven(4) {
+		t.Errorf("expected 4 to be even")
+	}
+
+	if isEven(7) {
+		t.Errorf("expected 7 to be odd")
+	}
+
+	if !isEven(0) {
+		t.Errorf("expected 0 to be even")
+	}
+
+	if !isEven(-6) {
+		t.Errorf("expected -6 to be even")
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestIsEven
+--- PASS: TestIsEven (0.00s)
+PASS
+ok example.com/go-testing-intro 0.003s
+```
+
+Notice that the test checks both even and odd numbers.
+
+It also checks zero and a negative number.
+
+This helps verify that the function works across different inputs.
+
+### Solution 3: Understand Test Failures
+
+**File: `discount.go`**
+
+```go
+package main
+
+func calculateDiscount(total, discount int) int {
+	return total - discount
+}
+```
+
+**File: `discount_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestCalculateDiscount(t *testing.T) {
+	result1 := calculateDiscount(1000, 100)
+
+	if result1 != 900 {
+		t.Errorf("expected 900, got %d", result1)
+	}
+
+	result2 := calculateDiscount(500, 50)
+
+	if result2 != 450 {
+		t.Errorf("expected 450, got %d", result2)
+	}
+
+	result3 := calculateDiscount(200, 0)
+
+	if result3 != 200 {
+		t.Errorf("expected 200, got %d", result3)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestCalculateDiscount
+--- PASS: TestCalculateDiscount (0.00s)
+PASS
+ok example.com/go-testing-intro 0.003s
+```
+
+Now intentionally introduce a bug.
+
+Change the function:
+
+```go
+func calculateDiscount(total, discount int) int {
+	return total + discount
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output will look similar to:
+
+```text
+=== RUN TestCalculateDiscount
+discount_test.go:10: expected 900, got 1100
+discount_test.go:16: expected 450, got 550
+--- FAIL: TestCalculateDiscount (0.00s)
+FAIL
+exit status 1
+FAIL example.com/go-testing-intro 0.003s
+```
+
+The test identifies two incorrect results.
+
+The third case still passes because adding zero does not change the original total.
+
+Now restore the correct implementation:
+
+```go
+func calculateDiscount(total, discount int) int {
+	return total - discount
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+All tests should pass again.
+
+**What you learned:**
+
+- A test can identify incorrect function behavior.
+- Multiple test conditions can reveal multiple failures.
+- Go reports the location of each reported error.
+- Fixing the underlying issue allows the tests to pass again.
+
+---
+
+## Summary
+
+In this lesson, you learned the fundamentals of testing in Go.
+
+Here are the most important points to remember:
+
+- Testing checks whether your code behaves as expected.
+- Tests help catch bugs and prevent regressions.
+- Automated tests give you confidence when refactoring code.
+- Go includes the standard `testing` package.
+- You do not need an external testing framework to write basic Go tests.
+- Test files must end with `_test.go`.
+- Ordinary test functions must follow the `func TestXxx(t *testing.T)` naming convention.
+- Test files are usually placed beside the source files they test.
+- `t.Errorf` reports a failure but continues executing the current test function.
+- `t.Fatalf` reports a failure and stops the current test function.
+- `go test` runs tests in the current package.
+- `go test -v` displays detailed test execution.
+- `go test -run TestName` runs tests matching a specified pattern.
+- `go test ./...` runs tests across packages in the current module's package tree.
+- A passing test means the tested conditions were satisfied.
+- A failing test helps identify behavior that does not match your expectations.

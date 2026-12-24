@@ -1,38 +1,1952 @@
 ---
 title: "Subtests"
-description: "Learn about subtests in Go."
+description: "Learn how to group related test cases with t.Run, organize nested tests, manage setup and teardown, and run selected or parallel subtests."
 order: 5
 section: "Go - Testing"
-slug: "subtests"
 ---
 
-Subtests is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are a teacher checking the results of an entire classroom. You could create a separate report for every student, but it would be easier to keep all the results in one report and give each student a clearly named section.
 
-## Overview
+Go subtests work in a similar way. They let you organize several related test cases inside one test function while keeping each case independently identifiable. You can run one case, group cases into categories, prepare resources for individual cases, and even run suitable cases in parallel.
 
-Subtests fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+The main tool is t.Run. Once you understand how it works, you can write tests that are easier to read, maintain, and debug.
 
-## Key Concepts
+---
 
-- Understand the core idea behind subtests.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Are Subtests?
 
-## Example
+A subtest is a test that runs inside another test function.
+
+Instead of creating a separate top-level test function for every related input, you can group those inputs under one parent test. Each subtest gets its own `*testing.T` value and can report failures independently.
+
+Go provides the `t.Run` method for creating subtests.
+
+The basic structure looks like this:
+
+```go
+func TestSomething(t *testing.T) {
+	t.Run("case_name", func(t *testing.T) {
+		// Test logic goes here.
+	})
+}
+```
+
+The first argument is the subtest name. The second argument is a function that receives its own testing value.
+
+You can use that value just like the `t` parameter in an ordinary test function. For example, it supports methods such as `Error`, `Fatal`, `Log`, `Skip`, and `Parallel`.
+
+A parent test can contain one subtest or many subtests. Each one can check a different input, behavior, or condition.
+
+### Why Use Subtests?
+
+Subtests are useful when multiple cases test the same function or feature.
+
+For example, imagine testing a function that adds two integers. You may want to check:
+
+- Adding two positive numbers.
+- Adding a positive and a negative number.
+- Adding two negative numbers.
+- Adding zero.
+- Adding large numbers.
+
+You could write five separate test functions. However, all five cases are testing the same operation, so grouping them makes the relationship clearer.
+
+Subtests also provide useful test output. Go displays the parent test name and the individual subtest name, making it easier to identify which case passed or failed.
+
+### A Simple Example
+
+Create a file named `subtests_test.go`.
+
+**File: `subtests_test.go`**
 
 ```go
 package main
 
-import "fmt"
+import "testing"
 
-func main() {
-	fmt.Println("Hello from Subtests")
+func Add(a, b int) int {
+	return a + b
+}
+
+func TestAdd(t *testing.T) {
+	t.Run("positive_numbers", func(t *testing.T) {
+		got := Add(2, 3)
+		want := 5
+
+		if got != want {
+			t.Errorf("Add(2, 3) = %d; want %d", got, want)
+		}
+	})
+
+	t.Run("negative_numbers", func(t *testing.T) {
+		got := Add(-2, -3)
+		want := -5
+
+		if got != want {
+			t.Errorf("Add(-2, -3) = %d; want %d", got, want)
+		}
+	})
+
+	t.Run("with_zero", func(t *testing.T) {
+		got := Add(8, 0)
+		want := 8
+
+		if got != want {
+			t.Errorf("Add(8, 0) = %d; want %d", got, want)
+		}
+	})
 }
 ```
 
-## Next Steps
+Run the tests:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying subtests to a small project.
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestAdd
+=== RUN   TestAdd/positive_numbers
+=== RUN   TestAdd/negative_numbers
+=== RUN   TestAdd/with_zero
+--- PASS: TestAdd (0.00s)
+    --- PASS: TestAdd/positive_numbers (0.00s)
+    --- PASS: TestAdd/negative_numbers (0.00s)
+    --- PASS: TestAdd/with_zero (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+The exact package name and execution time may differ on your computer.
+
+Notice the output structure:
+
+- `TestAdd` is the parent test.
+- `TestAdd/positive_numbers` is the first subtest.
+- `TestAdd/negative_numbers` is the second subtest.
+- `TestAdd/with_zero` is the third subtest.
+
+The parent test groups the cases, while each subtest reports its own result.
+
+---
+
+## 2. Understanding t.Run
+
+The `t.Run` method is the foundation of subtests.
+
+Its general form is:
+
+```go
+t.Run(name, func(t *testing.T) {
+	// Subtest code
+})
+```
+
+It accepts two important arguments.
+
+### The name argument
+
+The name identifies the subtest. It should describe what the case checks rather than simply using an unclear label.
+
+Useful names include:
+
+- `empty_input`
+- `valid_email`
+- `negative_quantity`
+- `missing_username`
+- `maximum_value`
+
+Clear names make test output easier to understand.
+
+### The function argument
+
+The function contains the actual test logic. Go passes a new `*testing.T` value to this function.
+
+That value belongs to the subtest. Use it to report errors, stop the current subtest, skip execution, or request parallel execution.
+
+### How t.Run Executes
+
+When a parent test calls `t.Run`, Go starts the named subtest and executes its function.
+
+For ordinary sequential subtests, the parent waits for the subtest to finish before continuing to the next statement.
+
+Consider this example.
+
+**File: `run_order_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestExecutionOrder(t *testing.T) {
+	t.Log("Parent starts")
+
+	t.Run("first", func(t *testing.T) {
+		t.Log("First subtest runs")
+	})
+
+	t.Run("second", func(t *testing.T) {
+		t.Log("Second subtest runs")
+	})
+
+	t.Log("Parent finishes")
+}
+```
+
+Run it:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestExecutionOrder
+    run_order_test.go:6: Parent starts
+=== RUN   TestExecutionOrder/first
+    run_order_test.go:9: First subtest runs
+=== RUN   TestExecutionOrder/second
+    run_order_test.go:13: Second subtest runs
+    run_order_test.go:16: Parent finishes
+--- PASS: TestExecutionOrder (0.00s)
+    --- PASS: TestExecutionOrder/first (0.00s)
+    --- PASS: TestExecutionOrder/second (0.00s)
+PASS
+```
+
+The important point is that the first subtest finishes before the second begins. The second finishes before the parent continues.
+
+This behavior makes sequential subtests useful when later work depends on earlier work or when shared setup must remain predictable.
+
+### Subtests Have Independent Failure Reporting
+
+A failed subtest does not automatically prevent its sibling subtests from running.
+
+For example, if the first case reports an error with `t.Errorf`, Go continues executing the remaining cases.
+
+The parent test will still be marked as failed because one of its subtests failed.
+
+This is especially useful when testing many inputs. You can discover several failing cases in one test run instead of fixing one case and rerunning the entire suite repeatedly.
+
+Use `t.Fatal` when the current subtest cannot continue meaningfully. It stops that subtest, not the entire test program.
+
+---
+
+## 3. Grouping Related Test Cases
+
+One of the most common reasons to use subtests is to organize related cases around one feature.
+
+A function may behave differently depending on its input. Rather than writing a separate test function for every input, you can group the cases under a single parent.
+
+This approach is often combined with table-driven tests.
+
+A table-driven test stores inputs and expected results in a slice. A loop then runs each case using `t.Run`.
+
+### Example: Testing a Multiplication Function
+
+Suppose you have a function that multiplies two integers.
+
+**File: `multiply.go`**
+
+```go
+package main
+
+func Multiply(a, b int) int {
+	return a * b
+}
+```
+
+Now create a test file.
+
+**File: `multiply_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestMultiply(t *testing.T) {
+	tests := []struct {
+		name string
+		a    int
+		b    int
+		want int
+	}{
+		{
+			name: "positive_values",
+			a:    3,
+			b:    4,
+			want: 12,
+		},
+		{
+			name: "negative_values",
+			a:    -3,
+			b:    4,
+			want: -12,
+		},
+		{
+			name: "two_negative_values",
+			a:    -3,
+			b:    -4,
+			want: 12,
+		},
+		{
+			name: "multiply_by_zero",
+			a:    9,
+			b:    0,
+			want: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Multiply(tt.a, tt.b)
+
+			if got != tt.want {
+				t.Errorf(
+					"Multiply(%d, %d) = %d; want %d",
+					tt.a,
+					tt.b,
+					got,
+					tt.want,
+				)
+			}
+		})
+	}
+}
+```
+
+Run the tests:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestMultiply
+=== RUN   TestMultiply/positive_values
+=== RUN   TestMultiply/negative_values
+=== RUN   TestMultiply/two_negative_values
+=== RUN   TestMultiply/multiply_by_zero
+--- PASS: TestMultiply (0.00s)
+    --- PASS: TestMultiply/positive_values (0.00s)
+    --- PASS: TestMultiply/negative_values (0.00s)
+    --- PASS: TestMultiply/two_negative_values (0.00s)
+    --- PASS: TestMultiply/multiply_by_zero (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+The table contains the test data, while `t.Run` gives each row an independent name and result.
+
+This structure is particularly helpful when the number of cases grows. Adding another case usually requires adding another table entry instead of writing another test function.
+
+### Choosing Good Groups
+
+A useful group has a clear purpose.
+
+For example, a password validation test might contain cases such as:
+
+- A valid password.
+- A password that is too short.
+- A password without a number.
+- An empty password.
+
+These cases all belong to password validation, so they make sense under one parent test.
+
+However, unrelated features should not be forced into the same group. Testing password validation and database connection behavior in one parent test would make the test structure less meaningful.
+
+Group cases according to the behavior they are checking.
+
+---
+
+## 4. Running a Specific Subtest
+
+A large test function may contain dozens of subtests. Sometimes you only want to run one case.
+
+Go supports selecting tests with the `-run` flag.
+
+The flag accepts a regular expression that matches test names. Subtest names are included in the full test name, separated by slashes.
+
+The general command is:
+
+```bash
+go test -run 'TestName/SubtestName' -v
+```
+
+For example, suppose the test function is named `TestMultiply` and one subtest is named `multiply_by_zero`.
+
+Run only that case:
+
+```bash
+go test -run 'TestMultiply/multiply_by_zero' -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestMultiply
+=== RUN   TestMultiply/multiply_by_zero
+--- PASS: TestMultiply (0.00s)
+    --- PASS: TestMultiply/multiply_by_zero (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+Go still enters the parent test because the selected subtest belongs to it. However, only the matching subtest is executed.
+
+### Running All Subtests Under One Parent
+
+You can select the parent test without specifying a child name.
+
+```bash
+go test -run '^TestMultiply$' -v
+```
+
+This runs the parent and its matching subtests.
+
+### Selecting a Subtest by Partial Name
+
+The `-run` flag uses regular expressions, so an exact name is not always required.
+
+For example:
+
+```bash
+go test -run 'TestMultiply/negative' -v
+```
+
+This matches subtests whose names begin with or contain the matching expression at the relevant path component.
+
+You can also use a broader expression:
+
+```bash
+go test -run 'TestMultiply' -v
+```
+
+That selects the parent and its subtests.
+
+Be careful with broad patterns. They may match more tests than you intended.
+
+### Running a Single Subtest in the Entire Package
+
+The same selection works when you specify the package.
+
+```bash
+go test ./... -run 'TestMultiply/multiply_by_zero' -v
+```
+
+This searches matching test names across the packages selected by `./...`.
+
+Use targeted test execution while debugging a failing case. It saves time when a package contains many unrelated tests.
+
+### Important Details About Test Names
+
+The full test name is made from the parent name and its nested subtest names.
+
+For example:
+
+```text
+TestUser/valid_email
+TestUser/invalid_email
+TestUser/missing_name
+```
+
+A nested subtest may have a longer path:
+
+```text
+TestUser/validation/valid_email
+```
+
+The slash-separated structure is important when writing `-run` expressions.
+
+---
+
+## 5. Subtest Names and Readability
+
+A subtest name appears in command output, so naming matters.
+
+Avoid names that communicate almost nothing.
+
+For example:
+
+```go
+t.Run("test1", func(t *testing.T) {
+	// Test logic
+})
+```
+
+The name `test1` does not tell you what behavior is being checked.
+
+Prefer a descriptive name:
+
+```go
+t.Run("missing_email", func(t *testing.T) {
+	// Test logic
+})
+```
+
+A good name should be:
+
+- Short enough to read quickly.
+- Specific enough to identify the case.
+- Consistent with the naming style of nearby tests.
+- Focused on the behavior being tested.
+
+### Spaces Become Underscores
+
+Go converts spaces in subtest names into underscores in the displayed test name.
+
+For example:
+
+```go
+t.Run("missing email", func(t *testing.T) {
+	// Test logic
+})
+```
+
+The displayed name becomes:
+
+```text
+TestUser/missing_email
+```
+
+This makes names easier to use in command-line filters.
+
+You can use spaces in source code if you prefer readable phrases. However, underscores are also a common choice because they make the final test name predictable.
+
+### Avoid Duplicate Names
+
+If multiple subtests have the same name under one parent, Go automatically adds a suffix to distinguish them.
+
+For example, duplicate names may appear as:
+
+```text
+TestExample/case
+TestExample/case#01
+```
+
+This prevents name collisions, but it can make targeted execution less clear.
+
+Give each case a unique name whenever possible.
+
+A table-driven test should generally include a name field so each row can identify its own behavior.
+
+### Avoid Extremely Long Names
+
+A subtest name should explain the case without becoming a paragraph.
+
+A name such as `invalid_input` is usually easier to scan than a long sentence describing every detail of the input.
+
+Put detailed information in the test data or failure message. Keep the name focused on the case.
+
+---
+
+## 6. Nested Subtests
+
+A subtest can contain more subtests.
+
+This creates a hierarchy that is useful when a feature has multiple categories, and each category has several cases.
+
+For example, an HTTP handler may need tests for:
+
+- Successful requests.
+- Invalid requests.
+- Missing data.
+
+Each category may contain several individual cases.
+
+Nested subtests let you represent that structure directly.
+
+### Basic Nested Structure
+
+```go
+func TestFeature(t *testing.T) {
+	t.Run("group_name", func(t *testing.T) {
+		t.Run("case_name", func(t *testing.T) {
+			// Individual test logic
+		})
+	})
+}
+```
+
+The inner subtest is a child of the outer subtest.
+
+Go displays the full hierarchy using slash-separated names.
+
+### Example: Grouping User Validation
+
+Imagine a user validation function that checks whether a name and email address are valid.
+
+**File: `user.go`**
+
+```go
+package main
+
+func ValidateUser(name, email string) bool {
+	if name == "" {
+		return false
+	}
+
+	if email == "" {
+		return false
+	}
+
+	if len(email) < 5 {
+		return false
+	}
+
+	return true
+}
+```
+
+Create nested tests.
+
+**File: `user_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestValidateUser(t *testing.T) {
+	t.Run("valid_users", func(t *testing.T) {
+		t.Run("normal_email", func(t *testing.T) {
+			got := ValidateUser("Siam", "siam@example.com")
+
+			if !got {
+				t.Error("expected valid user")
+			}
+		})
+
+		t.Run("long_email", func(t *testing.T) {
+			got := ValidateUser("Alex", "alex@example.com")
+
+			if !got {
+				t.Error("expected valid user")
+			}
+		})
+	})
+
+	t.Run("invalid_users", func(t *testing.T) {
+		t.Run("missing_name", func(t *testing.T) {
+			got := ValidateUser("", "siam@example.com")
+
+			if got {
+				t.Error("expected invalid user")
+			}
+		})
+
+		t.Run("missing_email", func(t *testing.T) {
+			got := ValidateUser("Siam", "")
+
+			if got {
+				t.Error("expected invalid user")
+			}
+		})
+	})
+}
+```
+
+Run the tests:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestValidateUser
+=== RUN   TestValidateUser/valid_users
+=== RUN   TestValidateUser/valid_users/normal_email
+=== RUN   TestValidateUser/valid_users/long_email
+=== RUN   TestValidateUser/invalid_users
+=== RUN   TestValidateUser/invalid_users/missing_name
+=== RUN   TestValidateUser/invalid_users/missing_email
+--- PASS: TestValidateUser (0.00s)
+    --- PASS: TestValidateUser/valid_users (0.00s)
+        --- PASS: TestValidateUser/valid_users/normal_email (0.00s)
+        --- PASS: TestValidateUser/valid_users/long_email (0.00s)
+    --- PASS: TestValidateUser/invalid_users (0.00s)
+        --- PASS: TestValidateUser/invalid_users/missing_name (0.00s)
+        --- PASS: TestValidateUser/invalid_users/missing_email (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+The output shows the hierarchy clearly.
+
+The `valid_users` group contains two child cases. The `invalid_users` group also contains two child cases.
+
+This organization becomes useful when a test suite grows and you want to understand which category contains a failing case.
+
+### Running a Nested Subtest
+
+You can select a nested case by specifying its complete path.
+
+```bash
+go test -run 'TestValidateUser/invalid_users/missing_name' -v
+```
+
+You can also select an entire group:
+
+```bash
+go test -run 'TestValidateUser/invalid_users' -v
+```
+
+The first command selects one individual case. The second selects the matching group and its child tests.
+
+### When Should You Nest Tests?
+
+Nested subtests are useful when the hierarchy represents meaningful groups.
+
+Good examples include:
+
+- A parser with valid, invalid, and boundary input groups.
+- An API handler with success, authentication, and validation groups.
+- A database feature with create, update, and delete groups.
+- A configuration loader with file, environment, and default-value groups.
+
+Avoid nesting every test just because Go allows it. Too many levels make test names harder to read and command-line filters more complicated.
+
+Two or three meaningful levels are often enough.
+
+---
+
+## 7. Setup and Teardown Per Subtest
+
+Sometimes every subtest needs its own preparation.
+
+For example, a test may need:
+
+- A temporary directory.
+- A fresh database record.
+- A configured object.
+- A temporary file.
+- A clean in-memory state.
+
+You can put setup code inside the subtest function. That setup runs whenever the subtest runs.
+
+This is useful because each case gets its own preparation rather than depending on state left behind by another case.
+
+### Setup Inside Each Subtest
+
+Consider a function that stores values in a map.
+
+**File: `store.go`**
+
+```go
+package main
+
+type Store struct {
+	values map[string]string
+}
+
+func NewStore() *Store {
+	return &Store{
+		values: make(map[string]string),
+	}
+}
+
+func (s *Store) Set(key, value string) {
+	s.values[key] = value
+}
+
+func (s *Store) Get(key string) (string, bool) {
+	value, ok := s.values[key]
+	return value, ok
+}
+```
+
+Each test can create a new store.
+
+**File: `store_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestStore(t *testing.T) {
+	t.Run("save_value", func(t *testing.T) {
+		store := NewStore()
+
+		store.Set("name", "Siam")
+
+		got, ok := store.Get("name")
+
+		if !ok {
+			t.Fatal("expected value to exist")
+		}
+
+		if got != "Siam" {
+			t.Errorf("got %q; want %q", got, "Siam")
+		}
+	})
+
+	t.Run("missing_value", func(t *testing.T) {
+		store := NewStore()
+
+		_, ok := store.Get("unknown")
+
+		if ok {
+			t.Error("expected value not to exist")
+		}
+	})
+}
+```
+
+Run the tests:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestStore
+=== RUN   TestStore/save_value
+=== RUN   TestStore/missing_value
+--- PASS: TestStore (0.00s)
+    --- PASS: TestStore/save_value (0.00s)
+    --- PASS: TestStore/missing_value (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+Each subtest creates a new store. The second test therefore does not depend on the first test's data.
+
+This is a simple example of test isolation.
+
+### Parent-Level Setup
+
+Sometimes several subtests need the same prepared resource.
+
+You can create that resource in the parent test and pass it to child subtests.
+
+For example, a parent may prepare a read-only configuration object that every child can safely inspect.
+
+However, shared state needs careful handling. If one subtest modifies the shared object, another subtest may observe the modification.
+
+For independent tests, creating fresh state inside each subtest is often safer.
+
+### Teardown With defer
+
+Go's `defer` statement is useful for cleanup.
+
+A deferred function runs when the surrounding function returns. Since each subtest has its own function, you can register cleanup inside that function.
+
+For example:
+
+```go
+t.Run("temporary_resource", func(t *testing.T) {
+	resource := createResource()
+
+	defer resource.Close()
+
+	// Test the resource.
+})
+```
+
+This ensures that cleanup runs when the subtest function finishes, including when the function exits early through `t.Fatal`.
+
+The cleanup should match the lifetime of the resource.
+
+If a resource belongs to one subtest, clean it up in that subtest. If it belongs to the parent and is shared by several child tests, parent-level cleanup may be more appropriate.
+
+### Using t.Cleanup
+
+The testing package also provides `t.Cleanup`.
+
+It registers a cleanup function that runs when the test and its subtests have completed.
+
+Example:
+
+```go
+func TestResource(t *testing.T) {
+	resource := createResource()
+
+	t.Cleanup(func() {
+		resource.Close()
+	})
+
+	t.Run("first_case", func(t *testing.T) {
+		// Use resource.
+	})
+
+	t.Run("second_case", func(t *testing.T) {
+		// Use resource.
+	})
+}
+```
+
+The cleanup registered on the parent runs after the parent test and its subtests finish.
+
+A cleanup registered on a child runs when that child and its descendants have completed.
+
+This makes `t.Cleanup` especially useful for test resources that need reliable cleanup.
+
+### Setup and Teardown Order
+
+Think carefully about where you register cleanup.
+
+- Parent setup happens before its child subtests.
+- Child setup happens when that child starts.
+- Child cleanup runs when that child and its descendants finish.
+- Parent cleanup runs after the parent and its descendants finish.
+
+This ordering helps you manage resources with different lifetimes.
+
+Do not rely on cleanup for work that must happen before a particular assertion. Cleanup is intended for releasing resources and restoring state.
+
+---
+
+## 8. Parallel Subtests With t.Parallel
+
+Some subtests do not depend on one another. If they are independent, you may be able to run them in parallel.
+
+Go provides the `t.Parallel` method for this purpose.
+
+Call it inside a subtest to mark that subtest as eligible for parallel execution.
+
+```go
+t.Run("case_name", func(t *testing.T) {
+	t.Parallel()
+
+	// Test logic
+})
+```
+
+Parallel execution can reduce the time needed to run a large test suite. It is especially useful when tests perform independent work that takes time.
+
+However, parallel execution is not automatically faster or safer. It introduces concurrency, so you must ensure that the subtests do not interfere with one another.
+
+### Basic Parallel Example
+
+**File: `parallel_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func Square(n int) int {
+	return n * n
+}
+
+func TestSquare(t *testing.T) {
+	tests := []struct {
+		name  string
+		input int
+		want  int
+	}{
+		{
+			name:  "two",
+			input: 2,
+			want:  4,
+		},
+		{
+			name:  "three",
+			input: 3,
+			want:  9,
+		},
+		{
+			name:  "four",
+			input: 4,
+			want:  16,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := Square(tt.input)
+
+			if got != tt.want {
+				t.Errorf("Square(%d) = %d; want %d",
+					tt.input, got, tt.want)
+			}
+		})
+	}
+}
+```
+
+Run the tests:
+
+```bash
+go test -v
+```
+
+Expected output will include parallel markers:
+
+```text
+=== RUN   TestSquare
+=== RUN   TestSquare/two
+=== PAUSE TestSquare/two
+=== RUN   TestSquare/three
+=== PAUSE TestSquare/three
+=== RUN   TestSquare/four
+=== PAUSE TestSquare/four
+=== CONT  TestSquare/two
+=== CONT  TestSquare/three
+=== CONT  TestSquare/four
+--- PASS: TestSquare (0.00s)
+    --- PASS: TestSquare/two (0.00s)
+    --- PASS: TestSquare/three (0.00s)
+    --- PASS: TestSquare/four (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+The exact order of `CONT` and `PASS` messages can vary because the subtests run concurrently.
+
+The important behavior is that the parent test waits for its parallel subtests to finish before it completes.
+
+### How t.Parallel Changes Execution
+
+A subtest that calls `t.Parallel` pauses until its parent test function returns.
+
+When the parent has finished registering its subtests and returns, Go allows the paused parallel subtests to continue.
+
+This behavior is important when you use loops to create many parallel cases.
+
+It also explains why a parent test does not simply finish while its parallel children are still running.
+
+### The Loop-Variable Capture Pitfall
+
+One of the most important things to understand about parallel subtests is loop-variable capture.
+
+Consider this code:
+
+```go
+for _, tt := range tests {
+	t.Run(tt.name, func(t *testing.T) {
+		t.Parallel()
+
+		// Use tt here.
+	})
+}
+```
+
+The subtest function refers to the loop variable `tt`.
+
+Because parallel subtests pause before continuing, the loop may finish before the subtests read that variable. With older Go language versions, this can cause several subtests to observe the same final loop value.
+
+The result may be incorrect tests or confusing failures.
+
+### Safe Pattern for Older Go Versions
+
+Before Go 1.22 language semantics, create a new variable inside the loop.
+
+```go
+for _, tt := range tests {
+	tt := tt
+
+	t.Run(tt.name, func(t *testing.T) {
+		t.Parallel()
+
+		// Use this iteration's tt.
+	})
+}
+```
+
+The short declaration creates a new variable for that iteration. The subtest closure captures the correct value.
+
+You may also copy the fields into separate local variables, but rebinding the loop variable is a common and readable solution.
+
+### What Changed in Go 1.22?
+
+Go 1.22 introduced new loop-variable semantics for packages whose language version is Go 1.22 or later.
+
+Under those semantics, variables declared by a loop are distinct for each iteration. This removes the classic loop-variable capture problem in those packages.
+
+However, projects using older language versions may still need the explicit rebinding pattern.
+
+When reading older code or working in a module with an older Go version, check the `go` directive in `go.mod`.
+
+For portable code that must support older language versions, explicitly rebinding the variable is a straightforward defensive choice.
+
+### When Is Parallel Testing Appropriate?
+
+Parallel subtests are a good choice when cases are independent.
+
+Examples include:
+
+- Testing pure functions with different inputs.
+- Checking independent validation rules.
+- Reading separate immutable configuration values.
+- Running operations against isolated temporary resources.
+
+Avoid parallel execution when cases share mutable state without synchronization.
+
+For example, two subtests should not write to the same ordinary map at the same time. Doing so can cause a data race or runtime failure.
+
+If tests access shared resources, use appropriate synchronization or give each test its own resource.
+
+You can also run the race detector:
+
+```bash
+go test -race ./...
+```
+
+The race detector can identify many unsafe concurrent memory accesses.
+
+It does not prove that every concurrent test is logically independent, but it is a valuable tool when using parallel subtests.
+
+---
+
+## 9. Subtests vs Separate Test Functions
+
+Subtests and separate test functions both help organize a test suite. The right choice depends on the relationship between the behaviors being tested.
+
+A separate test function is a top-level test. Its name begins with `Test` and accepts `*testing.T`.
+
+For example:
+
+```go
+func TestAdd(t *testing.T) {
+	// Addition tests.
+}
+
+func TestMultiply(t *testing.T) {
+	// Multiplication tests.
+}
+```
+
+Each function is independently discoverable and can be selected with `go test -run`.
+
+A subtest is created inside another test function with `t.Run`.
+
+For example:
+
+```go
+func TestCalculator(t *testing.T) {
+	t.Run("addition", func(t *testing.T) {
+		// Addition case.
+	})
+
+	t.Run("multiplication", func(t *testing.T) {
+		// Multiplication case.
+	})
+}
+```
+
+### When to Use Subtests
+
+Use subtests when the cases are related.
+
+Good examples include:
+
+- Different inputs for the same function.
+- Different validation conditions for one feature.
+- Several scenarios for one API handler.
+- Different outcomes of one operation.
+
+Subtests make the shared purpose visible through their parent test name.
+
+They also make it easy to run one case without executing unrelated top-level tests.
+
+### When to Use Separate Test Functions
+
+Use separate functions when the behaviors are meaningfully different.
+
+For example, a user service might have independent operations:
+
+```go
+func TestCreateUser(t *testing.T) {
+	// Create-user behavior.
+}
+
+func TestDeleteUser(t *testing.T) {
+	// Delete-user behavior.
+}
+
+func TestUpdateUser(t *testing.T) {
+	// Update-user behavior.
+}
+```
+
+These operations belong to the same service, but they may have different setup, requirements, and failure conditions.
+
+Separate functions keep the tests focused.
+
+### You Can Combine Both Approaches
+
+There is no requirement to choose only one style for an entire project.
+
+You can use separate top-level functions for different operations and subtests for the individual scenarios within each operation.
+
+For example:
+
+```go
+func TestCreateUser(t *testing.T) {
+	t.Run("valid_user", func(t *testing.T) {
+		// Test a valid user.
+	})
+
+	t.Run("missing_email", func(t *testing.T) {
+		// Test missing email.
+	})
+}
+
+func TestDeleteUser(t *testing.T) {
+	t.Run("existing_user", func(t *testing.T) {
+		// Test deleting an existing user.
+	})
+
+	t.Run("unknown_user", func(t *testing.T) {
+		// Test deleting an unknown user.
+	})
+}
+```
+
+This gives you a clear structure at both levels.
+
+The top-level functions represent separate operations. Their subtests represent scenarios within each operation.
+
+### Practical Comparison
+
+| Feature | Subtests | Separate test functions |
+|---|---|---|
+| Organization | Nested under a parent | Independent top-level tests |
+| Best for | Related scenarios | Distinct behaviors |
+| Selection | Parent and child name | Test function name |
+| Shared setup | Can use parent setup | Usually managed per function |
+| Parallel execution | Supported with `t.Parallel` | Supported with `t.Parallel` |
+| Output | Shows parent and child names | Shows individual test names |
+
+The goal is not to use subtests everywhere. The goal is to choose a structure that makes the test suite easy to understand.
+
+---
+
+## 10. Practical Example: Testing a String Utility
+
+Now combine the ideas from this lesson in a more realistic example.
+
+Suppose you have a function that converts a string into uppercase text.
+
+You want to check:
+
+- Normal lowercase input.
+- Mixed-case input.
+- Empty input.
+- Input that already contains uppercase letters.
+
+These are related scenarios, so one parent test with named subtests is appropriate.
+
+**File: `text.go`**
+
+```go
+package main
+
+import "strings"
+
+func ToUpper(text string) string {
+	return strings.ToUpper(text)
+}
+```
+
+**File: `text_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestToUpper(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "lowercase_input",
+			input: "hello",
+			want:  "HELLO",
+		},
+		{
+			name:  "mixed_case_input",
+			input: "Go Language",
+			want:  "GO LANGUAGE",
+		},
+		{
+			name:  "empty_input",
+			input: "",
+			want:  "",
+		},
+		{
+			name:  "already_uppercase",
+			input: "HELLO",
+			want:  "HELLO",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ToUpper(tt.input)
+
+			if got != tt.want {
+				t.Errorf("ToUpper(%q) = %q; want %q",
+					tt.input, got, tt.want)
+			}
+		})
+	}
+}
+```
+
+Run all tests:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestToUpper
+=== RUN   TestToUpper/lowercase_input
+=== RUN   TestToUpper/mixed_case_input
+=== RUN   TestToUpper/empty_input
+=== RUN   TestToUpper/already_uppercase
+--- PASS: TestToUpper (0.00s)
+    --- PASS: TestToUpper/lowercase_input (0.00s)
+    --- PASS: TestToUpper/mixed_case_input (0.00s)
+    --- PASS: TestToUpper/empty_input (0.00s)
+    --- PASS: TestToUpper/already_uppercase (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+Run only the mixed-case scenario:
+
+```bash
+go test -run 'TestToUpper/mixed_case_input' -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestToUpper
+=== RUN   TestToUpper/mixed_case_input
+--- PASS: TestToUpper (0.00s)
+    --- PASS: TestToUpper/mixed_case_input (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+This example demonstrates a practical pattern you can reuse in your own projects.
+
+The test data is separate from the test logic. Each case has a meaningful name, and the command line can select an individual scenario.
+
+---
+
+## 11. Common Mistakes
+
+Subtests are straightforward once you understand their execution model. However, a few mistakes can make them unreliable or difficult to maintain.
+
+### Mistake 1: Using Unclear Subtest Names
+
+**Wrong:**
+
+```go
+func TestAdd(t *testing.T) {
+	t.Run("one", func(t *testing.T) {
+		got := Add(2, 3)
+
+		if got != 5 {
+			t.Error("wrong result")
+		}
+	})
+}
+```
+
+The name `one` does not explain what the test checks.
+
+**Right:**
+
+```go
+func TestAdd(t *testing.T) {
+	t.Run("positive_numbers", func(t *testing.T) {
+		got := Add(2, 3)
+
+		if got != 5 {
+			t.Error("expected sum to be 5")
+		}
+	})
+}
+```
+
+A descriptive name helps you understand test output without opening the source file.
+
+### Mistake 2: Capturing a Loop Variable in Older Go Versions
+
+**Wrong for older loop-variable semantics:**
+
+```go
+for _, tt := range tests {
+	t.Run(tt.name, func(t *testing.T) {
+		t.Parallel()
+
+		got := Add(tt.a, tt.b)
+
+		if got != tt.want {
+			t.Errorf("got %d; want %d", got, tt.want)
+		}
+	})
+}
+```
+
+The closure may observe the wrong loop value when parallel subtests resume.
+
+**Right:**
+
+```go
+for _, tt := range tests {
+	tt := tt
+
+	t.Run(tt.name, func(t *testing.T) {
+		t.Parallel()
+
+		got := Add(tt.a, tt.b)
+
+		if got != tt.want {
+			t.Errorf("got %d; want %d", got, tt.want)
+		}
+	})
+}
+```
+
+Rebinding the variable makes each subtest capture its own case when using older loop-variable semantics.
+
+For Go 1.22 language semantics and later, loop-declared variables are already distinct per iteration. The explicit pattern remains useful for code that must also work with older language versions.
+
+### Mistake 3: Sharing Mutable State Between Parallel Subtests
+
+**Wrong:**
+
+```go
+func TestParallel(t *testing.T) {
+	values := make(map[string]int)
+
+	t.Run("first", func(t *testing.T) {
+		t.Parallel()
+		values["first"] = 1
+	})
+
+	t.Run("second", func(t *testing.T) {
+		t.Parallel()
+		values["second"] = 2
+	})
+}
+```
+
+Both subtests write to the same map concurrently. Ordinary Go maps are not safe for concurrent writes.
+
+**Right:**
+
+```go
+func TestParallel(t *testing.T) {
+	t.Run("first", func(t *testing.T) {
+		t.Parallel()
+
+		values := make(map[string]int)
+		values["first"] = 1
+
+		if values["first"] != 1 {
+			t.Error("unexpected first value")
+		}
+	})
+
+	t.Run("second", func(t *testing.T) {
+		t.Parallel()
+
+		values := make(map[string]int)
+		values["second"] = 2
+
+		if values["second"] != 2 {
+			t.Error("unexpected second value")
+		}
+	})
+}
+```
+
+Each subtest owns its map, so the two tests do not compete over shared mutable state.
+
+### Mistake 4: Putting Unrelated Cases in One Parent Test
+
+**Wrong:**
+
+```go
+func TestEverything(t *testing.T) {
+	t.Run("user_creation", func(t *testing.T) {
+		// Test creating a user.
+	})
+
+	t.Run("database_connection", func(t *testing.T) {
+		// Test connecting to a database.
+	})
+}
+```
+
+These behaviors do not necessarily belong together. A failure in one area makes the parent test less focused.
+
+**Right:**
+
+```go
+func TestCreateUser(t *testing.T) {
+	t.Run("valid_user", func(t *testing.T) {
+		// Test creating a valid user.
+	})
+}
+
+func TestDatabaseConnection(t *testing.T) {
+	t.Run("successful_connection", func(t *testing.T) {
+		// Test connecting to a database.
+	})
+}
+```
+
+Separate top-level functions communicate the difference between the features.
+
+### Mistake 5: Forgetting to Isolate Test Data
+
+**Wrong:**
+
+```go
+func TestStore(t *testing.T) {
+	store := NewStore()
+
+	t.Run("save", func(t *testing.T) {
+		store.Set("name", "Siam")
+	})
+
+	t.Run("missing_value", func(t *testing.T) {
+		_, ok := store.Get("name")
+
+		if ok {
+			t.Error("expected value to be missing")
+		}
+	})
+}
+```
+
+The second test depends on state created by the first. It does not actually test a missing value.
+
+**Right:**
+
+```go
+func TestStore(t *testing.T) {
+	t.Run("save", func(t *testing.T) {
+		store := NewStore()
+		store.Set("name", "Siam")
+
+		if _, ok := store.Get("name"); !ok {
+			t.Error("expected value to exist")
+		}
+	})
+
+	t.Run("missing_value", func(t *testing.T) {
+		store := NewStore()
+
+		if _, ok := store.Get("name"); ok {
+			t.Error("expected value to be missing")
+		}
+	})
+}
+```
+
+Fresh test data prevents one case from accidentally changing another case's result.
+
+### Mistake 6: Using Fatal on the Parent for a Child Assertion
+
+**Wrong:**
+
+```go
+func TestValues(t *testing.T) {
+	for _, value := range []int{2, 4, 6} {
+		if value%2 != 0 {
+			t.Fatal("value must be even")
+		}
+	}
+}
+```
+
+This code is valid, but it does not give each value an independent subtest result. A failure stops the parent test immediately.
+
+**Right:**
+
+```go
+func TestValues(t *testing.T) {
+	for _, value := range []int{2, 4, 6} {
+		t.Run("value", func(t *testing.T) {
+			if value%2 != 0 {
+				t.Fatal("value must be even")
+			}
+		})
+	}
+}
+```
+
+For production tests, give each case a unique name rather than repeating `value`. The important distinction is that `Fatal` now stops only the current child test.
+
+### Mistake 7: Creating Too Many Nested Levels
+
+**Wrong:**
+
+```go
+func TestFeature(t *testing.T) {
+	t.Run("group", func(t *testing.T) {
+		t.Run("category", func(t *testing.T) {
+			t.Run("type", func(t *testing.T) {
+				t.Run("case", func(t *testing.T) {
+					// Test logic.
+				})
+			})
+		})
+	})
+}
+```
+
+This structure creates a long test path without necessarily adding useful meaning.
+
+**Right:**
+
+```go
+func TestFeature(t *testing.T) {
+	t.Run("category", func(t *testing.T) {
+		t.Run("valid_case", func(t *testing.T) {
+			// Test logic.
+		})
+	})
+}
+```
+
+Use nesting only when each level represents a meaningful group.
+
+---
+
+## 12. Practice Exercises
+
+Now practice writing subtests yourself.
+
+Try solving each exercise before reading its solution. Focus on choosing meaningful names and organizing related cases.
+
+### Exercise 1: Temperature Conversion
+
+Create a function named `CelsiusToFahrenheit`.
+
+Use this formula:
+
+```text
+Fahrenheit = Celsius * 9 / 5 + 32
+```
+
+Requirements:
+
+- Test the conversion of zero degrees Celsius.
+- Test the conversion of a positive temperature.
+- Test the conversion of a negative temperature.
+- Put all cases inside one parent test named `TestCelsiusToFahrenheit`.
+- Use descriptive subtest names.
+
+Expected results:
+
+- Zero Celsius should produce 32 Fahrenheit.
+- Twenty Celsius should produce 68 Fahrenheit.
+- Negative ten Celsius should produce 14 Fahrenheit.
+
+### Exercise 2: Password Validation
+
+Create a function named `IsValidPassword`.
+
+Use these rules:
+
+- A password must contain at least eight characters.
+- An empty password is invalid.
+- A password with eight or more characters is valid.
+
+Requirements:
+
+- Create a parent test named `TestIsValidPassword`.
+- Add subtests for an empty password, a short password, and a valid password.
+- Use `t.Run` for each case.
+- Report failures with useful messages.
+
+### Exercise 3: Nested Subtests
+
+Create a function named `IsEven` that returns `true` when an integer is even.
+
+Requirements:
+
+- Create a parent test named `TestIsEven`.
+- Create two groups named `even_numbers` and `odd_numbers`.
+- Add at least two child subtests to each group.
+- Use nested `t.Run` calls.
+- Give every child test a descriptive name.
+- Run one child subtest directly with the `-run` flag.
+
+### Solutions
+
+These solutions demonstrate one possible implementation for each exercise.
+
+#### Solution 1: Temperature Conversion
+
+**File: `temperature.go`**
+
+```go
+package main
+
+func CelsiusToFahrenheit(celsius float64) float64 {
+	return celsius*9/5 + 32
+}
+```
+
+**File: `temperature_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestCelsiusToFahrenheit(t *testing.T) {
+	tests := []struct {
+		name  string
+		input float64
+		want  float64
+	}{
+		{
+			name:  "freezing_point",
+			input: 0,
+			want:  32,
+		},
+		{
+			name:  "warm_temperature",
+			input: 20,
+			want:  68,
+		},
+		{
+			name:  "negative_temperature",
+			input: -10,
+			want:  14,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := CelsiusToFahrenheit(tt.input)
+
+			if got != tt.want {
+				t.Errorf("got %v; want %v", got, tt.want)
+			}
+		})
+	}
+}
+```
+
+Run the test:
+
+```bash
+go test -run TestCelsiusToFahrenheit -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestCelsiusToFahrenheit
+=== RUN   TestCelsiusToFahrenheit/freezing_point
+=== RUN   TestCelsiusToFahrenheit/warm_temperature
+=== RUN   TestCelsiusToFahrenheit/negative_temperature
+--- PASS: TestCelsiusToFahrenheit (0.00s)
+    --- PASS: TestCelsiusToFahrenheit/freezing_point (0.00s)
+    --- PASS: TestCelsiusToFahrenheit/warm_temperature (0.00s)
+    --- PASS: TestCelsiusToFahrenheit/negative_temperature (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+The table stores each temperature and its expected result. The loop creates one named subtest for every conversion case.
+
+#### Solution 2: Password Validation
+
+**File: `password.go`**
+
+```go
+package main
+
+func IsValidPassword(password string) bool {
+	return len(password) >= 8
+}
+```
+
+**File: `password_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestIsValidPassword(t *testing.T) {
+	tests := []struct {
+		name     string
+		password string
+		want     bool
+	}{
+		{
+			name:     "empty_password",
+			password: "",
+			want:     false,
+		},
+		{
+			name:     "short_password",
+			password: "abc123",
+			want:     false,
+		},
+		{
+			name:     "valid_password",
+			password: "abc12345",
+			want:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := IsValidPassword(tt.password)
+
+			if got != tt.want {
+				t.Errorf(
+					"IsValidPassword(%q) = %t; want %t",
+					tt.password,
+					got,
+					tt.want,
+				)
+			}
+		})
+	}
+}
+```
+
+Run the test:
+
+```bash
+go test -run TestIsValidPassword -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestIsValidPassword
+=== RUN   TestIsValidPassword/empty_password
+=== RUN   TestIsValidPassword/short_password
+=== RUN   TestIsValidPassword/valid_password
+--- PASS: TestIsValidPassword (0.00s)
+    --- PASS: TestIsValidPassword/empty_password (0.00s)
+    --- PASS: TestIsValidPassword/short_password (0.00s)
+    --- PASS: TestIsValidPassword/valid_password (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+The implementation follows the exercise's simple length rule. Real password validation usually needs additional security considerations, but those are outside this exercise.
+
+#### Solution 3: Nested Subtests
+
+**File: `even.go`**
+
+```go
+package main
+
+func IsEven(n int) bool {
+	return n%2 == 0
+}
+```
+
+**File: `even_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestIsEven(t *testing.T) {
+	t.Run("even_numbers", func(t *testing.T) {
+		t.Run("zero", func(t *testing.T) {
+			if !IsEven(0) {
+				t.Error("zero should be even")
+			}
+		})
+
+		t.Run("positive_even", func(t *testing.T) {
+			if !IsEven(8) {
+				t.Error("eight should be even")
+			}
+		})
+	})
+
+	t.Run("odd_numbers", func(t *testing.T) {
+		t.Run("positive_odd", func(t *testing.T) {
+			if IsEven(7) {
+				t.Error("seven should be odd")
+			}
+		})
+
+		t.Run("negative_odd", func(t *testing.T) {
+			if IsEven(-3) {
+				t.Error("negative three should be odd")
+			}
+		})
+	})
+}
+```
+
+Run all nested tests:
+
+```bash
+go test -run TestIsEven -v
+```
+
+Run only the positive even case:
+
+```bash
+go test -run 'TestIsEven/even_numbers/positive_even' -v
+```
+
+Expected output for the targeted command:
+
+```text
+=== RUN   TestIsEven
+=== RUN   TestIsEven/even_numbers
+=== RUN   TestIsEven/even_numbers/positive_even
+--- PASS: TestIsEven (0.00s)
+    --- PASS: TestIsEven/even_numbers (0.00s)
+        --- PASS: TestIsEven/even_numbers/positive_even (0.00s)
+PASS
+ok      example.com/subtests    0.003s
+```
+
+The nested structure separates even-number cases from odd-number cases. Each group contains its own individual tests, and the full path selects one specific child.
+
+---
+
+## Summary
+
+- A subtest is a test that runs inside a parent test function.
+- Use `t.Run(name, func(t *testing.T) {...})` to create a named subtest.
+- Group related cases under one parent test to make test suites easier to understand.
+- Combine table-driven tests with `t.Run` to test multiple inputs using a consistent structure.
+- Use `go test -run 'TestName/subtest_name' -v` to execute a specific subtest.
+- Go converts spaces in subtest names into underscores in displayed test names.
+- Nested subtests let you organize cases into meaningful groups.
+- Put setup and cleanup code at the level that owns the resource.
+- Use `t.Cleanup` when a resource needs cleanup after a test and its descendants finish.
+- Call `t.Parallel()` when independent subtests can safely execute concurrently.
+- Be aware of loop-variable capture when writing parallel subtests, especially with older Go language versions.
+- Choose subtests for related scenarios and separate test functions for distinct behaviors.
+- Keep names descriptive, test data isolated, and nesting simple.

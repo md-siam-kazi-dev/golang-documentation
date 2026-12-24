@@ -1,36 +1,3416 @@
 ---
 title: "Unit Testing"
-description: "Learn about unit testing in Go."
+description: "Learn how to test individual Go functions in isolation using carefully selected inputs, expected results, and reliable testing techniques."
 order: 2
 section: "Go - Testing"
-slug: "unit-testing"
 ---
 
-## Overview
+Imagine you own a small restaurant. Before opening, you want to check whether the cash register calculates prices correctly, whether the kitchen prepares orders properly, and whether the payment system handles different amounts. Instead of testing the entire restaurant every time, you check each individual part separately.
 
-Unit Testing fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+This is the basic idea behind unit testing. You take a small piece of your application, usually a function or method, and verify that it behaves correctly under different conditions.
 
-## Key Concepts
+In Go, unit testing is straightforward because the standard library already provides everything needed to write and execute tests. You can test individual functions without installing external testing frameworks or running your entire application.
 
-- Understand the core idea behind unit testing.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+In this lesson, you will learn how to identify a unit, isolate a function for testing, organize tests using the Arrange-Act-Assert pattern, select meaningful test inputs, test functions that return errors, and write tests that remain fast and reliable.
 
-## Example
+---
+
+## 1. Understanding Unit Testing
+
+Unit testing is a software testing technique in which you test individual, small parts of a program independently.
+
+A unit is the smallest meaningful piece of functionality that you choose to test. In Go, a unit is commonly a function or method, although a group of closely related functions can sometimes be tested together.
+
+For example, imagine you are building an e-commerce application with the following functions:
+
+```go
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+
+func applyDiscount(total, discount int) int {
+	return total - discount
+}
+
+func isEligibleForDiscount(total int) bool {
+	return total >= 1000
+}
+```
+
+Each function performs a separate responsibility. You can test each function independently without starting the entire e-commerce application.
+
+### 1.1 What Is a Unit?
+
+Consider a simple calculator application.
+
+It might contain these functions:
+
+- `add` calculates the sum of two numbers.
+- `subtract` calculates the difference between two numbers.
+- `multiply` calculates the product of two numbers.
+- `divide` calculates the result of division.
+
+Each function represents a small unit of functionality.
+
+You can write a separate test for each function.
+
+**File: `calculator.go`**
+
+```go
+package main
+
+func add(a, b int) int {
+	return a + b
+}
+
+func subtract(a, b int) int {
+	return a - b
+}
+
+func multiply(a, b int) int {
+	return a * b
+}
+
+func divide(a, b int) (int, error) {
+	if b == 0 {
+		return 0, fmt.Errorf("division by zero")
+	}
+
+	return a / b, nil
+}
+```
+
+The division function references `fmt`, so the complete file must import it.
+
+**Complete file: `calculator.go`**
 
 ```go
 package main
 
 import "fmt"
 
-func main() {
-	fmt.Println("Hello from Unit Testing")
+func add(a, b int) int {
+	return a + b
+}
+
+func subtract(a, b int) int {
+	return a - b
+}
+
+func multiply(a, b int) int {
+	return a * b
+}
+
+func divide(a, b int) (int, error) {
+	if b == 0 {
+		return 0, fmt.Errorf("division by zero")
+	}
+
+	return a / b, nil
 }
 ```
 
-## Next Steps
+Each function can be tested separately because each has a clearly defined responsibility.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying unit testing to a small project.
+For example, a test for `multiply` does not need to test the behavior of `subtract` or `divide`.
+
+### 1.2 Unit Testing Versus Testing the Entire Application
+
+Suppose your application contains:
+
+```text
+E-commerce Application
+|
+|--- Product Management
+|--- Shopping Cart
+|--- Discount Calculation
+|--- Payment Processing
+|--- User Authentication
+|--- Order Management
+```
+
+Testing the entire application may require a database, authentication system, payment provider, and other dependencies.
+
+However, testing a small calculation function usually requires only a few input values and expected results.
+
+For example:
+
+```go
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+```
+
+You can test this function without connecting to a database or starting a web server.
+
+This makes unit tests useful because they are generally:
+
+- Fast to execute.
+- Easy to understand.
+- Simple to maintain.
+- Focused on specific behavior.
+- Helpful for identifying the source of a bug.
+
+### 1.3 Why Is Isolation Important?
+
+Isolation means testing a particular unit without depending on unrelated parts of the application.
+
+Consider this function:
+
+```go
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+```
+
+It does not require a database, internet connection, file system, or external API.
+
+You can directly provide two integers and check the result.
+
+However, imagine a function that retrieves a product from an online API, calculates its price, and saves an order to a database. Testing all those operations together introduces several external dependencies.
+
+A better design separates the calculation from the external operations.
+
+For example:
+
+```go
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+
+func createOrder(total int) error {
+	// Save the order using a database.
+	return nil
+}
+```
+
+Now you can test the calculation independently from the database operation.
+
+This separation makes your application easier to test and maintain.
+
+---
+
+## 2. Testing One Function in Isolation
+
+The main goal of a unit test is to verify one particular behavior without unnecessarily depending on other components.
+
+Let's create a practical example.
+
+Imagine you are building a small employee management application. Employees receive a salary based on their daily payment and the number of working days.
+
+We will create a function that calculates monthly salary.
+
+### 2.1 Create the Project
+
+Open your terminal:
+
+```bash
+mkdir unit-testing
+cd unit-testing
+
+go mod init example.com/unit-testing
+```
+
+Your project initially contains:
+
+```text
+unit-testing/
+└── go.mod
+```
+
+Create the following files:
+
+```text
+unit-testing/
+├── go.mod
+├── salary.go
+└── salary_test.go
+```
+
+### 2.2 Write the Function
+
+**File: `salary.go`**
+
+```go
+package main
+
+func calculateSalary(dailyRate, workingDays int) int {
+	return dailyRate * workingDays
+}
+```
+
+This function accepts two integers and returns their product.
+
+For example, an employee who earns 500 per day and works 26 days receives:
+
+```go
+calculateSalary(500, 26)
+```
+
+The result is:
+
+```text
+13000
+```
+
+The function does not communicate with any external system. It simply performs a calculation.
+
+This makes it a good candidate for unit testing.
+
+### 2.3 Write the Test
+
+**File: `salary_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestCalculateSalary(t *testing.T) {
+	result := calculateSalary(500, 26)
+
+	expected := 13000
+
+	if result != expected {
+		t.Errorf("expected %d, got %d", expected, result)
+	}
+}
+```
+
+The test provides input values, calls the function, and checks the returned result.
+
+Notice that the test does not need to create an employee account, connect to a database, or start an application server.
+
+It only tests the salary calculation.
+
+### 2.4 Run the Test
+
+Execute:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestCalculateSalary
+--- PASS: TestCalculateSalary (0.00s)
+PASS
+ok example.com/unit-testing 0.003s
+```
+
+The test passes because the function returns the expected result.
+
+### 2.5 What Happens If the Function Changes?
+
+Suppose someone accidentally changes the function:
+
+**Incorrect implementation:**
+
+```go
+func calculateSalary(dailyRate, workingDays int) int {
+	return dailyRate + workingDays
+}
+```
+
+The function still compiles, but it now returns the wrong result.
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestCalculateSalary
+salary_test.go:9: expected 13000, got 526
+--- FAIL: TestCalculateSalary (0.00s)
+FAIL
+exit status 1
+FAIL example.com/unit-testing 0.003s
+```
+
+The test immediately identifies the problem.
+
+This is the advantage of testing a function independently: you can quickly identify which unit has stopped behaving correctly.
+
+Restore the original multiplication operation:
+
+```go
+func calculateSalary(dailyRate, workingDays int) int {
+	return dailyRate * workingDays
+}
+```
+
+Run the test again:
+
+```bash
+go test
+```
+
+The test should pass.
+
+---
+
+## 3. Arrange, Act, Assert: Organizing Unit Tests
+
+A good unit test should be easy to read.
+
+When someone opens your test file, they should quickly understand what the test is checking, what input it uses, and why it passes or fails.
+
+A useful approach is the Arrange-Act-Assert pattern, commonly abbreviated as AAA.
+
+It divides a test into three logical stages:
+
+1. Arrange: Prepare the required inputs and conditions.
+2. Act: Execute the function being tested.
+3. Assert: Verify that the actual result matches the expected result.
+
+This is a widely used testing pattern that helps organize test code.
+
+### 3.1 Arrange
+
+The Arrange stage prepares everything required by the test.
+
+For example:
+
+```go
+price := 100
+quantity := 3
+expected := 300
+```
+
+Here, we prepare the input values and the expected result.
+
+The Arrange stage can also include creating structs, initializing maps, and preparing test dependencies.
+
+### 3.2 Act
+
+The Act stage executes the behavior being tested.
+
+For example:
+
+```go
+actual := calculateTotal(price, quantity)
+```
+
+This calls the function with the prepared inputs and stores the returned value.
+
+Usually, the Act stage contains the function call that the test is designed to verify.
+
+### 3.3 Assert
+
+The Assert stage checks whether the function behaved correctly.
+
+For example:
+
+```go
+if actual != expected {
+	t.Errorf("expected %d, got %d", expected, actual)
+}
+```
+
+If the actual result matches the expected result, the test passes.
+
+Otherwise, the test reports a failure.
+
+### 3.4 Complete AAA Example
+
+Let's combine the three stages.
+
+**File: `shopping.go`**
+
+```go
+package main
+
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+```
+
+**File: `shopping_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestCalculateTotal(t *testing.T) {
+	// Arrange
+	price := 100
+	quantity := 3
+	expected := 300
+
+	// Act
+	actual := calculateTotal(price, quantity)
+
+	// Assert
+	if actual != expected {
+		t.Errorf("expected %d, got %d", expected, actual)
+	}
+}
+```
+
+The comments make each stage easy to identify.
+
+The test is also easy to modify because the input preparation, function execution, and result verification are clearly separated.
+
+### 3.5 AAA With More Complex Inputs
+
+The Arrange stage becomes more useful when testing functions that accept structs.
+
+Consider an application that calculates the final price of a product.
+
+**File: `product.go`**
+
+```go
+package main
+
+type Product struct {
+	Name  string
+	Price int
+	Stock int
+}
+
+func calculateProductValue(product Product) int {
+	return product.Price * product.Stock
+}
+```
+
+Now write a test.
+
+**File: `product_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestCalculateProductValue(t *testing.T) {
+	// Arrange
+	product := Product{
+		Name:  "Keyboard",
+		Price: 1500,
+		Stock: 4,
+	}
+
+	expected := 6000
+
+	// Act
+	actual := calculateProductValue(product)
+
+	// Assert
+	if actual != expected {
+		t.Errorf("expected %d, got %d", expected, actual)
+	}
+}
+```
+
+Here, the Arrange stage creates a complete product value.
+
+The Act stage calculates the product's total inventory value, and the Assert stage checks whether the result is correct.
+
+### 3.6 Does Every Test Need Three Separate Blocks?
+
+No.
+
+AAA is a way of thinking about test organization, not a strict Go syntax requirement.
+
+For a very small test, the three stages might fit into only a few lines.
+
+For a more complicated test, separating them with comments can make the code easier to understand.
+
+The important thing is that each test has a clear purpose and that the setup does not hide the behavior being tested.
+
+---
+
+## 4. Choosing the Right Test Inputs
+
+One of the most important parts of unit testing is selecting meaningful input values.
+
+A function might work correctly for one input but fail for another.
+
+For example, a division function might work when dividing 20 by 5 but fail when the second argument is zero.
+
+Testing only one normal input is not enough to understand how a function behaves.
+
+You should consider different categories of input.
+
+### 4.1 Normal Inputs
+
+Normal inputs represent common situations that your application is expected to handle.
+
+For example:
+
+```go
+calculateTotal(100, 3)
+```
+
+Expected result:
+
+```text
+300
+```
+
+A normal input verifies that the function works in its most common situation.
+
+For a salary calculation function, normal inputs might include:
+
+- Daily rate: 500.
+- Working days: 26.
+
+For a shopping cart calculation, normal inputs might include:
+
+- Product price: 100.
+- Quantity: 3.
+
+These cases should usually be included in every relevant unit test.
+
+### 4.2 Edge Cases
+
+An edge case is an input near an important boundary or an unusual condition.
+
+For example, imagine a function that determines whether someone qualifies for a discount when their purchase reaches 1000.
+
+```go
+func isEligibleForDiscount(total int) bool {
+	return total >= 1000
+}
+```
+
+Important inputs include:
+
+- 999.
+- 1000.
+- 1001.
+
+Why?
+
+Because 1000 is the boundary where the result changes.
+
+Testing values immediately below, exactly at, and immediately above the boundary helps detect incorrect comparison operators.
+
+**File: `discount.go`**
+
+```go
+package main
+
+func isEligibleForDiscount(total int) bool {
+	return total >= 1000
+}
+```
+
+**File: `discount_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestIsEligibleForDiscount(t *testing.T) {
+	// Below the boundary.
+	if isEligibleForDiscount(999) {
+		t.Errorf("999 should not qualify")
+	}
+
+	// Exactly at the boundary.
+	if !isEligibleForDiscount(1000) {
+		t.Errorf("1000 should qualify")
+	}
+
+	// Above the boundary.
+	if !isEligibleForDiscount(1001) {
+		t.Errorf("1001 should qualify")
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestIsEligibleForDiscount
+--- PASS: TestIsEligibleForDiscount (0.00s)
+PASS
+ok example.com/unit-testing 0.003s
+```
+
+### 4.3 Empty Inputs
+
+Empty inputs are important when testing functions that work with strings, slices, or maps.
+
+For example:
+
+```go
+func getFirstName(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+
+	return names[0]
+}
+```
+
+A normal test might provide a slice containing several names.
+
+However, you should also test an empty slice.
+
+**File: `names.go`**
+
+```go
+package main
+
+func getFirstName(names []string) string {
+	if len(names) == 0 {
+		return ""
+	}
+
+	return names[0]
+}
+```
+
+**File: `names_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestGetFirstName(t *testing.T) {
+	names := []string{"Siam", "Rahim", "Karim"}
+
+	actual := getFirstName(names)
+
+	expected := "Siam"
+
+	if actual != expected {
+		t.Errorf("expected %q, got %q", expected, actual)
+	}
+}
+
+func TestGetFirstNameEmpty(t *testing.T) {
+	names := []string{}
+
+	actual := getFirstName(names)
+
+	expected := ""
+
+	if actual != expected {
+		t.Errorf("expected an empty string, got %q", actual)
+	}
+}
+```
+
+The `%q` formatting verb displays strings with quotation marks, which makes empty strings easier to identify in failure messages.
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestGetFirstName
+--- PASS: TestGetFirstName (0.00s)
+=== RUN TestGetFirstNameEmpty
+--- PASS: TestGetFirstNameEmpty (0.00s)
+PASS
+ok example.com/unit-testing 0.003s
+```
+
+### 4.4 Zero Values
+
+Go has zero values for its types.
+
+For example:
+
+- An integer's zero value is `0`.
+- A boolean's zero value is `false`.
+- A string's zero value is `""`.
+- A pointer's zero value is `nil`.
+- A slice's zero value is `nil`.
+
+Functions should be tested with zero values when those inputs are meaningful.
+
+Consider:
+
+```go
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+```
+
+You should consider testing:
+
+```go
+calculateTotal(0, 5)
+calculateTotal(100, 0)
+calculateTotal(0, 0)
+```
+
+All three should return zero.
+
+**File: `zero_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestCalculateTotalWithZero(t *testing.T) {
+	tests := []struct {
+		name     string
+		price    int
+		quantity int
+		expected int
+	}{
+		{
+			name:     "zero price",
+			price:    0,
+			quantity: 5,
+			expected: 0,
+		},
+		{
+			name:     "zero quantity",
+			price:    100,
+			quantity: 0,
+			expected: 0,
+		},
+		{
+			name:     "both zero",
+			price:    0,
+			quantity: 0,
+			expected: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			actual := calculateTotal(tt.price, tt.quantity)
+
+			if actual != tt.expected {
+				t.Errorf("expected %d, got %d", tt.expected, actual)
+			}
+		})
+	}
+}
+```
+
+This example introduces table-driven testing and subtests, which will be covered in a later lesson. Here, the important idea is that zero values deserve explicit attention.
+
+### 4.5 Negative Inputs
+
+Negative numbers are another important category.
+
+Consider a function that calculates the difference between two account balances.
+
+```go
+func calculateDifference(balance, amount int) int {
+	return balance - amount
+}
+```
+
+It should be possible to receive a negative result when the amount is greater than the balance.
+
+For example:
+
+```go
+calculateDifference(100, 150)
+```
+
+Returns:
+
+```text
+-50
+```
+
+A test should verify that the function handles this correctly.
+
+**File: `balance.go`**
+
+```go
+package main
+
+func calculateDifference(balance, amount int) int {
+	return balance - amount
+}
+```
+
+**File: `balance_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestCalculateDifference(t *testing.T) {
+	actual := calculateDifference(100, 150)
+
+	expected := -50
+
+	if actual != expected {
+		t.Errorf("expected %d, got %d", expected, actual)
+	}
+}
+```
+
+However, whether negative values are valid depends on the function's requirements.
+
+For example, a product quantity should generally not be negative in a shopping cart.
+
+You should test negative inputs according to the intended behavior of the function, not simply assume every negative value is valid.
+
+### 4.6 Error Cases
+
+Some functions return errors when an operation cannot be completed.
+
+For example, a division function cannot divide by zero.
+
+A useful test should verify both the normal result and the error behavior.
+
+We will explore this in detail in the next section.
+
+### 4.7 A Practical Input Selection Checklist
+
+When testing a function, consider the following categories:
+
+- Normal inputs: Do common values produce correct results?
+- Edge cases: What happens at important boundaries?
+- Empty inputs: Does an empty string, slice, or map behave correctly?
+- Zero values: Does the function handle zero or nil appropriately?
+- Negative values: Are negative inputs accepted or rejected correctly?
+- Invalid inputs: Does the function report invalid data?
+- Error cases: Does the function return the expected error?
+- Large inputs: Does the function handle larger values without unexpected behavior?
+
+You do not need every category for every function.
+
+Choose cases that make sense for the function's contract and responsibilities.
+
+---
+
+## 5. Testing Functions That Return Errors
+
+Go uses explicit error values to represent operations that might fail.
+
+A function can return both a normal result and an error.
+
+For example:
+
+```go
+func divide(a, b int) (int, error)
+```
+
+The first return value contains the result.
+
+The second return value contains an error if something goes wrong.
+
+When testing these functions, you must verify both return values.
+
+### 5.1 Create a Function That Returns an Error
+
+Let's create a division function.
+
+**File: `division.go`**
+
+```go
+package main
+
+import "errors"
+
+func divide(a, b int) (int, error) {
+	if b == 0 {
+		return 0, errors.New("division by zero")
+	}
+
+	return a / b, nil
+}
+```
+
+The function checks whether the divisor is zero.
+
+If it is zero, the function returns an error.
+
+Otherwise, it performs the division and returns `nil` as the error value.
+
+In Go, `nil` indicates that no error occurred.
+
+### 5.2 Test the Successful Case
+
+First, test a normal division.
+
+**File: `division_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestDivide(t *testing.T) {
+	// Arrange
+	a := 20
+	b := 5
+	expected := 4
+
+	// Act
+	actual, err := divide(a, b)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if actual != expected {
+		t.Errorf("expected %d, got %d", expected, actual)
+	}
+}
+```
+
+There are two important checks.
+
+First:
+
+```go
+if err != nil {
+	t.Fatalf("unexpected error: %v", err)
+}
+```
+
+This verifies that the function did not return an unexpected error.
+
+We use `t.Fatalf` because checking the result is not meaningful if the operation already failed.
+
+Second:
+
+```go
+if actual != expected {
+	t.Errorf("expected %d, got %d", expected, actual)
+}
+```
+
+This verifies the actual result.
+
+### 5.3 Test the Error Case
+
+Now test division by zero.
+
+**Add to `division_test.go`:**
+
+```go
+func TestDivideByZero(t *testing.T) {
+	// Arrange
+	a := 20
+	b := 0
+
+	// Act
+	result, err := divide(a, b)
+
+	// Assert
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+
+	if result != 0 {
+		t.Errorf("expected result 0, got %d", result)
+	}
+}
+```
+
+This test verifies two things:
+
+1. The function returns an error.
+2. The result is zero when division fails.
+
+The function's behavior is now checked for both successful and unsuccessful operations.
+
+### 5.4 Test the Exact Error Message
+
+Sometimes, checking only whether an error exists is not enough.
+
+You may also want to verify the error message.
+
+The standard library provides the `errors` package, which includes the `Is` and `As` functions for working with errors.
+
+For this simple example, you can inspect the message using `err.Error()`.
+
+```go
+func TestDivideByZeroMessage(t *testing.T) {
+	_, err := divide(10, 0)
+
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+
+	expected := "division by zero"
+
+	if err.Error() != expected {
+		t.Errorf("expected error %q, got %q", expected, err.Error())
+	}
+}
+```
+
+The `Error` method returns the text describing an error.
+
+This test checks that the function returns the expected message.
+
+However, checking error messages directly is not always the best approach for larger applications because messages may change.
+
+When your application uses sentinel errors or custom error types, prefer checking error identity or error type with `errors.Is` or `errors.As`.
+
+### 5.5 Testing Sentinel Errors With `errors.Is`
+
+A sentinel error is a predefined error value that represents a specific condition.
+
+Let's improve our division function.
+
+**File: `division.go`**
+
+```go
+package main
+
+import "errors"
+
+var ErrDivisionByZero = errors.New("division by zero")
+
+func divide(a, b int) (int, error) {
+	if b == 0 {
+		return 0, ErrDivisionByZero
+	}
+
+	return a / b, nil
+}
+```
+
+Now the error is stored in a package-level variable.
+
+This allows other parts of the application to identify the specific error.
+
+Write the test:
+
+**File: `division_test.go`**
+
+```go
+package main
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestDivideByZero(t *testing.T) {
+	result, err := divide(20, 0)
+
+	if !errors.Is(err, ErrDivisionByZero) {
+		t.Fatalf("expected ErrDivisionByZero, got %v", err)
+	}
+
+	if result != 0 {
+		t.Errorf("expected 0, got %d", result)
+	}
+}
+```
+
+The `errors.Is` function checks whether an error matches a particular error value.
+
+It also works with wrapped errors, where one error contains another error.
+
+For example, an application might add additional context to an error while preserving its original identity.
+
+### 5.6 Complete Error Testing Example
+
+Here is the complete implementation and test code together.
+
+**File: `division.go`**
+
+```go
+package main
+
+import "errors"
+
+var ErrDivisionByZero = errors.New("division by zero")
+
+func divide(a, b int) (int, error) {
+	if b == 0 {
+		return 0, ErrDivisionByZero
+	}
+
+	return a / b, nil
+}
+```
+
+**File: `division_test.go`**
+
+```go
+package main
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestDivide(t *testing.T) {
+	result, err := divide(20, 5)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expected := 4
+
+	if result != expected {
+		t.Errorf("expected %d, got %d", expected, result)
+	}
+}
+
+func TestDivideByZero(t *testing.T) {
+	result, err := divide(20, 0)
+
+	if !errors.Is(err, ErrDivisionByZero) {
+		t.Fatalf("expected ErrDivisionByZero, got %v", err)
+	}
+
+	if result != 0 {
+		t.Errorf("expected 0, got %d", result)
+	}
+}
+
+func TestDivideNegativeNumbers(t *testing.T) {
+	result, err := divide(-20, 5)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	expected := -4
+
+	if result != expected {
+		t.Errorf("expected %d, got %d", expected, result)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestDivide
+--- PASS: TestDivide (0.00s)
+=== RUN TestDivideByZero
+--- PASS: TestDivideByZero (0.00s)
+=== RUN TestDivideNegativeNumbers
+--- PASS: TestDivideNegativeNumbers (0.00s)
+PASS
+ok example.com/unit-testing 0.003s
+```
+
+You have now tested normal behavior, an error condition, and negative input.
+
+---
+
+## 6. Naming Tests Clearly
+
+Test names are important because they explain what your tests are checking.
+
+Imagine opening a project containing 100 test functions.
+
+If every test has a vague name, finding the source of a problem becomes difficult.
+
+Good names make test output easier to understand.
+
+### 6.1 Use Descriptive Test Names
+
+Consider this function:
+
+```go
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+```
+
+A basic test name might be:
+
+```go
+func TestCalculate(t *testing.T) {
+}
+```
+
+This is valid, but it does not communicate much information.
+
+A better name is:
+
+```go
+func TestCalculateTotal(t *testing.T) {
+}
+```
+
+The name clearly identifies the function being tested.
+
+For specific behaviors, use more descriptive names:
+
+```go
+func TestCalculateTotalWithNormalValues(t *testing.T) {
+}
+
+func TestCalculateTotalWithZeroQuantity(t *testing.T) {
+}
+
+func TestCalculateTotalWithZeroPrice(t *testing.T) {
+}
+```
+
+These names communicate the purpose of each test.
+
+### 6.2 Name Tests Based on Behavior
+
+Another useful approach is to describe the expected behavior.
+
+For example:
+
+```go
+func TestDivideReturnsErrorWhenDivisorIsZero(t *testing.T) {
+}
+```
+
+This name explains what should happen when the divisor is zero.
+
+Compare it with:
+
+```go
+func TestDivide2(t *testing.T) {
+}
+```
+
+The second name provides almost no useful information.
+
+A descriptive test name can make a failing test understandable even before reading its implementation.
+
+### 6.3 Keep Test Names Reasonably Short
+
+Descriptive names are useful, but unnecessarily long names can make code harder to read.
+
+For example:
+
+```go
+func TestCalculateMonthlySalaryForAnEmployeeWhoWorkedTwentySixDays(t *testing.T) {
+}
+```
+
+This is more detailed than necessary for many projects.
+
+A simpler alternative might be:
+
+```go
+func TestCalculateSalary(t *testing.T) {
+}
+```
+
+Then use a descriptive subtest name to identify the specific situation.
+
+For example:
+
+```go
+func TestCalculateSalary(t *testing.T) {
+	t.Run("26 working days", func(t *testing.T) {
+		actual := calculateSalary(500, 26)
+
+		if actual != 13000 {
+			t.Errorf("expected 13000, got %d", actual)
+		}
+	})
+}
+```
+
+The `t.Run` method executes a named subtest.
+
+Subtests allow related cases to be grouped under one main test function.
+
+We will explore this technique more deeply in a later lesson.
+
+### 6.4 A Practical Naming Convention
+
+You can follow these guidelines:
+
+- Start ordinary test names with `Test`.
+- Include the name of the function being tested.
+- Describe important conditions when necessary.
+- Avoid meaningless names such as `Test1` or `TestABC`.
+- Keep names understandable without opening the implementation.
+
+For example:
+
+```go
+func TestIsAdult(t *testing.T) {
+}
+
+func TestIsAdultBelowMinimumAge(t *testing.T) {
+}
+
+func TestCreateUserWithEmptyEmail(t *testing.T) {
+}
+
+func TestDivideByZero(t *testing.T) {
+}
+```
+
+Good naming is a small habit that improves the maintainability of an entire test suite.
+
+---
+
+## 7. Writing Fast, Deterministic, and Independent Tests
+
+A good unit test should produce reliable results.
+
+Imagine running the same test ten times and getting different results without changing your code.
+
+That would make testing frustrating because you would not know whether the application is broken or the test itself is unreliable.
+
+Three important properties help prevent this problem:
+
+- Fast execution.
+- Deterministic behavior.
+- Independence from unrelated tests.
+
+### 7.1 Keep Unit Tests Fast
+
+Unit tests should usually execute quickly.
+
+A simple calculation should not require a network request, a database connection, or a large application startup process.
+
+Consider this function:
+
+```go
+func calculateTotal(price, quantity int) int {
+	return price * quantity
+}
+```
+
+Testing it is extremely fast:
+
+```go
+func TestCalculateTotal(t *testing.T) {
+	actual := calculateTotal(100, 3)
+
+	if actual != 300 {
+		t.Errorf("expected 300, got %d", actual)
+	}
+}
+```
+
+The test performs a simple function call and comparison.
+
+It does not require external infrastructure.
+
+Fast tests encourage developers to run them frequently.
+
+### 7.2 Avoid Network Requests in Unit Tests
+
+Suppose you have a function that retrieves a user from an external API.
+
+A direct implementation might look like this:
+
+**File: `user.go`**
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+)
+
+type User struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+func fetchUser(id int) (User, error) {
+	url := fmt.Sprintf(
+		"https://example.com/api/users/%d",
+		id,
+	)
+
+	response, err := http.Get(url)
+	if err != nil {
+		return User{}, err
+	}
+	defer response.Body.Close()
+
+	var user User
+
+	err = json.NewDecoder(response.Body).Decode(&user)
+	if err != nil {
+		return User{}, err
+	}
+
+	return user, nil
+}
+```
+
+A test that calls this function directly depends on the external server.
+
+If the server is unavailable, the test may fail even though your application logic is correct.
+
+Other problems include:
+
+- Network interruptions.
+- Slow response times.
+- Rate limits.
+- Changes to external API responses.
+- Authentication requirements.
+
+For a unit test, it is usually better to isolate the logic that processes the user data from the code that performs the HTTP request.
+
+### 7.3 Separate Business Logic From External Operations
+
+Consider a function that checks whether a user is eligible for a discount.
+
+```go
+func isEligibleForDiscount(age int) bool {
+	return age >= 18
+}
+```
+
+This function contains the business rule.
+
+It does not need an HTTP request.
+
+You can test it directly.
+
+The external API operation should be handled separately.
+
+A useful design is to keep external communication in dedicated functions and keep business logic in smaller functions that can be tested independently.
+
+This reduces unnecessary dependencies in unit tests.
+
+### 7.4 Use `httptest` When Testing HTTP Behavior
+
+Sometimes, you specifically want to test HTTP-related behavior.
+
+In that situation, Go provides the standard library package `net/http/httptest`.
+
+It allows you to create test HTTP servers without depending on a real external website.
+
+For example:
+
+**File: `http_client.go`**
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type User struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+func fetchUser(client *http.Client, url string) (User, error) {
+	response, err := client.Get(url)
+	if err != nil {
+		return User{}, err
+	}
+	defer response.Body.Close()
+
+	var user User
+
+	err = json.NewDecoder(response.Body).Decode(&user)
+	if err != nil {
+		return User{}, err
+	}
+
+	return user, nil
+}
+```
+
+**File: `http_client_test.go`**
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestFetchUser(t *testing.T) {
+	// Arrange
+	server := httptest.NewServer(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprintln(
+				w,
+				`{"id":1,"name":"Siam"}`,
+			)
+		}),
+	)
+
+	defer server.Close()
+
+	client := server.Client()
+
+	// Act
+	user, err := fetchUser(client, server.URL)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if user.ID != 1 {
+		t.Errorf("expected ID 1, got %d", user.ID)
+	}
+
+	if user.Name != "Siam" {
+		t.Errorf("expected name Siam, got %q", user.Name)
+	}
+}
+```
+
+The `httptest.NewServer` function starts a local test server.
+
+The `http.HandlerFunc` converts a function into an HTTP handler.
+
+The `defer` statement schedules `server.Close()` to execute when the test function returns.
+
+The server responds with a fixed JSON object, so the test does not need an external network service.
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestFetchUser
+--- PASS: TestFetchUser (0.00s)
+PASS
+ok example.com/unit-testing 0.003s
+```
+
+Although this example tests HTTP client behavior, it remains controlled by the test because it uses a local server.
+
+### 7.5 Avoid Depending on the Real Clock
+
+Another common source of unreliable tests is the current time.
+
+Consider this function:
+
+```go
+func isExpired(expiration time.Time) bool {
+	return time.Now().After(expiration)
+}
+```
+
+The `time.Now()` function returns the current local time.
+
+The problem is that the result depends on when the test executes.
+
+For example, an expiration time that is still in the future when the test starts may become expired before another operation executes.
+
+This makes some tests sensitive to timing.
+
+A better design is to separate the current time from the comparison logic.
+
+**File: `expiration.go`**
+
+```go
+package main
+
+import "time"
+
+func isExpiredAt(expiration, currentTime time.Time) bool {
+	return currentTime.After(expiration)
+}
+```
+
+Now the function receives the current time as an argument.
+
+You can test it with fixed values.
+
+**File: `expiration_test.go`**
+
+```go
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+func TestIsExpiredAt(t *testing.T) {
+	// Arrange
+	expiration := time.Date(
+		2026,
+		time.January,
+		10,
+		12,
+		0,
+		0,
+		0,
+		time.UTC,
+	)
+
+	currentTime := time.Date(
+		2026,
+		time.January,
+		11,
+		12,
+		0,
+		0,
+		0,
+		time.UTC,
+	)
+
+	// Act
+	actual := isExpiredAt(expiration, currentTime)
+
+	// Assert
+	if !actual {
+		t.Error("expected expiration to be true")
+	}
+}
+```
+
+The test uses fixed timestamps.
+
+Therefore, it produces the same result regardless of when you execute it.
+
+This is a simple example of making time-dependent behavior easier to test.
+
+### 7.6 Avoid Shared Mutable State
+
+Shared mutable state means data that can be changed and accessed by multiple tests.
+
+For example:
+
+```go
+var total = 0
+
+func addToTotal(value int) {
+	total += value
+}
+```
+
+Now imagine two tests:
+
+```go
+func TestAddToTotalOne(t *testing.T) {
+	addToTotal(10)
+
+	if total != 10 {
+		t.Errorf("expected 10, got %d", total)
+	}
+}
+
+func TestAddToTotalTwo(t *testing.T) {
+	addToTotal(20)
+
+	if total != 20 {
+		t.Errorf("expected 20, got %d", total)
+	}
+}
+```
+
+These tests depend on the shared `total` variable.
+
+If the first test modifies the value, the second test may receive an unexpected result.
+
+This creates a dependency between tests.
+
+A better implementation uses local values.
+
+**File: `total.go`**
+
+```go
+package main
+
+func addToTotal(total, value int) int {
+	return total + value
+}
+```
+
+**File: `total_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestAddToTotal(t *testing.T) {
+	total := 0
+
+	actual := addToTotal(total, 10)
+
+	if actual != 10 {
+		t.Errorf("expected 10, got %d", actual)
+	}
+}
+
+func TestAddToTotalAgain(t *testing.T) {
+	total := 0
+
+	actual := addToTotal(total, 20)
+
+	if actual != 20 {
+		t.Errorf("expected 20, got %d", actual)
+	}
+}
+```
+
+Each test starts with its own local value.
+
+One test cannot accidentally change the starting state of another.
+
+### 7.7 Tests Should Be Independent
+
+A test should ideally pass or fail regardless of whether another test ran before it.
+
+For example, this is a problematic approach:
+
+```go
+var userCreated bool
+
+func TestCreateUser(t *testing.T) {
+	userCreated = true
+}
+
+func TestCheckUser(t *testing.T) {
+	if !userCreated {
+		t.Fatal("user was not created")
+	}
+}
+```
+
+The second test depends on the first test modifying a shared variable.
+
+This is fragile because the tests are no longer independent.
+
+Instead, prepare the required state inside each test.
+
+For example:
+
+```go
+type User struct {
+	Name string
+}
+
+func isValidUser(user User) bool {
+	return user.Name != ""
+}
+```
+
+**File: `user_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestIsValidUser(t *testing.T) {
+	user := User{
+		Name: "Siam",
+	}
+
+	if !isValidUser(user) {
+		t.Error("expected user to be valid")
+	}
+}
+
+func TestIsInvalidUser(t *testing.T) {
+	user := User{}
+
+	if isValidUser(user) {
+		t.Error("expected user to be invalid")
+	}
+}
+```
+
+Both tests prepare their own inputs.
+
+Neither test depends on another test executing first.
+
+### 7.8 Use `t.Cleanup` for Test Cleanup
+
+Sometimes a test creates resources that need to be cleaned up.
+
+The `testing.T` value provides a `Cleanup` method.
+
+It registers a function that executes after the test and its subtests have completed.
+
+For example:
+
+```go
+func TestExample(t *testing.T) {
+	resource := createResource()
+
+	t.Cleanup(func() {
+		resource.Close()
+	})
+
+	// Test the resource.
+}
+```
+
+Here, `resource.Close()` executes when the test finishes.
+
+The example assumes that `createResource` returns a resource with a `Close` method.
+
+Cleanup is useful for closing files, removing temporary directories, stopping test servers, and releasing other resources.
+
+It helps prevent one test from leaving behind state that affects another.
+
+### 7.9 Understanding Deterministic Tests
+
+A deterministic test produces the same result when executed with the same conditions.
+
+For example:
+
+```go
+func TestAdd(t *testing.T) {
+	actual := add(10, 20)
+
+	if actual != 30 {
+		t.Errorf("expected 30, got %d", actual)
+	}
+}
+```
+
+This test is deterministic because the inputs and expected result are fixed.
+
+However, a test that depends on an external API, random values without controlled expectations, or the current time can become unpredictable.
+
+When randomness is necessary, control the random source or provide fixed values to the logic being tested.
+
+### 7.10 Run Tests Multiple Times
+
+Go provides a useful flag called `-count`.
+
+It controls how many times a test or package test execution is repeated.
+
+For example:
+
+```bash
+go test -count=10
+```
+
+This runs the package tests ten times.
+
+It can help reveal tests that behave inconsistently.
+
+For example, if a test passes once but fails on another execution because it depends on shared state, repeated execution may help expose the problem.
+
+You can combine it with verbose output:
+
+```bash
+go test -v -count=10
+```
+
+For ordinary unit tests, the goal is to make repeated executions produce consistent results.
+
+---
+
+## 8. When Unit Testing Is the Wrong Tool
+
+Unit testing is valuable, but it is not the best solution for every testing problem.
+
+One important skill for developers is knowing what kind of testing a particular situation requires.
+
+A unit test should focus on a small piece of behavior.
+
+When the goal is to verify communication between multiple systems or the behavior of an entire application, another testing approach may be more appropriate.
+
+### 8.1 Testing Multiple Components Together
+
+Imagine your application contains:
+
+- An HTTP handler.
+- A business logic service.
+- A database repository.
+- A database server.
+
+You want to verify that all these components work together.
+
+Testing only one function cannot prove that the entire workflow is correct.
+
+For example, your business logic might calculate an order total correctly, but the repository might save the wrong value.
+
+A unit test of the calculation function would not discover that database problem.
+
+This is where integration testing becomes useful.
+
+Integration testing checks whether multiple components work correctly together.
+
+### 8.2 When You Need a Real Database
+
+Suppose your application contains this function:
+
+```go
+func saveUser(name string) error {
+	// Insert a user into a database.
+	return nil
+}
+```
+
+A unit test should not necessarily connect to a real production database.
+
+Doing so would introduce unnecessary dependencies.
+
+You could test the business logic separately using a controlled dependency.
+
+However, if you need to verify that your SQL query actually inserts data correctly, a test involving a real test database may be appropriate.
+
+That is an integration-testing concern rather than a simple unit-testing concern.
+
+### 8.3 When You Need to Verify HTTP Routes
+
+Imagine you create an HTTP endpoint:
+
+```go
+func helloHandler(w http.ResponseWriter, r *http.Request) {
+	w.Write([]byte("Hello, Go!"))
+}
+```
+
+If you want to verify that the handler returns the correct response for a request, you can use `net/http/httptest`.
+
+This tests HTTP behavior without requiring an external web server.
+
+For example:
+
+**File: `handler.go`**
+
+```go
+package main
+
+import (
+	"net/http"
+)
+
+func helloHandler(w http.ResponseWriter, r *http.Request) {
+	w.Write([]byte("Hello, Go!"))
+}
+```
+
+**File: `handler_test.go`**
+
+```go
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestHelloHandler(t *testing.T) {
+	// Arrange
+	request := httptest.NewRequest(
+		http.MethodGet,
+		"/",
+		nil,
+	)
+
+	response := httptest.NewRecorder()
+
+	// Act
+	helloHandler(response, request)
+
+	// Assert
+	if response.Code != http.StatusOK {
+		t.Errorf(
+			"expected status %d, got %d",
+			http.StatusOK,
+			response.Code,
+		)
+	}
+
+	expected := "Hello, Go!"
+
+	if response.Body.String() != expected {
+		t.Errorf(
+			"expected %q, got %q",
+			expected,
+			response.Body.String(),
+		)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestHelloHandler
+--- PASS: TestHelloHandler (0.00s)
+PASS
+ok example.com/unit-testing 0.003s
+```
+
+This is a focused HTTP handler test.
+
+It verifies the handler's response without starting a real HTTP server.
+
+### 8.4 When You Need to Test the Entire Application
+
+Suppose you want to verify this complete user workflow:
+
+1. A user opens the application.
+2. The user submits a registration form.
+3. The application validates the input.
+4. The server creates an account.
+5. The user receives a successful response.
+6. The user can log in.
+
+A single unit test cannot verify the entire workflow.
+
+You need a broader testing approach, such as integration testing or end-to-end testing.
+
+End-to-end testing verifies an application workflow from the perspective of a user or an external system.
+
+The appropriate choice depends on what you want to prove.
+
+### 8.5 A Simple Comparison
+
+| Situation | Suitable testing approach |
+|---|---|
+| Check a calculation function | Unit test |
+| Check input validation logic | Unit test |
+| Verify an error is returned | Unit test |
+| Verify repository and database communication | Integration test |
+| Verify HTTP handler behavior | Focused handler test |
+| Verify an entire registration workflow | Integration or end-to-end test |
+| Verify a complete user journey | End-to-end test |
+
+These categories are not strict boundaries.
+
+For example, a handler test using `httptest` may be considered a focused unit-level test when its dependencies are controlled.
+
+The important thing is to choose a testing approach that matches the behavior you want to verify.
+
+### 8.6 Do Not Try to Unit Test Everything
+
+A common beginner mistake is attempting to test every implementation detail.
+
+For example, suppose a function simply returns a constant:
+
+```go
+func applicationName() string {
+	return "My Application"
+}
+```
+
+A test for this function may provide little practical value if the behavior is trivial and unlikely to break.
+
+Testing should focus on meaningful behavior, business rules, and areas where mistakes could cause problems.
+
+A useful unit test should provide confidence that the application is behaving correctly.
+
+It should not exist only to increase the number of test functions.
+
+---
+
+## 9. A Complete Unit Testing Project
+
+Now let's build a practical example that combines the concepts from this lesson.
+
+We will create a small bank account application.
+
+It will support:
+
+- Creating an account.
+- Depositing money.
+- Withdrawing money.
+- Checking the account balance.
+
+We will write independent tests for normal inputs, zero values, negative values, and error conditions.
+
+### 9.1 Project Structure
+
+Create the project:
+
+```bash
+mkdir bank-unit-testing
+cd bank-unit-testing
+
+go mod init example.com/bank-unit-testing
+```
+
+Your project will look like this:
+
+```text
+bank-unit-testing/
+├── go.mod
+├── account.go
+└── account_test.go
+```
+
+### 9.2 Write the Application Code
+
+**File: `account.go`**
+
+```go
+package main
+
+import "errors"
+
+var (
+	ErrInvalidAmount     = errors.New("amount must be positive")
+	ErrInsufficientFunds = errors.New("insufficient funds")
+)
+
+type Account struct {
+	Balance int
+}
+
+func NewAccount(initialBalance int) (*Account, error) {
+	if initialBalance < 0 {
+		return nil, ErrInvalidAmount
+	}
+
+	return &Account{
+		Balance: initialBalance,
+	}, nil
+}
+
+func (a *Account) Deposit(amount int) error {
+	if amount <= 0 {
+		return ErrInvalidAmount
+	}
+
+	a.Balance += amount
+
+	return nil
+}
+
+func (a *Account) Withdraw(amount int) error {
+	if amount <= 0 {
+		return ErrInvalidAmount
+	}
+
+	if amount > a.Balance {
+		return ErrInsufficientFunds
+	}
+
+	a.Balance -= amount
+
+	return nil
+}
+
+func (a *Account) GetBalance() int {
+	return a.Balance
+}
+```
+
+Let's understand the implementation.
+
+**`Account` struct**
+
+This represents a bank account.
+
+It contains one field:
+
+```go
+Balance int
+```
+
+The balance stores the current amount of money in the account.
+
+**`NewAccount` function**
+
+This creates a new account.
+
+It rejects a negative initial balance and returns an error.
+
+**`Deposit` method**
+
+This adds money to the account.
+
+It rejects zero or negative deposit amounts.
+
+**`Withdraw` method**
+
+This subtracts money from the account.
+
+It rejects invalid amounts and prevents withdrawals greater than the available balance.
+
+**`GetBalance` method**
+
+This returns the current account balance.
+
+### 9.3 Write the Test File
+
+**File: `account_test.go`**
+
+```go
+package main
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestNewAccount(t *testing.T) {
+	// Arrange
+	initialBalance := 1000
+
+	// Act
+	account, err := NewAccount(initialBalance)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if account == nil {
+		t.Fatal("expected an account, got nil")
+	}
+
+	if account.GetBalance() != initialBalance {
+		t.Errorf(
+			"expected balance %d, got %d",
+			initialBalance,
+			account.GetBalance(),
+		)
+	}
+}
+
+func TestNewAccountWithNegativeBalance(t *testing.T) {
+	// Act
+	account, err := NewAccount(-100)
+
+	// Assert
+	if !errors.Is(err, ErrInvalidAmount) {
+		t.Fatalf("expected ErrInvalidAmount, got %v", err)
+	}
+
+	if account != nil {
+		t.Error("expected nil account")
+	}
+}
+
+func TestDeposit(t *testing.T) {
+	// Arrange
+	account, err := NewAccount(1000)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Act
+	err = account.Deposit(500)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("unexpected deposit error: %v", err)
+	}
+
+	expected := 1500
+
+	if account.GetBalance() != expected {
+		t.Errorf(
+			"expected balance %d, got %d",
+			expected,
+			account.GetBalance(),
+		)
+	}
+}
+
+func TestDepositWithZero(t *testing.T) {
+	// Arrange
+	account, err := NewAccount(1000)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Act
+	err = account.Deposit(0)
+
+	// Assert
+	if !errors.Is(err, ErrInvalidAmount) {
+		t.Fatalf("expected ErrInvalidAmount, got %v", err)
+	}
+
+	if account.GetBalance() != 1000 {
+		t.Errorf(
+			"expected balance 1000, got %d",
+			account.GetBalance(),
+		)
+	}
+}
+
+func TestDepositWithNegativeAmount(t *testing.T) {
+	account, err := NewAccount(1000)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	err = account.Deposit(-100)
+
+	if !errors.Is(err, ErrInvalidAmount) {
+		t.Fatalf("expected ErrInvalidAmount, got %v", err)
+	}
+
+	if account.GetBalance() != 1000 {
+		t.Errorf(
+			"expected balance 1000, got %d",
+			account.GetBalance(),
+		)
+	}
+}
+
+func TestWithdraw(t *testing.T) {
+	// Arrange
+	account, err := NewAccount(1000)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Act
+	err = account.Withdraw(300)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("unexpected withdrawal error: %v", err)
+	}
+
+	expected := 700
+
+	if account.GetBalance() != expected {
+		t.Errorf(
+			"expected balance %d, got %d",
+			expected,
+			account.GetBalance(),
+		)
+	}
+}
+
+func TestWithdrawWithInsufficientFunds(t *testing.T) {
+	// Arrange
+	account, err := NewAccount(500)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Act
+	err = account.Withdraw(700)
+
+	// Assert
+	if !errors.Is(err, ErrInsufficientFunds) {
+		t.Fatalf(
+			"expected ErrInsufficientFunds, got %v",
+			err,
+		)
+	}
+
+	if account.GetBalance() != 500 {
+		t.Errorf(
+			"expected balance 500, got %d",
+			account.GetBalance(),
+		)
+	}
+}
+
+func TestWithdrawWithZero(t *testing.T) {
+	account, err := NewAccount(500)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	err = account.Withdraw(0)
+
+	if !errors.Is(err, ErrInvalidAmount) {
+		t.Fatalf("expected ErrInvalidAmount, got %v", err)
+	}
+
+	if account.GetBalance() != 500 {
+		t.Errorf(
+			"expected balance 500, got %d",
+			account.GetBalance(),
+		)
+	}
+}
+
+func TestWithdrawEntireBalance(t *testing.T) {
+	account, err := NewAccount(500)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	err = account.Withdraw(500)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if account.GetBalance() != 0 {
+		t.Errorf(
+			"expected balance 0, got %d",
+			account.GetBalance(),
+		)
+	}
+}
+
+func TestGetBalance(t *testing.T) {
+	// Arrange
+	account, err := NewAccount(2500)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Act
+	actual := account.GetBalance()
+
+	// Assert
+	expected := 2500
+
+	if actual != expected {
+		t.Errorf("expected %d, got %d", expected, actual)
+	}
+}
+```
+
+### 9.4 Understand the Test Cases
+
+Let's examine what these tests verify.
+
+**`TestNewAccount`**
+
+Checks whether an account can be created with a valid initial balance.
+
+**`TestNewAccountWithNegativeBalance`**
+
+Checks whether negative initial balances are rejected.
+
+**`TestDeposit`**
+
+Checks whether a valid deposit increases the account balance.
+
+**`TestDepositWithZero`**
+
+Checks whether a zero deposit is rejected.
+
+**`TestDepositWithNegativeAmount`**
+
+Checks whether a negative deposit is rejected.
+
+**`TestWithdraw`**
+
+Checks whether a valid withdrawal decreases the account balance.
+
+**`TestWithdrawWithInsufficientFunds`**
+
+Checks whether an account rejects withdrawals greater than its available balance.
+
+**`TestWithdrawWithZero`**
+
+Checks whether a zero withdrawal is rejected.
+
+**`TestWithdrawEntireBalance`**
+
+Checks whether an account can be reduced to exactly zero.
+
+**`TestGetBalance`**
+
+Checks whether the balance method returns the correct value.
+
+Notice that every test creates its own account.
+
+No test depends on another test creating an account or modifying a shared balance.
+
+This makes the test suite independent.
+
+### 9.5 Run All Tests
+
+Execute:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestNewAccount
+--- PASS: TestNewAccount (0.00s)
+=== RUN TestNewAccountWithNegativeBalance
+--- PASS: TestNewAccountWithNegativeBalance (0.00s)
+=== RUN TestDeposit
+--- PASS: TestDeposit (0.00s)
+=== RUN TestDepositWithZero
+--- PASS: TestDepositWithZero (0.00s)
+=== RUN TestDepositWithNegativeAmount
+--- PASS: TestDepositWithNegativeAmount (0.00s)
+=== RUN TestWithdraw
+--- PASS: TestWithdraw (0.00s)
+=== RUN TestWithdrawWithInsufficientFunds
+--- PASS: TestWithdrawWithInsufficientFunds (0.00s)
+=== RUN TestWithdrawWithZero
+--- PASS: TestWithdrawWithZero (0.00s)
+=== RUN TestWithdrawEntireBalance
+--- PASS: TestWithdrawEntireBalance (0.00s)
+=== RUN TestGetBalance
+--- PASS: TestGetBalance (0.00s)
+PASS
+ok example.com/bank-unit-testing 0.003s
+```
+
+All ten tests pass.
+
+### 9.6 Run the Tests Repeatedly
+
+To check whether the tests behave consistently, execute:
+
+```bash
+go test -count=10
+```
+
+Expected output:
+
+```text
+ok example.com/bank-unit-testing 0.003s
+```
+
+The package tests execute ten times.
+
+Because our tests use controlled inputs and independent account instances, they should produce consistent results.
+
+### 9.7 Run a Specific Test
+
+Suppose you are currently working on withdrawals.
+
+You can run only the withdrawal test:
+
+```bash
+go test -v -run TestWithdraw
+```
+
+This matches test names containing the specified pattern.
+
+Depending on the test names, it can run:
+
+- `TestWithdraw`
+- `TestWithdrawWithInsufficientFunds`
+- `TestWithdrawWithZero`
+- `TestWithdrawEntireBalance`
+
+You do not need to execute unrelated account creation or deposit tests manually.
+
+### 9.8 What Makes This a Good Unit Test Suite?
+
+This example follows several important testing principles.
+
+- Each test has a clear purpose.
+- Every test prepares its own account.
+- Inputs cover normal and invalid conditions.
+- Error cases are checked explicitly.
+- Tests do not depend on external services.
+- The tests do not rely on the real clock.
+- No shared mutable state is used.
+- The functions execute quickly.
+
+This is the kind of structure you should aim for when writing unit tests in real Go applications.
+
+---
+
+## Common Mistakes
+
+Here are common mistakes beginners make when writing unit tests and how to avoid them.
+
+### 1. Testing Too Many Things in One Test
+
+**Wrong:**
+
+```go
+func TestCalculator(t *testing.T) {
+	if add(2, 3) != 5 {
+		t.Error("addition failed")
+	}
+
+	if subtract(5, 2) != 3 {
+		t.Error("subtraction failed")
+	}
+
+	if multiply(3, 3) != 9 {
+		t.Error("multiplication failed")
+	}
+}
+```
+
+This test combines three unrelated behaviors.
+
+When it fails, you must inspect the individual error messages to understand which operation is broken.
+
+**Right:**
+
+```go
+func TestAdd(t *testing.T) {
+	if add(2, 3) != 5 {
+		t.Error("addition failed")
+	}
+}
+
+func TestSubtract(t *testing.T) {
+	if subtract(5, 2) != 3 {
+		t.Error("subtraction failed")
+	}
+}
+
+func TestMultiply(t *testing.T) {
+	if multiply(3, 3) != 9 {
+		t.Error("multiplication failed")
+	}
+}
+```
+
+Keep tests focused on specific behaviors.
+
+### 2. Testing Only Normal Inputs
+
+**Wrong:**
+
+```go
+func TestDivide(t *testing.T) {
+	result, err := divide(20, 5)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if result != 4 {
+		t.Errorf("expected 4, got %d", result)
+	}
+}
+```
+
+This test checks only successful division.
+
+It does not verify what happens when the divisor is zero.
+
+**Right:**
+
+```go
+func TestDivideByZero(t *testing.T) {
+	_, err := divide(20, 0)
+
+	if !errors.Is(err, ErrDivisionByZero) {
+		t.Fatalf("expected division error, got %v", err)
+	}
+}
+```
+
+Test meaningful invalid inputs and error conditions as well as normal inputs.
+
+### 3. Ignoring Returned Errors
+
+**Wrong:**
+
+```go
+func TestDivide(t *testing.T) {
+	result, _ := divide(20, 5)
+
+	if result != 4 {
+		t.Errorf("expected 4, got %d", result)
+	}
+}
+```
+
+The error is discarded.
+
+If the function unexpectedly returns an error, the test might fail to explain the real problem.
+
+**Right:**
+
+```go
+func TestDivide(t *testing.T) {
+	result, err := divide(20, 5)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if result != 4 {
+		t.Errorf("expected 4, got %d", result)
+	}
+}
+```
+
+Check the error before verifying the normal result.
+
+### 4. Depending on the Current Time
+
+**Wrong:**
+
+```go
+func TestExpiration(t *testing.T) {
+	expiration := time.Now().Add(time.Hour)
+
+	if isExpired(expiration) {
+		t.Error("expiration should be false")
+	}
+}
+```
+
+This test depends on the current clock.
+
+The result can become sensitive to execution timing.
+
+**Right:**
+
+```go
+func TestExpiration(t *testing.T) {
+	expiration := time.Date(
+		2026, time.January, 10,
+		12, 0, 0, 0, time.UTC,
+	)
+
+	currentTime := time.Date(
+		2026, time.January, 11,
+		12, 0, 0, 0, time.UTC,
+	)
+
+	if !isExpiredAt(expiration, currentTime) {
+		t.Error("expected expiration to be true")
+	}
+}
+```
+
+Use controlled timestamps when testing time-dependent business logic.
+
+### 5. Making Unit Tests Depend on the Internet
+
+**Wrong:**
+
+```go
+func TestFetchUser(t *testing.T) {
+	user, err := fetchUserFromRealAPI()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if user.ID != 1 {
+		t.Error("unexpected user ID")
+	}
+}
+```
+
+This test depends on a real external API.
+
+It may fail because of network problems or service availability.
+
+**Right:**
+
+Use a controlled HTTP test server with `httptest`, or separate the data-processing logic from the network operation.
+
+Unit tests should not unnecessarily depend on external services.
+
+### 6. Sharing Mutable State Between Tests
+
+**Wrong:**
+
+```go
+var balance = 1000
+
+func TestDeposit(t *testing.T) {
+	balance += 500
+}
+
+func TestWithdraw(t *testing.T) {
+	balance -= 300
+}
+```
+
+Both tests modify the same variable.
+
+Their results can depend on the state left behind by previous executions.
+
+**Right:**
+
+```go
+func TestDeposit(t *testing.T) {
+	balance := 1000
+
+	balance += 500
+
+	if balance != 1500 {
+		t.Errorf("expected 1500, got %d", balance)
+	}
+}
+
+func TestWithdraw(t *testing.T) {
+	balance := 1000
+
+	balance -= 300
+
+	if balance != 700 {
+		t.Errorf("expected 700, got %d", balance)
+	}
+}
+```
+
+Prepare independent state inside each test.
+
+### 7. Using Unclear Test Names
+
+**Wrong:**
+
+```go
+func Test1(t *testing.T) {
+}
+
+func Test2(t *testing.T) {
+}
+```
+
+These names do not explain what is being tested.
+
+**Right:**
+
+```go
+func TestCalculateSalary(t *testing.T) {
+}
+
+func TestCalculateSalaryWithZeroWorkingDays(t *testing.T) {
+}
+```
+
+Choose names that describe the behavior or condition being tested.
+
+### 8. Overcomplicating Simple Unit Tests
+
+**Wrong:**
+
+Creating a database connection, starting a server, and initializing several unrelated services just to test a simple multiplication function.
+
+**Right:**
+
+```go
+func TestMultiply(t *testing.T) {
+	actual := multiply(5, 4)
+
+	if actual != 20 {
+		t.Errorf("expected 20, got %d", actual)
+	}
+}
+```
+
+Use the smallest setup necessary to verify the behavior.
+
+### 9. Testing Implementation Details Instead of Behavior
+
+**Wrong:**
+
+Writing tests that require a function to use a particular local variable name, internal loop structure, or specific sequence of statements.
+
+**Right:**
+
+Test the observable behavior of the function.
+
+For example, if a function calculates a total, verify that the returned total is correct rather than requiring it to use a particular implementation.
+
+This allows you to refactor internal code without unnecessarily breaking tests.
+
+---
+
+## Practice Exercises
+
+Complete these exercises to strengthen your understanding of unit testing.
+
+Try solving each exercise independently before reading the solutions.
+
+### Exercise 1: Test a Temperature Converter
+
+Create a function named `celsiusToFahrenheit`.
+
+The function should accept a temperature in Celsius and return the equivalent temperature in Fahrenheit.
+
+Use this formula:
+
+```text
+Fahrenheit = (Celsius * 9 / 5) + 32
+```
+
+**Requirements:**
+
+- Create `temperature.go`.
+- Create `temperature_test.go`.
+- Test normal positive temperatures.
+- Test zero degrees Celsius.
+- Test a negative temperature.
+- Use Arrange-Act-Assert organization.
+
+Expected examples:
+
+- 0 Celsius returns 32 Fahrenheit.
+- 100 Celsius returns 212 Fahrenheit.
+- -40 Celsius returns -40 Fahrenheit.
+
+### Exercise 2: Test User Registration Validation
+
+Create a function named `validateUser`.
+
+It should accept a username and email address and return an error.
+
+Follow these rules:
+
+- An empty username is invalid.
+- A username shorter than 3 characters is invalid.
+- An empty email is invalid.
+- A valid username and non-empty email should return `nil`.
+
+You can use the standard library `errors` package to define error values.
+
+**Requirements:**
+
+- Create `validation.go`.
+- Create `validation_test.go`.
+- Test valid input.
+- Test an empty username.
+- Test a username that is too short.
+- Test an empty email.
+- Use `errors.Is` to identify returned errors.
+
+### Exercise 3: Test a Shopping Cart Calculation
+
+Create a `Cart` struct with a slice of integer prices.
+
+Write a function named `calculateCartTotal` that returns the sum of all item prices.
+
+Follow these rules:
+
+- An empty cart should return zero.
+- A cart containing one item should return that item's price.
+- A cart containing multiple items should return their sum.
+- Negative item prices should return an error.
+- Zero-priced items are allowed.
+
+**Requirements:**
+
+- Create `cart.go`.
+- Create `cart_test.go`.
+- Test normal inputs.
+- Test an empty cart.
+- Test a zero-priced item.
+- Test negative prices.
+- Check both the returned total and error value.
+
+---
+
+### Solutions
+
+Here are complete implementations for all three exercises.
+
+### Solution 1: Test a Temperature Converter
+
+**File: `temperature.go`**
+
+```go
+package main
+
+func celsiusToFahrenheit(celsius float64) float64 {
+	return (celsius*9/5) + 32
+}
+```
+
+We use `float64` because temperature conversions can produce decimal values.
+
+**File: `temperature_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func TestCelsiusToFahrenheit(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    float64
+		expected float64
+	}{
+		{
+			name:     "freezing point",
+			input:    0,
+			expected: 32,
+		},
+		{
+			name:     "boiling point",
+			input:    100,
+			expected: 212,
+		},
+		{
+			name:     "negative temperature",
+			input:    -40,
+			expected: -40,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			actual := celsiusToFahrenheit(tt.input)
+
+			if actual != tt.expected {
+				t.Errorf(
+					"expected %.2f, got %.2f",
+					tt.expected,
+					actual,
+				)
+			}
+		})
+	}
+}
+```
+
+The example uses a table of test cases.
+
+Each case contains a name, an input, and an expected result.
+
+The loop executes the same test logic for every case.
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestCelsiusToFahrenheit
+=== RUN TestCelsiusToFahrenheit/freezing_point
+=== RUN TestCelsiusToFahrenheit/boiling_point
+=== RUN TestCelsiusToFahrenheit/negative_temperature
+--- PASS: TestCelsiusToFahrenheit (0.00s)
+--- PASS: TestCelsiusToFahrenheit/freezing_point (0.00s)
+--- PASS: TestCelsiusToFahrenheit/boiling_point (0.00s)
+--- PASS: TestCelsiusToFahrenheit/negative_temperature (0.00s)
+PASS
+ok example.com/unit-testing 0.003s
+```
+
+All three cases pass.
+
+### Solution 2: Test User Registration Validation
+
+**File: `validation.go`**
+
+```go
+package main
+
+import "errors"
+
+var (
+	ErrEmptyUsername = errors.New("username cannot be empty")
+	ErrShortUsername = errors.New("username must contain at least 3 characters")
+	ErrEmptyEmail    = errors.New("email cannot be empty")
+)
+
+func validateUser(username, email string) error {
+	if username == "" {
+		return ErrEmptyUsername
+	}
+
+	if len(username) < 3 {
+		return ErrShortUsername
+	}
+
+	if email == "" {
+		return ErrEmptyEmail
+	}
+
+	return nil
+}
+```
+
+The function validates the username first and then checks the email.
+
+It returns a specific error for each invalid condition.
+
+**File: `validation_test.go`**
+
+```go
+package main
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestValidateUser(t *testing.T) {
+	err := validateUser("Siam", "siam@example.com")
+
+	if err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateUserWithEmptyUsername(t *testing.T) {
+	err := validateUser("", "siam@example.com")
+
+	if !errors.Is(err, ErrEmptyUsername) {
+		t.Errorf("expected ErrEmptyUsername, got %v", err)
+	}
+}
+
+func TestValidateUserWithShortUsername(t *testing.T) {
+	err := validateUser("Si", "siam@example.com")
+
+	if !errors.Is(err, ErrShortUsername) {
+		t.Errorf("expected ErrShortUsername, got %v", err)
+	}
+}
+
+func TestValidateUserWithEmptyEmail(t *testing.T) {
+	err := validateUser("Siam", "")
+
+	if !errors.Is(err, ErrEmptyEmail) {
+		t.Errorf("expected ErrEmptyEmail, got %v", err)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestValidateUser
+--- PASS: TestValidateUser (0.00s)
+=== RUN TestValidateUserWithEmptyUsername
+--- PASS: TestValidateUserWithEmptyUsername (0.00s)
+=== RUN TestValidateUserWithShortUsername
+--- PASS: TestValidateUserWithShortUsername (0.00s)
+=== RUN TestValidateUserWithEmptyEmail
+--- PASS: TestValidateUserWithEmptyEmail (0.00s)
+PASS
+ok example.com/unit-testing 0.003s
+```
+
+The tests verify both valid and invalid user information.
+
+Notice that the tests check error identity rather than comparing error messages.
+
+### Solution 3: Test a Shopping Cart Calculation
+
+**File: `cart.go`**
+
+```go
+package main
+
+import "errors"
+
+var ErrNegativePrice = errors.New("item price cannot be negative")
+
+type Cart struct {
+	Prices []int
+}
+
+func calculateCartTotal(cart Cart) (int, error) {
+	total := 0
+
+	for _, price := range cart.Prices {
+		if price < 0 {
+			return 0, ErrNegativePrice
+		}
+
+		total += price
+	}
+
+	return total, nil
+}
+```
+
+The function loops through the item prices and calculates their sum.
+
+If it finds a negative price, it immediately returns an error.
+
+An empty slice produces a total of zero because the initial total is zero and the loop does not execute.
+
+**File: `cart_test.go`**
+
+```go
+package main
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestCalculateCartTotal(t *testing.T) {
+	// Arrange
+	cart := Cart{
+		Prices: []int{100, 200, 300},
+	}
+
+	expected := 600
+
+	// Act
+	actual, err := calculateCartTotal(cart)
+
+	// Assert
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if actual != expected {
+		t.Errorf("expected %d, got %d", expected, actual)
+	}
+}
+
+func TestCalculateCartTotalEmpty(t *testing.T) {
+	cart := Cart{
+		Prices: []int{},
+	}
+
+	actual, err := calculateCartTotal(cart)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if actual != 0 {
+		t.Errorf("expected 0, got %d", actual)
+	}
+}
+
+func TestCalculateCartTotalWithOneItem(t *testing.T) {
+	cart := Cart{
+		Prices: []int{500},
+	}
+
+	actual, err := calculateCartTotal(cart)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if actual != 500 {
+		t.Errorf("expected 500, got %d", actual)
+	}
+}
+
+func TestCalculateCartTotalWithZeroPrice(t *testing.T) {
+	cart := Cart{
+		Prices: []int{100, 0, 200},
+	}
+
+	actual, err := calculateCartTotal(cart)
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if actual != 300 {
+		t.Errorf("expected 300, got %d", actual)
+	}
+}
+
+func TestCalculateCartTotalWithNegativePrice(t *testing.T) {
+	cart := Cart{
+		Prices: []int{100, -50, 200},
+	}
+
+	actual, err := calculateCartTotal(cart)
+
+	if !errors.Is(err, ErrNegativePrice) {
+		t.Fatalf("expected ErrNegativePrice, got %v", err)
+	}
+
+	if actual != 0 {
+		t.Errorf("expected 0, got %d", actual)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN TestCalculateCartTotal
+--- PASS: TestCalculateCartTotal (0.00s)
+=== RUN TestCalculateCartTotalEmpty
+--- PASS: TestCalculateCartTotalEmpty (0.00s)
+=== RUN TestCalculateCartTotalWithOneItem
+--- PASS: TestCalculateCartTotalWithOneItem (0.00s)
+=== RUN TestCalculateCartTotalWithZeroPrice
+--- PASS: TestCalculateCartTotalWithZeroPrice (0.00s)
+=== RUN TestCalculateCartTotalWithNegativePrice
+--- PASS: TestCalculateCartTotalWithNegativePrice (0.00s)
+PASS
+ok example.com/unit-testing 0.003s
+```
+
+This solution covers several important input categories:
+
+- Multiple normal values.
+- Empty input.
+- A single item.
+- A zero value.
+- An invalid negative value.
+
+It also verifies both the returned result and the returned error.
+
+---
+
+## Summary
+
+In this lesson, you learned how to write meaningful unit tests for individual Go functions.
+
+The most important concepts are:
+
+- A unit is a small, independently testable piece of functionality, usually a function or method.
+- Unit testing verifies that individual functions behave according to their expected behavior.
+- Isolation helps prevent unrelated dependencies from affecting test results.
+- The Arrange-Act-Assert pattern organizes tests into preparation, execution, and verification.
+- Good test inputs include normal values, edge cases, empty values, zero values, negative values, and invalid inputs.
+- Functions that return errors should have their error values tested explicitly.
+- `errors.Is` checks whether an error matches a specific error value.
+- Descriptive test names make test failures easier to understand.
+- Unit tests should be fast, deterministic, and independent.
+- Avoid unnecessary network requests, real clocks, and shared mutable state in unit tests.
+- Use controlled dependencies and standard library tools such as `httptest` when appropriate.
+- Integration testing is more suitable when you need to verify communication between multiple components.
+- End-to-end testing is useful for verifying complete application workflows.
+- Not every function needs a separate test; focus on meaningful behavior and important business rules.

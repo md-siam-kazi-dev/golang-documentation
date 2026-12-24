@@ -1,36 +1,973 @@
 ---
 title: "Code Coverage"
-description: "Learn about code coverage in Go."
+description: "Learn how to measure how much of your Go code is executed by tests and identify areas that need better testing."
 order: 10
 section: "Go - Testing"
-slug: "code-coverage"
 ---
 
-## Overview
+Imagine you are a teacher checking whether students have studied every chapter of a book. You know they completed several exercises, but you do not know which chapters they actually practiced.
 
-Code Coverage fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Code coverage works in a similar way. It shows which parts of your program are executed when your tests run. This helps you identify code that your tests never reach, including conditions, error paths, and important branches.
 
-## Key Concepts
+However, executing code does not automatically mean testing it correctly. Coverage is a useful guide for finding gaps, not proof that your application is bug-free.
 
-- Understand the core idea behind code coverage.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is Code Coverage?
+
+Code coverage measures how much of your source code is executed by your tests.
+
+Go includes built-in coverage support through the `go test` command. You do not need an external package to generate basic coverage reports.
+
+For example, imagine you have a function with ten executable statements. If your tests execute seven of them, the statement coverage is approximately 70%.
+
+Coverage helps you:
+
+- Find functions that have never been tested.
+- Identify conditions that tests do not exercise.
+- Discover untested error-handling paths.
+- Understand which areas may need additional test cases.
+- Track testing progress as your application grows.
+
+Coverage is usually expressed as a percentage.
+
+A higher percentage means more code was executed during testing, but it does not necessarily mean the tests are good.
+
+---
+
+## 2. Understanding Statement Coverage
+
+Statement coverage measures the proportion of executable statements that were executed during a test run.
+
+Consider this function:
+
+```go
+func CheckAge(age int) string {
+	if age >= 18 {
+		return "Adult"
+	}
+
+	return "Minor"
+}
+```
+
+There are two possible execution paths:
+
+- When the age is 18 or higher, the function returns `"Adult"`.
+- When the age is below 18, the function returns `"Minor"`.
+
+Suppose your test only checks an adult:
+
+```go
+func TestCheckAge(t *testing.T) {
+	result := CheckAge(21)
+
+	if result != "Adult" {
+		t.Fatal("expected Adult")
+	}
+}
+```
+
+The test executes the adult path but never executes the minor path.
+
+Your coverage report may therefore show less than 100% coverage.
+
+This is an important distinction: executing a function does not mean executing every statement inside it.
+
+To improve coverage, add a test for the other path.
+
+---
+
+## 3. Checking Coverage with go test -cover
+
+Go provides the `-cover` flag to display coverage information when running tests.
+
+Create `age.go`:
 
 ```go
 package main
 
-import "fmt"
+func CheckAge(age int) string {
+	if age >= 18 {
+		return "Adult"
+	}
 
-func main() {
-	fmt.Println("Hello from Code Coverage")
+	return "Minor"
 }
 ```
 
-## Next Steps
+Create `age_test.go`:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying code coverage to a small project.
+```go
+package main
+
+import "testing"
+
+func TestCheckAge(t *testing.T) {
+	result := CheckAge(21)
+
+	if result != "Adult" {
+		t.Fatalf("expected Adult, got %s", result)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -cover
+```
+
+Example output:
+
+```text
+ok      example    0.003s    coverage: 66.7% of statements
+```
+
+The exact percentage depends on the statements in your package.
+
+The report tells you that your tests executed approximately 66.7% of the package's executable statements.
+
+Now add a test for the minor path:
+
+```go
+func TestCheckAgeMinor(t *testing.T) {
+	result := CheckAge(15)
+
+	if result != "Minor" {
+		t.Fatalf("expected Minor, got %s", result)
+	}
+}
+```
+
+Run again:
+
+```bash
+go test -cover
+```
+
+Example output:
+
+```text
+ok      example    0.003s    coverage: 100.0% of statements
+```
+
+Now both return paths are executed.
+
+---
+
+## 4. Generating a Coverage Profile
+
+The `-cover` flag gives you a percentage, but sometimes you need more detailed information.
+
+Go can generate a coverage profile containing information about which source code statements were executed.
+
+Use the `-coverprofile` flag:
+
+```bash
+go test -coverprofile=coverage.out
+```
+
+Example output:
+
+```text
+ok      example    0.004s    coverage: 100.0% of statements
+```
+
+This command creates a file named `coverage.out` in your current directory.
+
+The file contains coverage information that other Go tools can analyze.
+
+You do not normally need to edit this file manually.
+
+A common workflow is:
+
+1. Run your tests with `-coverprofile`.
+2. Generate a function-level coverage report.
+3. Open an HTML coverage report.
+4. Investigate uncovered code.
+
+The coverage profile is particularly useful when working with larger projects containing multiple packages.
+
+---
+
+## 5. Reading a Function-Level Coverage Report
+
+Go provides the `go tool cover` command to inspect coverage profiles.
+
+Use the `-func` option:
+
+```bash
+go tool cover -func=coverage.out
+```
+
+Example output:
+
+```text
+example/age.go:3:    CheckAge    100.0%
+total:               (statements) 100.0%
+```
+
+This report shows the coverage percentage for each function.
+
+For example, imagine a package contains three functions:
+
+```text
+example/user.go:10:     CreateUser    100.0%
+example/user.go:25:     FindUser       50.0%
+example/user.go:40:     DeleteUser      0.0%
+total:                  (statements)  62.5%
+```
+
+You can interpret this report as follows:
+
+- `CreateUser` has all its statements executed.
+- `FindUser` has only some statements executed.
+- `DeleteUser` has no statements executed.
+- The package has 62.5% total statement coverage.
+
+This makes it easier to identify functions that deserve attention.
+
+A function with low coverage is not automatically incorrect, but it is worth investigating.
+
+---
+
+## 6. Viewing Coverage in an HTML Report
+
+A percentage does not always tell you exactly which lines are missing from your tests.
+
+Go can generate an HTML report that visually highlights covered and uncovered sections.
+
+First, generate the coverage profile:
+
+```bash
+go test -coverprofile=coverage.out
+```
+
+Then open the report:
+
+```bash
+go tool cover -html=coverage.out
+```
+
+Go opens an HTML coverage report in your browser.
+
+The report uses visual highlighting to help you understand coverage:
+
+- Green sections indicate code that was executed.
+- Red sections indicate code that was not executed.
+- Unhighlighted sections may not be included in the coverage measurement.
+
+For example, you might see that a function is mostly covered, but the error-handling branch is never executed.
+
+This is more useful than knowing only that the function has 70% coverage.
+
+You can also save the HTML report to a file:
+
+```bash
+go tool cover -html=coverage.out -o=coverage.html
+```
+
+Now you can open `coverage.html` whenever you want to review the results.
+
+---
+
+## 7. Finding Untested Branches and Error Paths
+
+One of the most valuable uses of coverage is finding code paths that your tests never execute.
+
+Consider a function that validates a username.
+
+Create `user.go`:
+
+```go
+package main
+
+import "errors"
+
+func ValidateUsername(username string) error {
+	if username == "" {
+		return errors.New("username is required")
+	}
+
+	if len(username) < 3 {
+		return errors.New("username is too short")
+	}
+
+	if len(username) > 20 {
+		return errors.New("username is too long")
+	}
+
+	return nil
+}
+```
+
+Create `user_test.go`:
+
+```go
+package main
+
+import "testing"
+
+func TestValidateUsername(t *testing.T) {
+	err := ValidateUsername("siam")
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -cover
+```
+
+Example output:
+
+```text
+ok      example    0.003s    coverage: 40.0% of statements
+```
+
+The test only checks a valid username. It does not execute the error paths.
+
+A better test suite checks each important condition:
+
+```go
+func TestValidateUsername(t *testing.T) {
+	tests := []struct {
+		name     string
+		username string
+		wantErr  bool
+	}{
+		{
+			name:     "valid username",
+			username: "siam",
+			wantErr:  false,
+		},
+		{
+			name:     "empty username",
+			username: "",
+			wantErr:  true,
+		},
+		{
+			name:     "too short",
+			username: "ab",
+			wantErr:  true,
+		},
+		{
+			name:     "too long",
+			username: "thisusernameiswaytoolong",
+			wantErr:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateUsername(tt.username)
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("expected error: %v, got: %v", tt.wantErr, err)
+			}
+		})
+	}
+}
+```
+
+Run:
+
+```bash
+go test -cover
+```
+
+Example output:
+
+```text
+ok      example    0.003s    coverage: 100.0% of statements
+```
+
+The tests now exercise the valid path and all three error paths.
+
+Important: Error handling deserves attention because bugs often appear when operations fail, not only when everything works normally.
+
+---
+
+## 8. Understanding Coverage Modes
+
+Go supports different coverage modes that control how execution information is collected.
+
+You can select a mode using the `-covermode` flag.
+
+There are three main modes: `set`, `count`, and `atomic`.
+
+### set
+
+The `set` mode records whether a statement was executed at least once.
+
+If a statement runs one time or one thousand times, the result is still simply covered.
+
+Use it when you only need to know whether code was executed.
+
+```bash
+go test -covermode=set -cover
+```
+
+### count
+
+The `count` mode records how many times each statement was executed.
+
+For example, if a statement runs 20 times, the coverage profile records that count.
+
+This is useful when you want execution counts rather than only a covered-or-not-covered result.
+
+```bash
+go test -covermode=count -coverprofile=coverage.out
+```
+
+### atomic
+
+The `atomic` mode also records execution counts, but uses atomic operations to collect them safely when multiple goroutines execute covered code concurrently.
+
+It has additional overhead compared with the other modes.
+
+Use it when accurate coverage counting is important in concurrent test execution.
+
+```bash
+go test -covermode=atomic -coverprofile=coverage.out
+```
+
+For most ordinary projects, you can start with Go's default coverage mode.
+
+You do not need to select a mode manually unless you have a specific reason.
+
+---
+
+## 9. Does 100% Coverage Mean Your Code Is Correct?
+
+No. This is one of the most important things to understand about code coverage.
+
+A program can have 100% statement coverage and still contain serious bugs.
+
+Consider this function:
+
+```go
+func Divide(a, b int) int {
+	return a / b
+}
+```
+
+A test might execute the function successfully:
+
+```go
+func TestDivide(t *testing.T) {
+	result := Divide(10, 2)
+
+	if result != 5 {
+		t.Fatal("incorrect result")
+	}
+}
+```
+
+This test executes the function completely.
+
+However, what happens when `b` is zero?
+
+The function panics.
+
+Even if your coverage report says 100%, the test has not checked this important input.
+
+Coverage tells you that a statement executed. It does not prove that the result was correct for every possible input.
+
+Other problems that coverage cannot guarantee you have found include:
+
+- Incorrect business logic.
+- Missing edge-case handling.
+- Race conditions.
+- Security vulnerabilities.
+- Incorrect assumptions about user input.
+- Tests that execute code without checking meaningful results.
+
+Good testing requires more than a high percentage.
+
+---
+
+## 10. Coverage as a Guide, Not a Target
+
+It can be tempting to focus on reaching 100% coverage.
+
+However, writing tests only to increase a percentage can produce tests that provide little real value.
+
+For example, a test that calls a function without checking its result may increase coverage while failing to verify correctness.
+
+A better approach is to use coverage to identify missing tests.
+
+When you find uncovered code, ask:
+
+- Is this code important to application behavior?
+- Does it contain a condition or alternate execution path?
+- Does it handle errors?
+- What happens with empty or invalid input?
+- Can this code fail under unusual circumstances?
+
+Focus on meaningful behavior rather than chasing a percentage.
+
+A practical testing strategy is:
+
+1. Test the main successful behavior.
+2. Test important alternative paths.
+3. Test error conditions.
+4. Test boundary values.
+5. Review coverage to discover missing areas.
+6. Add tests where they improve confidence.
+
+Some code, such as generated code or simple forwarding functions, may not deserve the same testing effort as important business logic.
+
+The goal is reliable software, not an impressive coverage number.
+
+---
+
+## 11. Using Coverage in CI
+
+Continuous Integration, or CI, automatically runs checks whenever developers push code or open pull requests.
+
+You can include Go coverage commands in a CI workflow to track how much code is executed by tests.
+
+A simple CI command sequence looks like this:
+
+```bash
+go test ./... -cover
+go test ./... -coverprofile=coverage.out
+go tool cover -func=coverage.out
+```
+
+These commands:
+
+- Run tests across all packages.
+- Generate a coverage profile.
+- Display function-level coverage information.
+
+You can also upload the coverage profile to a coverage reporting service if your team uses one.
+
+Some teams configure minimum coverage requirements, but be careful with strict thresholds. A percentage alone does not measure test quality or guarantee that important behavior is covered.
+
+For a small Go project, running tests and reviewing coverage locally is already a useful starting point.
+
+---
+
+## 12. Common Mistakes
+
+### Mistake 1: Assuming Coverage Means Correctness
+
+Coverage only measures execution. It does not verify that your program produces the correct result.
+
+Wrong:
+
+```go
+func TestAdd(t *testing.T) {
+	Add(10, 20)
+}
+```
+
+Right:
+
+```go
+func TestAdd(t *testing.T) {
+	result := Add(10, 20)
+
+	if result != 30 {
+		t.Fatalf("expected 30, got %d", result)
+	}
+}
+```
+
+Always check meaningful results, not just whether the code runs.
+
+### Mistake 2: Testing Only Successful Paths
+
+A function may work correctly with valid input but fail when something goes wrong.
+
+Wrong:
+
+```go
+func TestValidate(t *testing.T) {
+	if err := ValidateUsername("siam"); err != nil {
+		t.Fatal(err)
+	}
+}
+```
+
+Right:
+
+```go
+func TestValidate(t *testing.T) {
+	if err := ValidateUsername("siam"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ValidateUsername(""); err == nil {
+		t.Fatal("expected an error for empty username")
+	}
+}
+```
+
+Test important error paths and alternative conditions.
+
+### Mistake 3: Running Tests Without Coverage
+
+Ordinary tests do not automatically display a coverage percentage.
+
+Wrong:
+
+```bash
+go test
+```
+
+Right:
+
+```bash
+go test -cover
+```
+
+Use the `-cover` flag when you want to see package coverage.
+
+### Mistake 4: Forgetting to Generate a Coverage Profile
+
+The `go tool cover` command needs a coverage profile to inspect detailed results.
+
+Wrong:
+
+```bash
+go tool cover -html=coverage.out
+```
+
+Right:
+
+```bash
+go test -coverprofile=coverage.out
+go tool cover -html=coverage.out
+```
+
+Generate the profile before trying to view it.
+
+### Mistake 5: Chasing 100% Coverage with Weak Tests
+
+A test that executes code without checking behavior may increase coverage but provide little confidence.
+
+Wrong:
+
+```go
+func TestCheckAge(t *testing.T) {
+	CheckAge(21)
+}
+```
+
+Right:
+
+```go
+func TestCheckAge(t *testing.T) {
+	if got := CheckAge(21); got != "Adult" {
+		t.Fatalf("expected Adult, got %s", got)
+	}
+}
+```
+
+Write tests that verify expected behavior rather than only increasing the coverage percentage.
+
+### Mistake 6: Ignoring Uncovered Code
+
+A coverage report is useful only when you investigate what it reveals.
+
+Wrong approach:
+
+```text
+Run coverage.
+See 65%.
+Ignore the result.
+```
+
+Better approach:
+
+```text
+Run coverage.
+Find uncovered functions and branches.
+Decide which paths matter.
+Add meaningful tests.
+```
+
+Use coverage to guide improvements in your test suite.
+
+---
+
+## 13. Practice Exercises
+
+Try these exercises before reading the solutions.
+
+### Exercise 1: Measure Function Coverage
+
+Create a function named `CalculateDiscount`.
+
+Requirements:
+
+- Accept a price and a discount percentage.
+- Return the discounted price.
+- Write tests for a normal discount.
+- Test a zero discount.
+- Generate a coverage profile.
+- Display function-level coverage.
+
+### Exercise 2: Test Error Paths
+
+Create a function named `GetUser`.
+
+Requirements:
+
+- Accept a username.
+- Return an error if the username is empty.
+- Return an error if the username is shorter than three characters.
+- Return a successful result for a valid username.
+- Test every path.
+- Generate an HTML coverage report.
+
+### Exercise 3: Explore Coverage Modes
+
+Create a function named `Sum`.
+
+Requirements:
+
+- Accept a slice of integers.
+- Return the total.
+- Write tests for an empty slice and a non-empty slice.
+- Run the tests using `set`, `count`, and `atomic` coverage modes.
+- Compare the commands and understand what each mode records.
+
+### Solutions
+
+#### Solution 1: Measure Function Coverage
+
+Create `discount.go`:
+
+```go
+package main
+
+func CalculateDiscount(price, percentage float64) float64 {
+	return price - (price * percentage / 100)
+}
+```
+
+Create `discount_test.go`:
+
+```go
+package main
+
+import "testing"
+
+func TestCalculateDiscount(t *testing.T) {
+	tests := []struct {
+		name       string
+		price      float64
+		percentage float64
+		want       float64
+	}{
+		{
+			name:       "normal discount",
+			price:      100,
+			percentage: 20,
+			want:       80,
+		},
+		{
+			name:       "zero discount",
+			price:      100,
+			percentage: 0,
+			want:       100,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := CalculateDiscount(tt.price, tt.percentage)
+
+			if got != tt.want {
+				t.Fatalf("expected %.2f, got %.2f", tt.want, got)
+			}
+		})
+	}
+}
+```
+
+Run:
+
+```bash
+go test -coverprofile=coverage.out
+go tool cover -func=coverage.out
+```
+
+Example output:
+
+```text
+example/discount.go:3:    CalculateDiscount    100.0%
+total:                    (statements)          100.0%
+```
+
+The tests execute the function with both a normal discount and a zero discount.
+
+#### Solution 2: Test Error Paths
+
+Create `user.go`:
+
+```go
+package main
+
+import "errors"
+
+func GetUser(username string) (string, error) {
+	if username == "" {
+		return "", errors.New("username is required")
+	}
+
+	if len(username) < 3 {
+		return "", errors.New("username is too short")
+	}
+
+	return username, nil
+}
+```
+
+Create `user_test.go`:
+
+```go
+package main
+
+import "testing"
+
+func TestGetUser(t *testing.T) {
+	tests := []struct {
+		name     string
+		username string
+		wantErr  bool
+	}{
+		{
+			name:     "valid username",
+			username: "siam",
+			wantErr:  false,
+		},
+		{
+			name:     "empty username",
+			username: "",
+			wantErr:  true,
+		},
+		{
+			name:     "short username",
+			username: "ab",
+			wantErr:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := GetUser(tt.username)
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("expected error: %v, got: %v", tt.wantErr, err)
+			}
+		})
+	}
+}
+```
+
+Run:
+
+```bash
+go test -coverprofile=coverage.out
+go tool cover -html=coverage.out
+```
+
+The HTML report should show that all executable statements in the function were reached by the tests.
+
+#### Solution 3: Explore Coverage Modes
+
+Create `sum.go`:
+
+```go
+package main
+
+func Sum(numbers []int) int {
+	total := 0
+
+	for _, number := range numbers {
+		total += number
+	}
+
+	return total
+}
+```
+
+Create `sum_test.go`:
+
+```go
+package main
+
+import "testing"
+
+func TestSum(t *testing.T) {
+	tests := []struct {
+		name    string
+		numbers []int
+		want    int
+	}{
+		{
+			name:    "non-empty slice",
+			numbers: []int{1, 2, 3},
+			want:    6,
+		},
+		{
+			name:    "empty slice",
+			numbers: []int{},
+			want:    0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Sum(tt.numbers)
+
+			if got != tt.want {
+				t.Fatalf("expected %d, got %d", tt.want, got)
+			}
+		})
+	}
+}
+```
+
+Run each coverage mode:
+
+```bash
+go test -covermode=set -cover
+```
+
+```bash
+go test -covermode=count -coverprofile=count.out
+```
+
+```bash
+go test -covermode=atomic -coverprofile=atomic.out
+```
+
+All three commands execute the same tests. The difference is how Go records statement execution: `set` records whether statements ran, while `count` and `atomic` record execution counts, with `atomic` providing concurrency-safe counting.
+
+---
+
+## Summary
+
+- Code coverage measures how much executable code your tests run.
+- Statement coverage indicates whether executable statements were reached.
+- Use `go test -cover` to display package coverage.
+- Use `go test -coverprofile=coverage.out` to generate a coverage profile.
+- Use `go tool cover -func=coverage.out` to inspect function-level coverage.
+- Use `go tool cover -html=coverage.out` to view a visual HTML report.
+- The `set` mode records whether a statement executed, `count` records execution counts, and `atomic` provides concurrency-safe counting.
+- Coverage reports help identify untested branches, functions, and error paths.
+- 100% coverage does not guarantee correct or secure code.
+- Focus on meaningful tests that verify expected behavior.
+- Treat coverage as a guide for improving tests, not a percentage you must achieve.
+- Include coverage checks in CI to monitor testing progress across your Go project.

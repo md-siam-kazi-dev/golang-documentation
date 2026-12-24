@@ -1,36 +1,1204 @@
 ---
 title: "Test Packages"
-description: "Learn about test packages in Go."
+description: "Learn when to write tests in the same Go package or an external test package, and how to use examples and TestMain."
 order: 4
 section: "Go - Testing"
-slug: "test-packages"
 ---
 
-## Overview
+Think about inspecting a machine. Sometimes you open its cover and examine the internal gears because you need to understand exactly how it works. Other times, you use only the buttons and controls that a customer is allowed to touch, because you want to know whether the machine behaves correctly from the outside.
 
-Test Packages fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Go supports both styles of testing through test packages. You can write tests in the same package as the code, or place them in a separate external test package that imports the package being tested. The choice affects which identifiers your tests can access and what kind of confidence your tests provide.
 
-## Key Concepts
+Go also provides example functions that can be checked by `go test`, and a `TestMain` function for package-level test setup and teardown. This lesson explains how these tools fit together and when each approach is useful.
 
-- Understand the core idea behind test packages.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is a Test Package?
+
+A Go package is a collection of source files that share one package name and are built together. Test files use the same package system, but Go gives files ending in `_test.go` special treatment when running tests.
+
+A test package is the package context in which your test code is compiled. The package declaration at the top of a test file determines whether the test is part of the package being tested or an external package that imports it.
+
+### A simple package example
+
+Imagine that your project contains a package named `calculator`. Its directory contains a source file named `calculator.go`.
+
+**File: `calculator.go`**
 
 ```go
-package main
+package calculator
 
-import "fmt"
+func Add(a, b int) int {
+    return a + b
+}
 
-func main() {
-	fmt.Println("Hello from Test Packages")
+func multiply(a, b int) int {
+    return a * b
 }
 ```
 
-## Next Steps
+The package contains two functions. `Add` begins with an uppercase letter, so it is exported and can be called by code in another package. `multiply` begins with a lowercase letter, so it is unexported and can be called only from within the `calculator` package.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying test packages to a small project.
+The difference between exported and unexported identifiers is important when choosing a test package. A test in the same package can access both functions, while an external test package can access only exported identifiers.
+
+### Test files belong beside package code
+
+A common Go convention is to put test files in the same directory as the source files they test. For example, `calculator_test.go` can sit beside `calculator.go`.
+
+The `_test.go` suffix tells the Go tool that the file contains test code. The file is included when you run commands such as `go test`, but it is not part of the normal package build used by commands such as `go build`.
+
+### Test package names
+
+For a package named `calculator`, a test file can begin with either of these declarations:
+
+```go
+package calculator
+```
+
+or:
+
+```go
+package calculator_test
+```
+
+The first is a same-package test. The second is an external test package.
+
+The suffix `_test` in the package declaration is a convention that identifies the external test package. It does not mean the directory is renamed or that the production package itself has changed its name.
+
+---
+
+## 2. Same-Package Tests
+
+A same-package test uses the exact package name used by the production source files. If the source package is `calculator`, the test file also declares `package calculator`.
+
+This arrangement gives the test direct access to exported and unexported identifiers in that package. It is useful when you need to test internal behavior that cannot be reached through the public API.
+
+### Example of a same-package test
+
+The following test checks both `Add` and the unexported `multiply` function.
+
+**File: `calculator_test.go`**
+
+```go
+package calculator
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+    got := Add(2, 3)
+    want := 5
+
+    if got != want {
+        t.Errorf("Add(2, 3) = %d; want %d", got, want)
+    }
+}
+
+func TestMultiply(t *testing.T) {
+    got := multiply(3, 4)
+    want := 12
+
+    if got != want {
+        t.Errorf("multiply(3, 4) = %d; want %d", got, want)
+    }
+}
+```
+
+The test can call `multiply` even though it is unexported. The test code is compiled as part of the `calculator` package's test build, so it has access to the package's internal identifiers.
+
+### Run the same-package tests
+
+Assume the directory has a `go.mod` file with the module path `example.com/calculator`. Run the tests from that directory.
+
+```text
+go test -v
+```
+
+Example output:
+
+```text
+=== RUN   TestAdd
+--- PASS: TestAdd (0.00s)
+=== RUN   TestMultiply
+--- PASS: TestMultiply (0.00s)
+PASS
+ok      example.com/calculator    0.003s
+```
+
+The exact elapsed time and module path can differ on your machine. The important part is that both test functions pass.
+
+### Benefits of same-package tests
+
+Same-package tests are helpful when the behavior you need to verify is closely connected to package internals. For example, a package may have a parser helper, a normalization function, or an internal data structure that is difficult to exercise through the public API alone.
+
+They also make it possible to inspect unexported state during tests. This can be useful for verifying internal invariants, although tests should avoid becoming so dependent on implementation details that ordinary refactoring becomes difficult.
+
+### A caution about internal access
+
+Access to unexported identifiers is powerful, but it can make tests tightly coupled to the current implementation. If a test checks every private helper directly, changing the internal design may require rewriting many tests even when the public behavior remains correct.
+
+Use same-package tests when internal access gives meaningful value. Do not use it automatically for every test just because it is available.
+
+---
+
+## 3. External Test Packages
+
+An external test package uses a package name formed by adding `_test` to the production package name. For the `calculator` package, the external test file declares `package calculator_test`.
+
+External tests import the production package just like an ordinary consumer would. They can call exported identifiers, but they cannot directly access unexported functions, variables, types, or fields.
+
+### Write an external test
+
+Here is an external test for the exported `Add` function.
+
+**File: `calculator_external_test.go`**
+
+```go
+package calculator_test
+
+import (
+    "testing"
+
+    "example.com/calculator"
+)
+
+func TestAdd(t *testing.T) {
+    got := calculator.Add(2, 3)
+    want := 5
+
+    if got != want {
+        t.Errorf("Add(2, 3) = %d; want %d", got, want)
+    }
+}
+```
+
+Notice that the test imports `example.com/calculator`. The import path must match the module path and package location in your own project.
+
+The call uses `calculator.Add` because the package is imported under the name `calculator`. This is the same style that another application would use when importing the package.
+
+### Why can it not call multiply?
+
+The external test package is a different package. It cannot call `calculator.multiply` because that function is unexported.
+
+If you try to add this line:
+
+```go
+got := calculator.multiply(3, 4)
+```
+
+the test will fail to compile because `multiply` is not exported. This is expected behavior, not a testing limitation or a bug in Go.
+
+### Run external tests
+
+```text
+go test -v
+```
+
+Example output:
+
+```text
+=== RUN   TestAdd
+--- PASS: TestAdd (0.00s)
+PASS
+ok      example.com/calculator    0.003s
+```
+
+The external test still runs as part of the package's test command. It simply has a different package identity and a different set of accessible identifiers.
+
+### Same directory, separate package context
+
+An external test file normally remains in the same directory as the production package. You do not need to create a separate directory just to use `package calculator_test`.
+
+The Go tool handles the external test package when it builds the test binary. The production package is imported by the external test code, allowing the test to exercise the public API.
+
+---
+
+## 4. White-Box and Black-Box Testing
+
+The choice between same-package and external tests is closely related to two testing ideas: white-box testing and black-box testing. These terms describe how much the test knows about the implementation being tested.
+
+### White-box testing
+
+White-box testing means that the test has knowledge of the internal implementation. It may inspect private state, call internal helpers, or check details that are not exposed through the public API.
+
+Same-package tests make white-box testing possible because they can access unexported identifiers. This can be useful for complicated internal logic, but it can also make tests sensitive to implementation changes.
+
+### Black-box testing
+
+Black-box testing treats the package as a component whose internal details are hidden. The test supplies inputs through the public API and checks the observable results.
+
+External test packages encourage this style because they can use only exported identifiers. They help answer an important question: can a real caller use this package successfully without depending on its private implementation?
+
+### Compare the two approaches
+
+Consider a package that validates and stores a username. It might expose a public constructor and a method, while keeping its internal field private.
+
+**File: `user.go`**
+
+```go
+package user
+
+import "errors"
+
+type User struct {
+    username string
+}
+
+func New(username string) (*User, error) {
+    if username == "" {
+        return nil, errors.New("username cannot be empty")
+    }
+
+    return &User{username: username}, nil
+}
+
+func (u *User) Username() string {
+    return u.username
+}
+```
+
+A black-box test can construct a user and check the value returned by the public method.
+
+**File: `user_external_test.go`**
+
+```go
+package user_test
+
+import (
+    "testing"
+
+    "example.com/user"
+)
+
+func TestNew(t *testing.T) {
+    got, err := user.New("siam")
+    if err != nil {
+        t.Fatalf("New returned an error: %v", err)
+    }
+
+    if got.Username() != "siam" {
+        t.Errorf("Username() = %q; want %q",
+            got.Username(), "siam")
+    }
+}
+```
+
+This test does not inspect the private `username` field. It checks the behavior that a package user can observe.
+
+### When white-box testing is right
+
+Use same-package tests when internal behavior itself needs direct verification. Examples include testing a complicated private parser, checking a package invariant, or validating an internal helper that would be difficult to reach through the public API.
+
+Keep these tests focused. If a test only passes because a private field has a particular name or a helper is implemented in a particular way, consider whether the test is protecting a real requirement or merely duplicating implementation details.
+
+### When black-box testing is right
+
+Use external tests when you want to verify the package as a caller experiences it. This is especially valuable for libraries, reusable modules, and packages with a clear public API.
+
+External tests help prevent accidental reliance on private implementation details. They also demonstrate how the package is intended to be imported and used by another package.
+
+### You can use both
+
+A package does not have to choose only one test style. It can contain same-package tests for selected internal behavior and external tests for public API behavior.
+
+For example, `calculator_internal_test.go` can declare `package calculator`, while `calculator_external_test.go` declares `package calculator_test`. Both files can exist in the same directory and run with the same `go test` command.
+
+Use each style for a clear purpose rather than duplicating every test in both packages.
+
+---
+
+## 5. Test the Public API
+
+The public API is the set of exported names that another package can use. It includes exported functions, types, methods, constants, and variables.
+
+Testing the public API means checking the package through those exported names rather than reaching into private implementation details. This is a strong way to verify that the package is usable by the applications and developers that depend on it.
+
+### A public API example
+
+Suppose a package provides a small temperature conversion API.
+
+**File: `temperature.go`**
+
+```go
+package temperature
+
+func CelsiusToFahrenheit(c float64) float64 {
+    return c*9/5 + 32
+}
+```
+
+An external test can import the package and call the exported function.
+
+**File: `temperature_test.go`**
+
+```go
+package temperature_test
+
+import (
+    "testing"
+
+    "example.com/temperature"
+)
+
+func TestCelsiusToFahrenheit(t *testing.T) {
+    got := temperature.CelsiusToFahrenheit(0)
+    want := 32.0
+
+    if got != want {
+        t.Errorf("CelsiusToFahrenheit(0) = %v; want %v",
+            got, want)
+    }
+}
+```
+
+This test confirms that a caller can import the package and use its public conversion function. It does not need to know how the conversion is calculated internally.
+
+### Test observable behavior
+
+When testing a public API, focus on the results and effects visible to callers. That may include returned values, returned errors, documented state changes, or output written to an interface.
+
+Avoid asserting private details that callers cannot observe. For example, if the package changes from a map to a slice internally but its public behavior stays the same, a good black-box test should continue to pass.
+
+### Public API tests as usage examples
+
+External tests also provide useful examples of how to import and call your package. A new developer can read the test and see the supported way to create values, call methods, and handle errors.
+
+This does not mean every test should be written as a tutorial. Keep tests focused on behavior, but prefer realistic public usage when that makes the test easier to understand.
+
+### What if the public API is too small to test a detail?
+
+Sometimes a package has internal behavior that cannot be isolated through its public API. You can add a same-package test for that internal detail while keeping most tests external.
+
+Do not export a private helper only to make it easier to test unless exposing it is also a good API design decision. The public API should represent functionality intended for package users, not simply accommodate test access.
+
+---
+
+## 6. Avoid Import Cycles with External Test Packages
+
+An import cycle occurs when packages depend on each other in a loop. Go does not allow import cycles in ordinary package builds.
+
+External test packages can help avoid one common testing cycle. This situation can occur when a test written inside a package imports another package that itself imports the package under test.
+
+### Understand the cycle
+
+Imagine package `alpha` imports package `beta` in its production code. The `beta` package imports `alpha` to use one of its public functions.
+
+That dependency arrangement would already create a cycle if both imports are in production code. A different situation can occur when a same-package test for `alpha` imports `beta`, while `beta` imports `alpha`.
+
+The test build then has a dependency path from `alpha` to `beta` and back to `alpha`. The cycle prevents the test package from compiling.
+
+### Use an external test package when appropriate
+
+An external test package is separate from the package being tested. It imports the production package as a dependency, rather than adding its test code directly to the production package's test compilation context.
+
+This can remove the test-only dependency edge that caused the cycle. The external test package can import both `alpha` and `beta`, then test the public API of `alpha` from outside.
+
+### A conceptual dependency example
+
+Suppose the production package is named `alpha`, and it imports `beta`.
+
+**File: `alpha.go`**
+
+```go
+package alpha
+
+import "example.com/beta"
+
+func Value() int {
+    return beta.Number()
+}
+```
+
+The `beta` package may independently use the public API of `alpha` in a larger application design, but a direct production dependency in both directions would be an invalid cycle. The important lesson is to keep the production dependency graph acyclic before considering test packages.
+
+When the cycle is introduced only by test code, moving that test to `package alpha_test` can keep the test code outside the `alpha` package. It can then import the public API and any other package it needs without creating the same internal test dependency.
+
+### Do not use external packages as a cycle workaround for every design problem
+
+An external test package does not make a real production import cycle valid. It only changes the package context of test code.
+
+If two production packages need each other, reconsider the design. You may be able to move shared types or behavior into a third package, invert a dependency through an interface, or reorganize responsibilities.
+
+### Practical rule
+
+Use `package name_test` when the test should behave like an external consumer or when a test-only import would otherwise create a cycle. If you need unexported access and the test has a cycle, first consider whether the test can be redesigned around the public API.
+
+---
+
+## 7. Example Functions and Output Comments
+
+Go supports example functions in test files. An example is executable documentation: it shows how to use a package, function, type, or method, and `go test` can run it to verify the displayed output.
+
+Example functions are useful because documentation can become outdated. When an example is compiled and checked as part of the test suite, a change that breaks the example or changes its output can cause the test to fail.
+
+### Write a basic example
+
+An example function name begins with `Example` followed by the name of the item being demonstrated. For example, `ExampleAdd` documents the `Add` function.
+
+**File: `example_test.go`**
+
+```go
+package calculator
+
+func ExampleAdd() {
+    result := Add(2, 3)
+    println(result)
+
+    // Output:
+    // 5
+}
+```
+
+The comment beginning with `Output:` tells the Go testing tool what output to expect. The example passes when the actual output matches the expected output.
+
+For ordinary Go examples, prefer `fmt.Println` over the built-in `println`. The built-in function is primarily intended for debugging and is not a general-purpose formatting API.
+
+Here is the recommended version.
+
+**File: `example_test.go`**
+
+```go
+package calculator
+
+import "fmt"
+
+func ExampleAdd() {
+    result := Add(2, 3)
+    fmt.Println(result)
+
+    // Output:
+    // 5
+}
+```
+
+### Run the example
+
+```text
+go test -v
+```
+
+Example output:
+
+```text
+=== RUN   ExampleAdd
+--- PASS: ExampleAdd (0.00s)
+PASS
+ok      example.com/calculator    0.003s
+```
+
+The exact display can include other tests in the package. The important point is that the example is executed and its output is checked.
+
+### Output comments are assertions
+
+The expected output is not merely a comment for the reader. The `go test` command compares the program's output with the lines after `// Output:`.
+
+If the function prints `6` but the expected output says `5`, the example fails. This makes examples useful as small documentation tests.
+
+### Example naming patterns
+
+The example function name determines what documentation item it is associated with. Common patterns include:
+
+- `ExampleAdd` for a function named `Add`.
+- `ExampleCalculator` for a type named `Calculator`.
+- `ExampleCalculator_Add` for a method named `Add` on `Calculator`.
+- `Example` for a package-level example.
+
+For examples associated with a package, the package name and comment placement help Go connect the example with the right documentation item. Keep names aligned with the item being demonstrated.
+
+### Use examples to teach normal usage
+
+Examples should show realistic, small pieces of usage. They are especially valuable for packages that other developers import, because a developer can see a working call without reading a long explanation.
+
+Keep each example focused on one idea. A short example that demonstrates a constructor or common method is usually more useful than a large program with many unrelated operations.
+
+### Examples without output
+
+Some examples are intended to demonstrate code structure or usage without producing output. Such examples can omit an `Output:` comment, but they are not checked in the same way as output examples.
+
+When you want `go test` to verify exact printed output, include the `// Output:` comment. Ensure that the example actually prints the expected lines.
+
+---
+
+## 8. Use TestMain for Package-Level Setup and Teardown
+
+Most tests should set up the data they need inside the test itself. However, sometimes a package needs setup that should happen once before all its tests, or cleanup that should happen once after all its tests.
+
+Go provides the special function `TestMain` for this purpose. It receives a `*testing.M`, which represents the test runner, and gives your code a place to perform package-level setup and teardown.
+
+### The basic TestMain pattern
+
+A `TestMain` function has this signature:
+
+```go
+func TestMain(m *testing.M)
+```
+
+The `m.Run` method runs the tests and examples in the package. It returns an integer exit code, which you should pass to `os.Exit` after performing any required cleanup.
+
+**File: `main_test.go`**
+
+```go
+package calculator
+
+import (
+    "fmt"
+    "os"
+    "testing"
+)
+
+func TestMain(m *testing.M) {
+    fmt.Println("setting up package tests")
+
+    code := m.Run()
+
+    fmt.Println("cleaning up package tests")
+
+    os.Exit(code)
+}
+```
+
+The setup code runs before `m.Run`. The cleanup code runs after `m.Run` returns, and `os.Exit` exits the test process with the test runner's result.
+
+### Why os.Exit is used
+
+The `os.Exit` function terminates the program with the supplied status code. A status code of zero indicates success, while a non-zero code indicates failure.
+
+Calling `os.Exit(m.Run())` directly is a common minimal pattern. When cleanup is needed, store the result of `m.Run`, perform cleanup, and then call `os.Exit` with the stored result.
+
+Do not call `os.Exit` before cleanup. Once the process exits, ordinary deferred functions do not run, so cleanup placed in a deferred function around `os.Exit` will not behave as many beginners expect.
+
+### A runnable setup and teardown example
+
+The following package contains a test and a `TestMain` function. The setup and teardown messages make the order visible.
+
+**File: `calculator.go`**
+
+```go
+package calculator
+
+func Add(a, b int) int {
+    return a + b
+}
+```
+
+**File: `calculator_test.go`**
+
+```go
+package calculator
+
+import (
+    "fmt"
+    "os"
+    "testing"
+)
+
+func TestMain(m *testing.M) {
+    fmt.Println("setup")
+
+    code := m.Run()
+
+    fmt.Println("teardown")
+
+    os.Exit(code)
+}
+
+func TestAdd(t *testing.T) {
+    if got := Add(2, 3); got != 5 {
+        t.Errorf("Add(2, 3) = %d; want 5", got)
+    }
+}
+```
+
+Run the tests with verbose output.
+
+```text
+go test -v
+```
+
+Example output:
+
+```text
+setup
+=== RUN   TestAdd
+--- PASS: TestAdd (0.00s)
+PASS
+teardown
+ok      example.com/calculator    0.003s
+```
+
+The exact order of the final package status line may vary in presentation, but the setup occurs before the tests and teardown occurs after `m.Run` completes.
+
+### Use TestMain sparingly
+
+`TestMain` is package-level, not a replacement for setup inside every test. If only one test needs a temporary directory or a particular input value, create that resource inside that test and clean it up there.
+
+Use `TestMain` when a resource genuinely needs to be initialized once for the package. Examples may include preparing a shared test fixture or starting a local test service that all package tests use.
+
+### TestMain with cleanup
+
+A more realistic pattern can use a helper function for setup and cleanup. The following example creates a temporary directory once for the package and makes its path available to tests.
+
+**File: `main_test.go`**
+
+```go
+package storage
+
+import (
+    "os"
+    "testing"
+)
+
+var testDirectory string
+
+func TestMain(m *testing.M) {
+    directory, err := os.MkdirTemp("", "storage-tests-*")
+    if err != nil {
+        os.Exit(1)
+    }
+
+    testDirectory = directory
+
+    code := m.Run()
+
+    cleanupErr := os.RemoveAll(testDirectory)
+    if cleanupErr != nil {
+        code = 1
+    }
+
+    os.Exit(code)
+}
+```
+
+`os.MkdirTemp` creates a temporary directory and returns its path. `os.RemoveAll` removes the directory and its contents after the tests finish.
+
+The variable `testDirectory` is package-level test state. Tests in the same package can use it, but external test packages cannot access it unless the package exposes it through its public API.
+
+### Be careful with shared test state
+
+Package-level setup can make tests depend on shared resources. If one test changes a shared file or variable, another test may observe that change and fail unexpectedly.
+
+Keep shared fixtures stable where possible. If tests need independent mutable data, create a fresh copy for each test rather than allowing every test to modify the same object.
+
+---
+
+## 9. Common Mistakes
+
+Choosing a test package is not only a naming decision. It affects visibility, dependencies, and how closely the tests resemble real callers. The following mistakes are worth avoiding.
+
+### Mistake 1: Trying to access an unexported name externally
+
+**Wrong:**
+
+```go
+package calculator_test
+
+import (
+    "testing"
+
+    "example.com/calculator"
+)
+
+func TestMultiply(t *testing.T) {
+    got := calculator.multiply(2, 3)
+    if got != 6 {
+        t.Fatal("wrong result")
+    }
+}
+```
+
+The external package cannot access `multiply` because it is unexported. The test will fail to compile.
+
+**Right, when testing the public API:**
+
+```go
+package calculator_test
+
+import (
+    "testing"
+
+    "example.com/calculator"
+)
+
+func TestAdd(t *testing.T) {
+    got := calculator.Add(2, 3)
+    if got != 5 {
+        t.Fatalf("Add(2, 3) = %d; want 5", got)
+    }
+}
+```
+
+Use exported identifiers from an external test package. If internal access is genuinely required, consider a same-package test instead.
+
+### Mistake 2: Declaring the wrong package name
+
+**Wrong:**
+
+```go
+// Production file declares package calculator.
+package calculator
+
+// External test file also declares package calculator.
+```
+
+This is not an external test package. The test file belongs to the same package context as the production code.
+
+**Right, for an external test:**
+
+```go
+// Production file.
+package calculator
+```
+
+```go
+// External test file.
+package calculator_test
+```
+
+The external test package uses the production package name followed by `_test`. Make the choice intentionally and keep the declaration consistent within each file.
+
+### Mistake 3: Forgetting to import the package externally
+
+**Wrong:**
+
+```go
+package calculator_test
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+    got := Add(2, 3)
+    if got != 5 {
+        t.Fatal("wrong result")
+    }
+}
+```
+
+The external package does not automatically have the production package's identifiers in its namespace. Calling `Add` without a package qualifier will fail unless the test defines its own `Add`.
+
+**Right:**
+
+```go
+package calculator_test
+
+import (
+    "testing"
+
+    "example.com/calculator"
+)
+
+func TestAdd(t *testing.T) {
+    got := calculator.Add(2, 3)
+    if got != 5 {
+        t.Fatal("wrong result")
+    }
+}
+```
+
+Import the package and qualify its exported names. Replace the example import path with the actual module path used by your project.
+
+### Mistake 4: Assuming external tests solve production import cycles
+
+**Wrong idea:**
+
+```text
+package alpha imports package beta
+package beta imports package alpha
+```
+
+Changing a test file to `package alpha_test` does not make this production dependency cycle valid. Go still rejects a cycle between production packages.
+
+**Right approach:**
+
+```text
+package alpha imports package shared
+package beta imports package shared
+```
+
+Move genuinely shared types or behavior into a third package when that makes architectural sense. External test packages can help with test-only cycles, but they cannot repair a cycle in the production dependency graph.
+
+### Mistake 5: Testing private details when the public behavior is enough
+
+**Wrong:**
+
+```go
+package user
+
+import "testing"
+
+func TestNew(t *testing.T) {
+    got, err := New("siam")
+    if err != nil {
+        t.Fatal(err)
+    }
+
+    if got.username != "siam" {
+        t.Fatal("unexpected internal field")
+    }
+}
+```
+
+This test checks a private field even though the package already provides a public `Username` method. It ties the test to the internal field name and representation.
+
+**Right, for public behavior:**
+
+```go
+package user_test
+
+import (
+    "testing"
+
+    "example.com/user"
+)
+
+func TestNew(t *testing.T) {
+    got, err := user.New("siam")
+    if err != nil {
+        t.Fatal(err)
+    }
+
+    if got.Username() != "siam" {
+        t.Fatalf("Username() = %q; want %q",
+            got.Username(), "siam")
+    }
+}
+```
+
+Test the observable behavior when that is what matters. Keep private implementation tests for internal rules that genuinely need direct verification.
+
+### Mistake 6: Writing an example without matching output
+
+**Wrong:**
+
+```go
+func ExampleAdd() {
+    fmt.Println(Add(2, 3))
+
+    // Output:
+    // 6
+}
+```
+
+The function prints `5`, but the expected output says `6`. The example will fail because the output comment is checked.
+
+**Right:**
+
+```go
+func ExampleAdd() {
+    fmt.Println(Add(2, 3))
+
+    // Output:
+    // 5
+}
+```
+
+Treat the output comment as an assertion. Update it whenever the intended documented output changes, and do not write expected output that the example does not actually produce.
+
+### Mistake 7: Forgetting to call m.Run in TestMain
+
+**Wrong:**
+
+```go
+func TestMain(m *testing.M) {
+    setup()
+    os.Exit(0)
+}
+```
+
+This function exits successfully without running the package's tests. The command may appear successful even though the tests were never executed.
+
+**Right:**
+
+```go
+func TestMain(m *testing.M) {
+    setup()
+
+    code := m.Run()
+
+    cleanup()
+    os.Exit(code)
+}
+```
+
+Call `m.Run` to execute tests and examples. Preserve its exit code so that failures are reported to the shell and automation tools.
+
+### Mistake 8: Putting cleanup after os.Exit
+
+**Wrong:**
+
+```go
+func TestMain(m *testing.M) {
+    code := m.Run()
+    os.Exit(code)
+
+    cleanup()
+}
+```
+
+The call to `os.Exit` terminates the process immediately. The cleanup statement is unreachable and will never run.
+
+**Right:**
+
+```go
+func TestMain(m *testing.M) {
+    code := m.Run()
+
+    cleanup()
+
+    os.Exit(code)
+}
+```
+
+Perform cleanup before exiting. If cleanup itself can fail, decide how that failure should affect the final exit code.
+
+---
+
+## 10. Practice Exercises
+
+Complete these exercises to practise choosing a test package and using Go's package-level testing features. Use separate directories or modules if you want to keep the examples isolated.
+
+Run `go test -v` from the relevant package directory after writing each exercise. The expected output shown in the solutions is illustrative; module paths and timings will differ.
+
+### Exercise 1: Write same-package and external tests
+
+Create a package named `greeting` with an exported function named `Hello` and an unexported helper named `formatName`.
+
+The `Hello` function should return a greeting string. The helper should normalize a name by trimming surrounding spaces.
+
+Write one same-package test that directly checks `formatName`. Then write one external test that imports the package and checks `Hello` through the public API.
+
+Your tests should demonstrate why same-package tests can access private helpers while external tests cannot.
+
+### Exercise 2: Create an executable example
+
+Create a package named `counter` with an exported function named `Double` that returns twice an integer.
+
+Write an example function named `ExampleDouble`. Use `fmt.Println` to print the result for an input of `4`, and include an `// Output:` comment with the expected result.
+
+Run `go test -v` and confirm that the example is executed.
+
+### Exercise 3: Add TestMain setup and teardown
+
+Create a package named `config` with a test file that defines `TestMain`.
+
+In `TestMain`, print a setup message, call `m.Run`, print a teardown message, and exit using the code returned by `m.Run`. Add a simple test that passes.
+
+Run `go test -v` and observe that setup happens before the test and teardown happens after it.
+
+### Solutions
+
+The following implementations are complete examples. Try to write your own versions before comparing them with the solutions.
+
+#### Solution 1: Same-package and external tests
+
+For a real module, initialize the directory with `go mod init example.com/greeting`. The import path used by the external test must match the module path.
+
+**File: `greeting.go`**
+
+```go
+package greeting
+
+import "strings"
+
+func formatName(name string) string {
+    return strings.TrimSpace(name)
+}
+
+func Hello(name string) string {
+    cleanName := formatName(name)
+    if cleanName == "" {
+        return "Hello, guest!"
+    }
+
+    return "Hello, " + cleanName + "!"
+}
+```
+
+**File: `greeting_internal_test.go`**
+
+```go
+package greeting
+
+import "testing"
+
+func TestFormatName(t *testing.T) {
+    got := formatName("  Siam  ")
+    want := "Siam"
+
+    if got != want {
+        t.Errorf("formatName() = %q; want %q", got, want)
+    }
+}
+```
+
+This test declares `package greeting`, so it can call the unexported helper directly. It verifies the helper's trimming behavior without going through `Hello`.
+
+**File: `greeting_external_test.go`**
+
+```go
+package greeting_test
+
+import (
+    "testing"
+
+    "example.com/greeting"
+)
+
+func TestHello(t *testing.T) {
+    got := greeting.Hello("Siam")
+    want := "Hello, Siam!"
+
+    if got != want {
+        t.Errorf("Hello() = %q; want %q", got, want)
+    }
+}
+```
+
+This test declares `package greeting_test` and imports the package. It verifies the public behavior of `Hello` in the same way an external application would use it.
+
+Run both test files with:
+
+```text
+go test -v
+```
+
+Example output:
+
+```text
+=== RUN   TestFormatName
+--- PASS: TestFormatName (0.00s)
+=== RUN   TestHello
+--- PASS: TestHello (0.00s)
+PASS
+ok      example.com/greeting    0.003s
+```
+
+Both tests run as part of the package test command, even though they use different package declarations. The internal test has access to `formatName`, while the external test uses only `Hello`.
+
+#### Solution 2: Executable example
+
+Initialize a module with the path `example.com/counter`, then add the following files.
+
+**File: `counter.go`**
+
+```go
+package counter
+
+func Double(value int) int {
+    return value * 2
+}
+```
+
+**File: `counter_test.go`**
+
+```go
+package counter
+
+import "fmt"
+
+func ExampleDouble() {
+    result := Double(4)
+    fmt.Println(result)
+
+    // Output:
+    // 8
+}
+```
+
+The example calls the exported function and prints its result. The output comment tells Go what the example should print.
+
+Run:
+
+```text
+go test -v
+```
+
+Example output:
+
+```text
+=== RUN   ExampleDouble
+--- PASS: ExampleDouble (0.00s)
+PASS
+ok      example.com/counter    0.003s
+```
+
+If the function later returns a different value for the same input, the example test will fail until the implementation or documented expected output is corrected.
+
+#### Solution 3: TestMain setup and teardown
+
+Initialize a module with the path `example.com/config`, then add the following files.
+
+**File: `config.go`**
+
+```go
+package config
+
+func IsEnabled(value bool) bool {
+    return value
+}
+```
+
+**File: `config_test.go`**
+
+```go
+package config
+
+import (
+    "fmt"
+    "os"
+    "testing"
+)
+
+func TestMain(m *testing.M) {
+    fmt.Println("setup")
+
+    code := m.Run()
+
+    fmt.Println("teardown")
+
+    os.Exit(code)
+}
+
+func TestIsEnabled(t *testing.T) {
+    if !IsEnabled(true) {
+        t.Error("IsEnabled(true) = false; want true")
+    }
+}
+```
+
+The setup message is printed before `m.Run` begins. The test runner executes `TestIsEnabled`, then returns its exit code, after which the teardown message is printed.
+
+Run:
+
+```text
+go test -v
+```
+
+Example output:
+
+```text
+setup
+=== RUN   TestIsEnabled
+--- PASS: TestIsEnabled (0.00s)
+PASS
+teardown
+ok      example.com/config    0.003s
+```
+
+The output demonstrates the lifecycle of `TestMain`. In a real package, replace the printed messages with actual setup and cleanup work only when that work needs to happen once for the package.
+
+---
+
+## Summary
+
+- A Go test file uses a package declaration that determines whether it is a same-package test or an external test package.
+- Same-package tests declare the production package name and can access both exported and unexported identifiers.
+- External test packages use the production package name followed by `_test` and import the package they test.
+- White-box tests know about internal implementation details, while black-box tests verify behavior through the public API.
+- Use same-package tests when direct access to internal helpers or state provides meaningful testing value.
+- Use external tests when you want to verify how real callers import and use the package.
+- A package can use both same-package and external tests in the same directory.
+- External test packages can avoid some test-only import cycles, but they cannot fix cycles between production packages.
+- Example functions use names beginning with `Example` and can document functions, types, methods, or packages.
+- An `// Output:` comment defines the expected output that `go test` checks.
+- `TestMain(m *testing.M)` provides package-level setup and teardown around the test run.
+- Call `m.Run`, perform cleanup before exiting, and pass its exit code to `os.Exit`.
+- Prefer tests that verify stable behavior over tests that depend unnecessarily on private implementation details.

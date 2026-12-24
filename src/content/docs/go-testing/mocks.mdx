@@ -1,38 +1,1875 @@
 ---
 title: "Mocks"
-description: "Learn about mocks in Go."
+description: "Learn how to replace real dependencies with test doubles using small interfaces, hand-written fakes, and dependency injection."
 order: 7
 section: "Go - Testing"
-slug: "mocks"
 ---
 
-Mocks is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are testing a restaurant's ordering system. You want to check whether an order is calculated correctly, but the real kitchen is busy, the payment service requires a network connection, and the email system sends actual messages.
 
-## Overview
+You do not need to involve the entire restaurant every time you test the calculation. You can replace the kitchen, payment service, and email system with simple test versions that behave predictably.
 
-Mocks fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+This is the basic idea behind mocks and other test doubles. In Go, small interfaces and dependency injection make it possible to replace real dependencies with lightweight implementations during tests.
 
-## Key Concepts
+You will learn how to design code that is easy to test, create hand-written fakes and mocks, record calls, simulate errors, and avoid making tests unnecessarily complicated.
 
-- Understand the core idea behind mocks.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Why Dependencies Make Unit Tests Difficult
+
+A dependency is something your code needs to perform its job.
+
+For example, an order service may depend on:
+
+- A database to save orders.
+- An external API to check product availability.
+- A clock to determine the current time.
+- An email service to send confirmation messages.
+
+These dependencies are normal in real applications. However, they can make unit testing difficult.
+
+A unit test should ideally test one small piece of behavior without requiring the entire application or external infrastructure.
+
+### Example: A Service With a Database Dependency
+
+Imagine an application that registers users.
+
+The service needs to save a new user in a database.
+
+A simple implementation might look like this:
+
+**File: `user.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"database/sql"
+	"fmt"
+)
 
-func main() {
-	fmt.Println("Hello from Mocks")
+type User struct {
+	ID    int
+	Name  string
+	Email string
+}
+
+type UserService struct {
+	db *sql.DB
+}
+
+func NewUserService(db *sql.DB) *UserService {
+	return &UserService{
+		db: db,
+	}
+}
+
+func (s *UserService) CreateUser(user User) error {
+	query := `
+		INSERT INTO users (name, email)
+		VALUES ($1, $2)
+	`
+
+	_, err := s.db.Exec(query, user.Name, user.Email)
+
+	if err != nil {
+		return fmt.Errorf("creating user: %w", err)
+	}
+
+	return nil
 }
 ```
 
-## Next Steps
+This code directly depends on `*sql.DB`.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying mocks to a small project.
+To test `CreateUser`, you may need a database connection, a test database, and a suitable table structure.
+
+That may be appropriate for an integration test, but it is unnecessary when you only want to test whether the service correctly handles a successful save or a database failure.
+
+### Other Common Dependencies
+
+#### External APIs
+
+A service may call a payment provider or another HTTP API. Real requests can fail because of network problems, authentication, rate limits, or unavailable services.
+
+#### Clocks
+
+A function that checks whether a subscription has expired may call `time.Now()` directly. Its behavior can become difficult to test because the current time changes.
+
+#### Email services
+
+A registration service may send a welcome email. A unit test should not send real messages to actual users.
+
+#### File systems
+
+A function may read or write files. Tests that depend on specific real files can become fragile and difficult to reproduce.
+
+### What Do Test Doubles Solve?
+
+A test double is a replacement for a real dependency.
+
+Instead of connecting to a production database, your test can use an in-memory fake repository. Instead of calling a real email provider, it can use a small implementation that records messages.
+
+This gives you several benefits:
+
+- Tests do not require external services.
+- You can simulate success and failure conditions.
+- Tests run more predictably.
+- You can inspect how your code interacts with dependencies.
+- You can isolate one unit of behavior.
+
+The important goal is not to eliminate every dependency. It is to control the dependencies that are unnecessary for the behavior being tested.
+
+---
+
+## 2. Designing With Small Interfaces
+
+Go uses interfaces to describe behavior.
+
+An interface defines a set of methods that a type must implement. A function that accepts an interface can work with any value that provides those methods.
+
+This makes interfaces useful for replacing dependencies.
+
+### Start With the Required Behavior
+
+Suppose a user service needs to save users.
+
+It does not need to know every method supported by a database connection. It only needs one operation: saving a user.
+
+Define a small interface.
+
+**File: `user.go`**
+
+```go
+package main
+
+type User struct {
+	ID    int
+	Name  string
+	Email string
+}
+
+type UserRepository interface {
+	Save(user User) error
+}
+
+type UserService struct {
+	repository UserRepository
+}
+
+func NewUserService(repository UserRepository) *UserService {
+	return &UserService{
+		repository: repository,
+	}
+}
+
+func (s *UserService) Register(user User) error {
+	if user.Name == "" {
+		return ErrInvalidName
+	}
+
+	return s.repository.Save(user)
+}
+```
+
+The service depends on `UserRepository`, not a specific database implementation.
+
+You also need to define the validation error.
+
+**File: `errors.go`**
+
+```go
+package main
+
+import "errors"
+
+var ErrInvalidName = errors.New("name is required")
+```
+
+Now any type that implements `Save(User) error` can be used by the service.
+
+A real database repository can implement the interface. A fake repository can implement it during tests.
+
+### Why Small Interfaces Are Better
+
+Consider an interface with many unrelated methods:
+
+```go
+type UserRepository interface {
+	Save(user User) error
+	FindByID(id int) (User, error)
+	FindByEmail(email string) (User, error)
+	Delete(id int) error
+	Update(user User) error
+	List() ([]User, error)
+}
+```
+
+If a particular service only needs `Save`, requiring every implementation to provide all six methods creates unnecessary work.
+
+A smaller interface is easier to implement and test.
+
+You can define interfaces around the operations a consumer actually needs.
+
+For example:
+
+```go
+type UserSaver interface {
+	Save(user User) error
+}
+```
+
+A service that only saves users can depend on `UserSaver`.
+
+This follows an important Go design principle: prefer small interfaces that describe the behavior required by the code using them.
+
+### Go Uses Implicit Interface Implementation
+
+Go does not require a type to declare that it implements an interface.
+
+If a type has all the methods required by an interface, it satisfies that interface automatically.
+
+For example:
+
+```go
+type MemoryRepository struct{}
+
+func (r *MemoryRepository) Save(user User) error {
+	return nil
+}
+```
+
+`MemoryRepository` implements `UserRepository` because it provides the required method.
+
+There is no `implements` keyword.
+
+This makes it easy to create test implementations without changing the production interface.
+
+---
+
+## 3. Fake, Stub, and Mock Explained
+
+You will often hear three terms when learning about test doubles:
+
+- Fake
+- Stub
+- Mock
+
+They are related, but they describe different testing purposes.
+
+The terminology is not used identically by every developer. In everyday Go projects, people sometimes use the word mock broadly for any replacement dependency.
+
+Understanding the general differences is more important than memorizing strict definitions.
+
+### What Is a Fake?
+
+A fake is a simplified working implementation of a dependency.
+
+For example, a real repository may store users in PostgreSQL. A fake repository may store them in a Go map.
+
+It behaves like a small working version of the real dependency, but it is not intended for production use.
+
+Example:
+
+```go
+type FakeUserRepository struct {
+	users []User
+}
+
+func (r *FakeUserRepository) Save(user User) error {
+	r.users = append(r.users, user)
+	return nil
+}
+```
+
+The fake actually stores the user in memory.
+
+This is useful when your test needs to inspect or retrieve stored data.
+
+### What Is a Stub?
+
+A stub provides predefined responses.
+
+It does not necessarily implement realistic behavior. Its main purpose is to give the code under test a predictable answer.
+
+For example:
+
+```go
+type StubClock struct {
+	currentTime time.Time
+}
+
+func (c StubClock) Now() time.Time {
+	return c.currentTime
+}
+```
+
+The test controls the returned time.
+
+A stub is useful when you want to test how your code behaves for a particular dependency response.
+
+### What Is a Mock?
+
+A mock is commonly used to verify interactions.
+
+For example, you may want to check that:
+
+- A repository's `Save` method was called.
+- An email service received the correct address.
+- A payment service was called only once.
+- A particular method received the expected arguments.
+
+A mock can record these interactions and let the test inspect them.
+
+Example:
+
+```go
+type MockEmailSender struct {
+	Calls int
+}
+
+func (m *MockEmailSender) Send(to, message string) error {
+	m.Calls++
+	return nil
+}
+```
+
+The mock records how many times the method was called.
+
+### Practical Comparison
+
+| Test double | Main purpose | Example |
+|---|---|---|
+| Fake | Provides a simplified working implementation | In-memory repository |
+| Stub | Returns predefined values | Fixed clock |
+| Mock | Records and verifies interactions | Email sender recording calls |
+
+These roles can overlap.
+
+A hand-written test double may both return a canned error and record calls. It can therefore behave like a stub and a mock at the same time.
+
+Do not worry too much about the label. Focus on what your test needs to control or verify.
+
+---
+
+## 4. Writing a Hand-Written Fake
+
+You do not need an external library to create test doubles in Go.
+
+You can implement a small interface using an ordinary struct.
+
+Let's build a fake repository for the user service.
+
+The service needs to save users, so the fake will store them in a slice.
+
+### Production Code
+
+**File: `user.go`**
+
+```go
+package main
+
+import "errors"
+
+var ErrInvalidName = errors.New("name is required")
+
+type User struct {
+	ID    int
+	Name  string
+	Email string
+}
+
+type UserRepository interface {
+	Save(user User) error
+}
+
+type UserService struct {
+	repository UserRepository
+}
+
+func NewUserService(repository UserRepository) *UserService {
+	return &UserService{
+		repository: repository,
+	}
+}
+
+func (s *UserService) Register(user User) error {
+	if user.Name == "" {
+		return ErrInvalidName
+	}
+
+	return s.repository.Save(user)
+}
+```
+
+The service does not know whether users are stored in PostgreSQL, MongoDB, or memory.
+
+It only knows about the `UserRepository` interface.
+
+### Fake Repository
+
+**File: `user_test.go`**
+
+```go
+package main
+
+import (
+	"errors"
+	"testing"
+)
+
+type FakeUserRepository struct {
+	users []User
+	err   error
+}
+
+func (r *FakeUserRepository) Save(user User) error {
+	if r.err != nil {
+		return r.err
+	}
+
+	r.users = append(r.users, user)
+
+	return nil
+}
+
+func TestUserServiceRegister(t *testing.T) {
+	repository := &FakeUserRepository{}
+
+	service := NewUserService(repository)
+
+	user := User{
+		ID:    1,
+		Name:  "Siam",
+		Email: "siam@example.com",
+	}
+
+	err := service.Register(user)
+
+	if err != nil {
+		t.Fatalf("Register returned an error: %v", err)
+	}
+
+	if len(repository.users) != 1 {
+		t.Fatalf(
+			"got %d saved users; want 1",
+			len(repository.users),
+		)
+	}
+
+	if repository.users[0].Name != "Siam" {
+		t.Errorf(
+			"got name %q; want %q",
+			repository.users[0].Name,
+			"Siam",
+		)
+	}
+}
+
+func TestUserServiceRejectsEmptyName(t *testing.T) {
+	repository := &FakeUserRepository{}
+	service := NewUserService(repository)
+
+	err := service.Register(User{
+		Email: "siam@example.com",
+	})
+
+	if !errors.Is(err, ErrInvalidName) {
+		t.Fatalf("got error %v; want ErrInvalidName", err)
+	}
+
+	if len(repository.users) != 0 {
+		t.Errorf("repository should not save an invalid user")
+	}
+}
+```
+
+Run the tests:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestUserServiceRegister
+--- PASS: TestUserServiceRegister (0.00s)
+=== RUN   TestUserServiceRejectsEmptyName
+--- PASS: TestUserServiceRejectsEmptyName (0.00s)
+PASS
+ok      example.com/mocks    0.003s
+```
+
+The fake repository stores users in memory.
+
+The first test verifies that a valid user is saved. The second verifies that an invalid user is rejected before the repository is called.
+
+### Why Is This Better Than a Real Database?
+
+The test does not need:
+
+- A database server.
+- Database credentials.
+- A users table.
+- A network connection.
+- Database cleanup between test runs.
+
+The fake is fast and predictable.
+
+It also lets you inspect the stored users directly.
+
+### When Should You Use a Fake?
+
+Use a fake when the behavior of a small dependency can be represented simply in memory.
+
+Common examples include:
+
+- An in-memory user repository.
+- A fake product inventory.
+- A fake notification service.
+- A simplified configuration store.
+- A local implementation of a small storage interface.
+
+A fake should be simple enough that you can trust its behavior.
+
+If the fake becomes almost as complicated as the real implementation, it may no longer be providing much testing value.
+
+---
+
+## 5. Recording Calls and Returning Canned Errors
+
+Sometimes you do not need a fully working fake.
+
+You only want to verify that a dependency was called correctly or simulate a particular failure.
+
+This is where a hand-written mock becomes useful.
+
+A mock can contain fields that record:
+
+- How many times a method was called.
+- Which arguments were passed.
+- What result should be returned.
+- Whether a particular operation occurred.
+
+### Example: Recording Repository Calls
+
+Create a mock repository.
+
+**File: `mock_repository_test.go`**
+
+```go
+package main
+
+import (
+	"errors"
+	"testing"
+)
+
+type MockUserRepository struct {
+	SaveCalls int
+	SavedUser User
+	SaveError error
+}
+
+func (m *MockUserRepository) Save(user User) error {
+	m.SaveCalls++
+	m.SavedUser = user
+
+	return m.SaveError
+}
+
+func TestRegisterCallsRepository(t *testing.T) {
+	repository := &MockUserRepository{}
+
+	service := NewUserService(repository)
+
+	user := User{
+		ID:    1,
+		Name:  "Siam",
+		Email: "siam@example.com",
+	}
+
+	err := service.Register(user)
+
+	if err != nil {
+		t.Fatalf("Register returned an error: %v", err)
+	}
+
+	if repository.SaveCalls != 1 {
+		t.Errorf(
+			"Save called %d times; want 1",
+			repository.SaveCalls,
+		)
+	}
+
+	if repository.SavedUser.Email != user.Email {
+		t.Errorf(
+			"saved email %q; want %q",
+			repository.SavedUser.Email,
+			user.Email,
+		)
+	}
+}
+
+func TestRegisterHandlesRepositoryError(t *testing.T) {
+	expectedErr := errors.New("database unavailable")
+
+	repository := &MockUserRepository{
+		SaveError: expectedErr,
+	}
+
+	service := NewUserService(repository)
+
+	err := service.Register(User{
+		Name:  "Siam",
+		Email: "siam@example.com",
+	})
+
+	if !errors.Is(err, expectedErr) {
+		t.Fatalf("got error %v; want %v", err, expectedErr)
+	}
+
+	if repository.SaveCalls != 1 {
+		t.Errorf(
+			"Save called %d times; want 1",
+			repository.SaveCalls,
+		)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestRegisterCallsRepository
+--- PASS: TestRegisterCallsRepository (0.00s)
+=== RUN   TestRegisterHandlesRepositoryError
+--- PASS: TestRegisterHandlesRepositoryError (0.00s)
+PASS
+ok      example.com/mocks    0.003s
+```
+
+The mock records the call and stores the argument. It also returns a configurable error.
+
+This allows the test to verify both successful interaction and failure handling.
+
+### Returning Canned Errors
+
+A canned error is an error that the test configures in advance.
+
+For example:
+
+```go
+repository := &MockUserRepository{
+	SaveError: errors.New("database unavailable"),
+}
+```
+
+Whenever `Save` is called, the mock returns that error.
+
+You can use different errors to test different service behaviors.
+
+Examples include:
+
+- Database unavailable.
+- Duplicate email.
+- Permission denied.
+- Request timeout.
+- External service unavailable.
+
+The important advantage is that your test does not need to make the real dependency fail.
+
+### Recording Multiple Calls
+
+If you need to record several arguments, a slice is useful.
+
+```go
+type MockEmailSender struct {
+	Recipients []string
+}
+
+func (m *MockEmailSender) Send(to, message string) error {
+	m.Recipients = append(m.Recipients, to)
+	return nil
+}
+```
+
+After the test runs, inspect `Recipients` to verify which addresses received a message.
+
+This is often enough for simple interaction testing.
+
+Do not add complicated call-recording machinery unless your tests genuinely need it.
+
+---
+
+## 6. Dependency Injection Through Constructors
+
+Dependency injection means providing a component with the dependencies it needs instead of making it create those dependencies internally.
+
+In Go, constructors are a common way to do this.
+
+A constructor is an ordinary function that creates and returns a value.
+
+For example:
+
+```go
+func NewUserService(repository UserRepository) *UserService {
+	return &UserService{
+		repository: repository,
+	}
+}
+```
+
+The caller provides the repository.
+
+That means production code can provide a real database repository, while tests provide a fake or mock.
+
+### Without Dependency Injection
+
+Consider a service that creates its own dependency.
+
+```go
+type UserService struct {
+	db *sql.DB
+}
+
+func NewUserService() *UserService {
+	db, _ := sql.Open("postgres", "connection-string")
+
+	return &UserService{
+		db: db,
+	}
+}
+```
+
+This design makes the service responsible for creating a database connection.
+
+Testing it becomes difficult because you cannot easily replace the database without changing the service itself.
+
+It also hides an important dependency from the caller.
+
+### With Dependency Injection
+
+Instead, accept the dependency as an argument.
+
+**File: `user.go`**
+
+```go
+package main
+
+type UserRepository interface {
+	Save(user User) error
+}
+
+type UserService struct {
+	repository UserRepository
+}
+
+func NewUserService(repository UserRepository) *UserService {
+	return &UserService{
+		repository: repository,
+	}
+}
+```
+
+Now the application controls which implementation is used.
+
+Production setup might look like this:
+
+```go
+repository := NewPostgresUserRepository(db)
+service := NewUserService(repository)
+```
+
+Test setup might look like this:
+
+```go
+repository := &FakeUserRepository{}
+service := NewUserService(repository)
+```
+
+The service does not need to change.
+
+### Constructor Injection Is Not the Only Option
+
+You can also inject dependencies through a struct literal or a setter method.
+
+However, constructor injection is useful when a dependency is required for the object to function.
+
+For example:
+
+```go
+service := &UserService{
+	repository: repository,
+}
+```
+
+This is possible when the field is accessible from the calling package.
+
+A constructor can enforce that required dependencies are supplied during creation.
+
+### Inject Interfaces, Not Unnecessary Implementations
+
+A service should generally depend on the smallest interface that describes what it needs.
+
+For example, if a report service only reads users, it may need:
+
+```go
+type UserReader interface {
+	FindByID(id int) (User, error)
+}
+```
+
+It does not need a repository interface that also supports saving, deleting, and updating users.
+
+This makes the service easier to test because the fake only needs to implement the required behavior.
+
+---
+
+## 7. Mocking External APIs, Clocks, and Email
+
+The same design principles apply to dependencies beyond databases.
+
+A useful strategy is to identify the exact operation your application needs and represent it with a small interface.
+
+### Example: An Email Dependency
+
+Suppose a registration service sends a welcome email after a user is registered.
+
+The service should not need to know how an email provider works internally.
+
+Define a small interface.
+
+**File: `email.go`**
+
+```go
+package main
+
+type EmailSender interface {
+	Send(to, message string) error
+}
+
+type RegistrationService struct {
+	emailSender EmailSender
+}
+
+func NewRegistrationService(sender EmailSender) *RegistrationService {
+	return &RegistrationService{
+		emailSender: sender,
+	}
+}
+
+func (s *RegistrationService) Welcome(email string) error {
+	return s.emailSender.Send(
+		email,
+		"Welcome to our application",
+	)
+}
+```
+
+A production implementation can connect to an email provider.
+
+A test implementation can record the recipient and message.
+
+**File: `email_test.go`**
+
+```go
+package main
+
+import "testing"
+
+type FakeEmailSender struct {
+	Recipients []string
+	Messages   []string
+	Err        error
+}
+
+func (f *FakeEmailSender) Send(to, message string) error {
+	f.Recipients = append(f.Recipients, to)
+	f.Messages = append(f.Messages, message)
+
+	return f.Err
+}
+
+func TestWelcomeSendsEmail(t *testing.T) {
+	sender := &FakeEmailSender{}
+
+	service := NewRegistrationService(sender)
+
+	err := service.Welcome("siam@example.com")
+
+	if err != nil {
+		t.Fatalf("Welcome returned an error: %v", err)
+	}
+
+	if len(sender.Recipients) != 1 {
+		t.Fatalf(
+			"sent %d emails; want 1",
+			len(sender.Recipients),
+		)
+	}
+
+	if sender.Recipients[0] != "siam@example.com" {
+		t.Errorf(
+			"recipient %q; want %q",
+			sender.Recipients[0],
+			"siam@example.com",
+		)
+	}
+
+	if sender.Messages[0] != "Welcome to our application" {
+		t.Errorf("unexpected email message: %q", sender.Messages[0])
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestWelcomeSendsEmail
+--- PASS: TestWelcomeSendsEmail (0.00s)
+PASS
+ok      example.com/mocks    0.003s
+```
+
+No real email is sent.
+
+The fake records the attempted email, allowing the test to verify the service's behavior.
+
+### Example: Controlling the Clock
+
+Testing time-dependent behavior can be difficult if your function directly calls `time.Now()`.
+
+For example, a subscription may be considered expired when the current time is after its expiration date.
+
+You can make the clock injectable.
+
+**File: `subscription.go`**
+
+```go
+package main
+
+import "time"
+
+type Clock interface {
+	Now() time.Time
+}
+
+type SystemClock struct{}
+
+func (SystemClock) Now() time.Time {
+	return time.Now()
+}
+
+type SubscriptionService struct {
+	clock Clock
+}
+
+func NewSubscriptionService(clock Clock) *SubscriptionService {
+	return &SubscriptionService{
+		clock: clock,
+	}
+}
+
+func (s *SubscriptionService) IsExpired(expiresAt time.Time) bool {
+	return s.clock.Now().After(expiresAt)
+}
+```
+
+Create a fixed clock for testing.
+
+**File: `subscription_test.go`**
+
+```go
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+type FixedClock struct {
+	current time.Time
+}
+
+func (c FixedClock) Now() time.Time {
+	return c.current
+}
+
+func TestSubscriptionExpiration(t *testing.T) {
+	fixedTime := time.Date(
+		2026,
+		time.December,
+		24,
+		12,
+		0,
+		0,
+		0,
+		time.UTC,
+	)
+
+	clock := FixedClock{
+		current: fixedTime,
+	}
+
+	service := NewSubscriptionService(clock)
+
+	expiresAt := fixedTime.Add(-time.Hour)
+
+	if !service.IsExpired(expiresAt) {
+		t.Error("expected subscription to be expired")
+	}
+}
+```
+
+Run:
+
+```bash
+go test -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestSubscriptionExpiration
+--- PASS: TestSubscriptionExpiration (0.00s)
+PASS
+ok      example.com/mocks    0.003s
+```
+
+The test controls the current time without waiting or changing the computer's clock.
+
+This makes time-dependent tests deterministic.
+
+### Example: Replacing an External API
+
+An application may need to check whether a product is available through another service.
+
+Instead of making the service construct HTTP requests directly, define the behavior it needs.
+
+```go
+type AvailabilityChecker interface {
+	IsAvailable(productID string) (bool, error)
+}
+```
+
+A real implementation can call an external API. A fake implementation can return predefined availability values.
+
+This lets you test how your service handles available products, unavailable products, and API errors without relying on a real external service.
+
+The same idea works for payment gateways, shipping providers, notification systems, and other external dependencies.
+
+---
+
+## 8. The Danger of Over-Mocking
+
+Mocks are useful, but using too many of them can make tests fragile.
+
+A unit test should verify meaningful behavior. It should not become a detailed script of every internal method call.
+
+### Testing Implementation Instead of Behavior
+
+Imagine a service that registers a user.
+
+A test might verify that the service:
+
+- Calls `ValidateName`.
+- Calls `NormalizeEmail`.
+- Calls `CheckDuplicate`.
+- Calls `Save`.
+- Calls `LogSuccess`.
+
+But perhaps the implementation changes later. You combine validation and normalization into another function, or remove an unnecessary internal call.
+
+The user registration behavior may still be correct, but the test fails because its expectations are tied to the old implementation.
+
+This is a fragile test.
+
+### Prefer Important Observable Behavior
+
+For the registration service, useful checks include:
+
+- A valid user is saved.
+- An invalid user is not saved.
+- A repository failure is returned to the caller.
+- The correct user data reaches the repository.
+
+These checks focus on behavior that matters to the service's contract.
+
+They are less likely to break when internal implementation details change.
+
+### When a Mock Is Useful
+
+A mock is appropriate when the interaction itself matters.
+
+For example:
+
+- A payment service must not be charged twice.
+- An email service should receive one confirmation request.
+- A notification should be sent only after a successful operation.
+- A repository should not be called when validation fails.
+
+In these cases, verifying the interaction is part of verifying the behavior.
+
+### When a Fake Is Better
+
+A fake may be more suitable when the test needs a simple working implementation.
+
+For example, an in-memory repository may be easier to use than a mock that contains many configured return values and call expectations.
+
+A fake can make tests more natural because the test interacts with it like a real dependency.
+
+### Do Not Mock Everything
+
+You usually do not need a mock for every function call.
+
+Pure functions that do not depend on external state can be tested directly.
+
+For example:
+
+```go
+func CalculateTotal(price, quantity int) int {
+	return price * quantity
+}
+```
+
+There is no reason to create a mock for this function. Just call it and check the result.
+
+Use test doubles at dependency boundaries, not as a replacement for every part of your application.
+
+---
+
+## 9. Testing With the Standard Library and Optional Tools
+
+Go's standard library provides everything needed to create basic fakes, stubs, and mocks.
+
+You can use:
+
+- Interfaces to describe dependencies.
+- Structs to implement test doubles.
+- Slices and maps to record calls.
+- Errors to simulate failures.
+- `testing.T` to report results.
+- `t.Cleanup` to release resources.
+- Channels and synchronization tools when testing concurrent behavior.
+
+You do not need a mocking framework to begin.
+
+### Hand-Written Mocks
+
+A hand-written mock is often the simplest solution for a small interface.
+
+For example:
+
+```go
+type MockRepository struct {
+	Calls int
+	Err   error
+}
+
+func (m *MockRepository) Save(user User) error {
+	m.Calls++
+	return m.Err
+}
+```
+
+This implementation is easy to inspect and has no external dependencies.
+
+For a small project, it may be all you need.
+
+### Optional Mocking Tools
+
+There are external tools and libraries that can generate mocks or provide assertion features.
+
+Two examples are:
+
+- `mockgen`, associated with the GoMock ecosystem, can generate mock implementations from interfaces.
+- `testify`, a third-party testing toolkit, provides assertions and mock-related functionality.
+
+These are optional extras. They are not part of Go's standard library, and you must install and maintain them separately.
+
+They can become useful when a project has many interfaces or complex interaction expectations. However, learning to create simple test doubles manually is valuable because it teaches you the underlying design principles.
+
+Start with the standard library. Introduce an external tool only when it solves a real problem in your project.
+
+---
+
+## 10. Common Mistakes
+
+Test doubles can make tests easier, but poor design can create unnecessary complexity.
+
+Understand these mistakes before using mocks throughout a larger application.
+
+### Mistake 1: Depending Directly on a Concrete Database
+
+**Wrong:**
+
+```go
+type UserService struct {
+	db *sql.DB
+}
+
+func NewUserService(db *sql.DB) *UserService {
+	return &UserService{
+		db: db,
+	}
+}
+```
+
+The service is directly coupled to a database implementation. Replacing that dependency in a unit test becomes more difficult.
+
+**Right:**
+
+```go
+type UserRepository interface {
+	Save(user User) error
+}
+
+type UserService struct {
+	repository UserRepository
+}
+
+func NewUserService(repository UserRepository) *UserService {
+	return &UserService{
+		repository: repository,
+	}
+}
+```
+
+The service now depends on a small interface. A real repository and a fake repository can both satisfy it.
+
+### Mistake 2: Creating an Interface With Too Many Methods
+
+**Wrong:**
+
+```go
+type Repository interface {
+	Save(user User) error
+	Find(id int) (User, error)
+	Delete(id int) error
+	Update(user User) error
+	List() ([]User, error)
+}
+```
+
+A service that only saves users should not need every operation. This makes test implementations unnecessarily large.
+
+**Right:**
+
+```go
+type UserSaver interface {
+	Save(user User) error
+}
+```
+
+Define the smallest useful interface around the behavior required by the consumer.
+
+### Mistake 3: Using a Real External Service in Every Unit Test
+
+**Wrong:**
+
+```go
+func TestWelcome(t *testing.T) {
+	sender := NewRealEmailSender("api-key")
+
+	service := NewRegistrationService(sender)
+
+	err := service.Welcome("siam@example.com")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+```
+
+This test may send a real email, require credentials, and depend on network availability.
+
+**Right:**
+
+```go
+type FakeEmailSender struct {
+	Recipients []string
+}
+
+func (f *FakeEmailSender) Send(to, message string) error {
+	f.Recipients = append(f.Recipients, to)
+	return nil
+}
+
+func TestWelcome(t *testing.T) {
+	sender := &FakeEmailSender{}
+	service := NewRegistrationService(sender)
+
+	if err := service.Welcome("siam@example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(sender.Recipients) != 1 {
+		t.Fatal("expected one email")
+	}
+}
+```
+
+The fake avoids external network calls while allowing the test to inspect the result.
+
+### Mistake 4: Forgetting to Return the Configured Error
+
+**Wrong:**
+
+```go
+type MockRepository struct {
+	Err error
+}
+
+func (m *MockRepository) Save(user User) error {
+	return nil
+}
+```
+
+The mock ignores its configured error. A test cannot use it to simulate a repository failure.
+
+**Right:**
+
+```go
+type MockRepository struct {
+	Err error
+}
+
+func (m *MockRepository) Save(user User) error {
+	return m.Err
+}
+```
+
+Return the configured error so tests can verify how the service handles dependency failures.
+
+### Mistake 5: Testing Too Many Internal Calls
+
+**Wrong:**
+
+```go
+func TestRegister(t *testing.T) {
+	// Verify every internal helper was called
+	// in a particular sequence.
+}
+```
+
+This makes the test depend on the internal structure of the implementation. Small refactoring changes may break the test even when the external behavior remains correct.
+
+**Right:**
+
+```go
+func TestRegister(t *testing.T) {
+	repository := &FakeUserRepository{}
+	service := NewUserService(repository)
+
+	err := service.Register(User{
+		Name:  "Siam",
+		Email: "siam@example.com",
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(repository.users) != 1 {
+		t.Fatal("expected one saved user")
+	}
+}
+```
+
+Check the meaningful result and dependency interaction instead of every internal step.
+
+### Mistake 6: Building a Complicated Fake
+
+**Wrong:**
+
+```go
+type FakeRepository struct {
+	users        map[int]User
+	transactions []Transaction
+	indexes      map[string]int
+	cache        map[int]User
+	retryCount   int
+	// Many unrelated fields and behaviors.
+}
+```
+
+A test double that duplicates most of a production database can become difficult to maintain. It may introduce its own bugs and require unnecessary work whenever the real implementation changes.
+
+**Right:**
+
+```go
+type FakeRepository struct {
+	users []User
+}
+
+func (r *FakeRepository) Save(user User) error {
+	r.users = append(r.users, user)
+	return nil
+}
+```
+
+Implement only the behavior required by the tests.
+
+### Mistake 7: Sharing a Mutable Mock Across Parallel Tests
+
+**Wrong:**
+
+```go
+func TestParallelMocks(t *testing.T) {
+	mock := &MockRepository{}
+
+	t.Run("first", func(t *testing.T) {
+		t.Parallel()
+		mock.Save(User{Name: "A"})
+	})
+
+	t.Run("second", func(t *testing.T) {
+		t.Parallel()
+		mock.Save(User{Name: "B"})
+	})
+}
+```
+
+Both subtests modify the same mock concurrently. Its fields are not protected against concurrent access.
+
+**Right:**
+
+```go
+func TestParallelMocks(t *testing.T) {
+	t.Run("first", func(t *testing.T) {
+		t.Parallel()
+
+		mock := &MockRepository{}
+		mock.Save(User{Name: "A"})
+	})
+
+	t.Run("second", func(t *testing.T) {
+		t.Parallel()
+
+		mock := &MockRepository{}
+		mock.Save(User{Name: "B"})
+	})
+}
+```
+
+Each parallel subtest receives its own mock. This avoids shared mutable state.
+
+---
+
+## 11. Practice Exercises
+
+Now build your own test doubles.
+
+Try each exercise before reading the solution. Pay attention to interface design, dependency injection, and what the test actually needs to verify.
+
+### Exercise 1: Fake Product Repository
+
+Create a product service that saves products through an interface.
+
+Define a `Product` struct with an ID, name, and price.
+
+Requirements:
+
+- Create a `ProductRepository` interface with a `Save` method.
+- Create a `ProductService` that receives the repository through a constructor.
+- Create a hand-written fake repository that stores products in a slice.
+- Write a test that verifies a product was saved.
+- Do not use a real database.
+
+### Exercise 2: Mock a Notification Service
+
+Create a service that sends a notification when an order is completed.
+
+Requirements:
+
+- Define a `Notifier` interface.
+- Create an `OrderService` that receives a notifier through a constructor.
+- Create a mock notifier that records the number of calls and the message.
+- Make the mock return a configurable error.
+- Test a successful notification.
+- Test how the order service handles a notification error.
+
+### Exercise 3: Inject a Clock
+
+Create a subscription service that checks whether a subscription is active.
+
+Requirements:
+
+- Define a `Clock` interface with a `Now` method.
+- Create a production implementation using `time.Now()`.
+- Inject the clock into the service through a constructor.
+- Create a fixed clock for tests.
+- Test an active subscription and an expired subscription.
+- Do not use sleeps or depend on the actual current time in the tests.
+
+### Solutions
+
+These are example implementations using only the Go standard library.
+
+#### Solution 1: Fake Product Repository
+
+**File: `product.go`**
+
+```go
+package main
+
+type Product struct {
+	ID    int
+	Name  string
+	Price float64
+}
+
+type ProductRepository interface {
+	Save(product Product) error
+}
+
+type ProductService struct {
+	repository ProductRepository
+}
+
+func NewProductService(repository ProductRepository) *ProductService {
+	return &ProductService{
+		repository: repository,
+	}
+}
+
+func (s *ProductService) Create(product Product) error {
+	return s.repository.Save(product)
+}
+```
+
+**File: `product_test.go`**
+
+```go
+package main
+
+import "testing"
+
+type FakeProductRepository struct {
+	products []Product
+}
+
+func (r *FakeProductRepository) Save(product Product) error {
+	r.products = append(r.products, product)
+	return nil
+}
+
+func TestProductServiceCreate(t *testing.T) {
+	repository := &FakeProductRepository{}
+
+	service := NewProductService(repository)
+
+	product := Product{
+		ID:    1,
+		Name:  "Keyboard",
+		Price: 1500,
+	}
+
+	err := service.Create(product)
+
+	if err != nil {
+		t.Fatalf("Create returned an error: %v", err)
+	}
+
+	if len(repository.products) != 1 {
+		t.Fatalf(
+			"got %d products; want 1",
+			len(repository.products),
+		)
+	}
+
+	saved := repository.products[0]
+
+	if saved.Name != "Keyboard" {
+		t.Errorf("got name %q; want %q", saved.Name, "Keyboard")
+	}
+
+	if saved.Price != 1500 {
+		t.Errorf("got price %v; want 1500", saved.Price)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -run TestProductServiceCreate -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestProductServiceCreate
+--- PASS: TestProductServiceCreate (0.00s)
+PASS
+ok      example.com/mocks    0.003s
+```
+
+The fake repository stores products in memory. The test checks that the service passes the correct product to the repository.
+
+#### Solution 2: Mock a Notification Service
+
+**File: `order.go`**
+
+```go
+package main
+
+type Notifier interface {
+	Send(message string) error
+}
+
+type OrderService struct {
+	notifier Notifier
+}
+
+func NewOrderService(notifier Notifier) *OrderService {
+	return &OrderService{
+		notifier: notifier,
+	}
+}
+
+func (s *OrderService) Complete(orderID int) error {
+	message := "Order completed"
+
+	return s.notifier.Send(message)
+}
+```
+
+**File: `order_test.go`**
+
+```go
+package main
+
+import (
+	"errors"
+	"testing"
+)
+
+type MockNotifier struct {
+	Calls   int
+	Message string
+	Err     error
+}
+
+func (m *MockNotifier) Send(message string) error {
+	m.Calls++
+	m.Message = message
+
+	return m.Err
+}
+
+func TestOrderServiceComplete(t *testing.T) {
+	notifier := &MockNotifier{}
+
+	service := NewOrderService(notifier)
+
+	err := service.Complete(1)
+
+	if err != nil {
+		t.Fatalf("Complete returned an error: %v", err)
+	}
+
+	if notifier.Calls != 1 {
+		t.Errorf("got %d calls; want 1", notifier.Calls)
+	}
+
+	if notifier.Message != "Order completed" {
+		t.Errorf(
+			"got message %q; want %q",
+			notifier.Message,
+			"Order completed",
+		)
+	}
+}
+
+func TestOrderServiceNotificationError(t *testing.T) {
+	expectedErr := errors.New("notification unavailable")
+
+	notifier := &MockNotifier{
+		Err: expectedErr,
+	}
+
+	service := NewOrderService(notifier)
+
+	err := service.Complete(1)
+
+	if !errors.Is(err, expectedErr) {
+		t.Fatalf("got error %v; want %v", err, expectedErr)
+	}
+
+	if notifier.Calls != 1 {
+		t.Errorf("got %d calls; want 1", notifier.Calls)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -run 'TestOrderService' -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestOrderServiceComplete
+--- PASS: TestOrderServiceComplete (0.00s)
+=== RUN   TestOrderServiceNotificationError
+--- PASS: TestOrderServiceNotificationError (0.00s)
+PASS
+ok      example.com/mocks    0.003s
+```
+
+The mock records the notification call and returns the configured error. This allows the tests to verify both the successful interaction and the error-handling behavior.
+
+#### Solution 3: Inject a Clock
+
+**File: `subscription.go`**
+
+```go
+package main
+
+import "time"
+
+type Clock interface {
+	Now() time.Time
+}
+
+type SystemClock struct{}
+
+func (SystemClock) Now() time.Time {
+	return time.Now()
+}
+
+type SubscriptionService struct {
+	clock Clock
+}
+
+func NewSubscriptionService(clock Clock) *SubscriptionService {
+	return &SubscriptionService{
+		clock: clock,
+	}
+}
+
+func (s *SubscriptionService) IsActive(expiresAt time.Time) bool {
+	return s.clock.Now().Before(expiresAt)
+}
+```
+
+**File: `subscription_test.go`**
+
+```go
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+type FixedClock struct {
+	current time.Time
+}
+
+func (c FixedClock) Now() time.Time {
+	return c.current
+}
+
+func TestSubscriptionActive(t *testing.T) {
+	current := time.Date(
+		2026,
+		time.December,
+		24,
+		12,
+		0,
+		0,
+		0,
+		time.UTC,
+	)
+
+	service := NewSubscriptionService(FixedClock{
+		current: current,
+	})
+
+	expiresAt := current.Add(24 * time.Hour)
+
+	if !service.IsActive(expiresAt) {
+		t.Error("expected subscription to be active")
+	}
+}
+
+func TestSubscriptionExpired(t *testing.T) {
+	current := time.Date(
+		2026,
+		time.December,
+		24,
+		12,
+		0,
+		0,
+		0,
+		time.UTC,
+	)
+
+	service := NewSubscriptionService(FixedClock{
+		current: current,
+	})
+
+	expiresAt := current.Add(-24 * time.Hour)
+
+	if service.IsActive(expiresAt) {
+		t.Error("expected subscription to be expired")
+	}
+}
+```
+
+Run:
+
+```bash
+go test -run 'TestSubscription' -v
+```
+
+Expected output:
+
+```text
+=== RUN   TestSubscriptionActive
+--- PASS: TestSubscriptionActive (0.00s)
+=== RUN   TestSubscriptionExpired
+--- PASS: TestSubscriptionExpired (0.00s)
+PASS
+ok      example.com/mocks    0.003s
+```
+
+The fixed clock gives both tests complete control over the current time. The tests remain predictable because they do not depend on the real system clock.
+
+---
+
+## Summary
+
+- A dependency is something your code needs, such as a database, API, clock, or email service.
+- Real dependencies can make unit tests slow, unreliable, or difficult to reproduce.
+- A test double replaces a real dependency with a controlled test implementation.
+- A fake provides a simplified working implementation, such as an in-memory repository.
+- A stub returns predefined values or errors.
+- A mock records interactions so tests can verify calls and arguments.
+- Use small interfaces to describe only the behavior your service needs.
+- Go uses implicit interface implementation, so test doubles do not need special declarations.
+- Use dependency injection through constructors to provide real or test implementations.
+- Hand-written fakes and mocks can be created using ordinary structs and methods.
+- Record calls with fields, slices, or maps when interaction verification is important.
+- Return canned errors to test how services handle dependency failures.
+- Inject clocks and external services when their behavior needs to be controlled during tests.
+- Avoid over-mocking. Test meaningful behavior instead of every internal function call.
+- Tools such as mockgen and testify are optional third-party extras, not part of the Go standard library.

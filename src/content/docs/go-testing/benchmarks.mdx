@@ -1,36 +1,912 @@
 ---
 title: "Benchmarks"
-description: "Learn about benchmarks in Go."
+description: "Learn how to measure Go code performance with benchmarks, compare implementations, and understand benchmark results."
 order: 8
 section: "Go - Testing"
-slug: "benchmarks"
 ---
 
-## Overview
+Imagine you have two workers doing the same job. One says they can finish faster, while the other claims to use fewer resources. Instead of guessing who is better, you give both workers the same task and measure their performance.
 
-Benchmarks fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Go benchmarks work in a similar way. They repeatedly execute a piece of code, measure how long it takes, and report useful performance information. This helps you understand whether an implementation is actually faster or uses fewer allocations.
 
-## Key Concepts
+---
 
-- Understand the core idea behind benchmarks.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is a Benchmark?
 
-## Example
+A benchmark measures how efficiently a piece of code runs. Unlike a normal unit test, which checks whether code produces the correct result, a benchmark focuses on performance.
+
+Go includes a benchmarking system in its standard testing package. You do not need an external library to write or run benchmarks.
+
+Benchmarks are useful when you want to:
+
+- Measure how long a function takes to execute.
+- Compare two different implementations.
+- Find performance problems before optimizing code.
+- Measure memory allocations.
+- Check whether a code change improves performance.
+
+A benchmark does not prove that your code is correct. You should write normal unit tests to verify correctness and benchmarks to measure performance.
+
+---
+
+## 2. Writing Your First Benchmark
+
+A Go benchmark function follows a naming convention and accepts a pointer to `testing.B`.
+
+```go
+func BenchmarkXxx(b *testing.B)
+```
+
+The function name must begin with `Benchmark`, followed by a descriptive name. The parameter must be `*testing.B`, not `*testing.T`.
+
+Create a file named `math.go`:
+
+**File: `math.go`**
 
 ```go
 package main
 
-import "fmt"
-
-func main() {
-	fmt.Println("Hello from Benchmarks")
+func Add(a, b int) int {
+	return a + b
 }
 ```
 
-## Next Steps
+Now create `math_test.go`:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying benchmarks to a small project.
+**File: `math_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func BenchmarkAdd(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		Add(10, 20)
+	}
+}
+```
+
+Run the benchmark:
+
+```bash
+go test -bench=.
+```
+
+Example output:
+
+```text
+goos: linux
+goarch: amd64
+pkg: example
+cpu: Intel Core i5
+BenchmarkAdd-4    1000000000    0.3000 ns/op
+PASS
+ok      example    0.500s
+```
+
+The exact output depends on your computer and Go environment. The important part is the benchmark result, especially the number of iterations and the `ns/op` measurement.
+
+---
+
+## 3. Understanding the b.N Loop
+
+The most important part of a basic benchmark is this loop:
+
+```go
+for i := 0; i < b.N; i++ {
+	Add(10, 20)
+}
+```
+
+Here, `b.N` represents the number of times Go's benchmarking framework wants your code to run.
+
+You do not choose `b.N` yourself. The framework adjusts it automatically to collect a useful measurement.
+
+For example, if a function runs very quickly, Go may execute it millions of times. If it takes longer, Go may use fewer iterations.
+
+This automatic adjustment helps the benchmark run long enough to produce a meaningful measurement.
+
+Think of `b.N` as the number of repetitions in an experiment. You perform the same operation repeatedly so that the framework can calculate its average execution time.
+
+Important: Put the operation you want to measure inside the loop. Otherwise, the benchmark may measure something different from what you intended.
+
+---
+
+## 4. Running Benchmarks
+
+Go provides the `-bench` flag to run benchmark functions.
+
+Run all benchmarks in the current package:
+
+```bash
+go test -bench=.
+```
+
+Run a specific benchmark:
+
+```bash
+go test -bench=BenchmarkAdd
+```
+
+Run benchmarks with more repetitions:
+
+```bash
+go test -bench=. -count=5
+```
+
+Run benchmarks for a longer duration:
+
+```bash
+go test -bench=. -benchtime=5s
+```
+
+The `-benchtime` flag controls how long the benchmark framework tries to run each benchmark.
+
+You can also run benchmarks without executing ordinary tests:
+
+```bash
+go test -run=^$ -bench=.
+```
+
+The `-run=^$` expression matches no test functions, so this command focuses on benchmarks.
+
+---
+
+## 5. Understanding Benchmark Output
+
+Benchmark output contains several useful pieces of information.
+
+Consider this example:
+
+```text
+BenchmarkAdd-4    1000000000    0.3000 ns/op
+```
+
+Here is what each part means:
+
+- `BenchmarkAdd` is the benchmark function name.
+- `4` indicates the value of `GOMAXPROCS` used for the benchmark.
+- `1000000000` is the number of iterations performed.
+- `0.3000 ns/op` is the average time per operation.
+
+The most important measurement is usually `ns/op`.
+
+`ns/op` means nanoseconds per operation. A nanosecond is one billionth of a second.
+
+For example:
+
+```text
+BenchmarkExample    1000000    250 ns/op
+```
+
+This means one benchmark operation takes an average of approximately 250 nanoseconds.
+
+A lower `ns/op` value generally means the operation is faster under the tested conditions.
+
+However, do not assume that a tiny difference automatically means one implementation is meaningfully better. Benchmark results can vary between runs.
+
+---
+
+## 6. Using b.ResetTimer()
+
+Sometimes your benchmark needs setup work before the operation begins.
+
+For example, you might create a large slice before measuring a function that searches through it. You usually do not want the slice creation time included in the measurement.
+
+The `b.ResetTimer()` method resets the benchmark timer.
+
+Create `search_test.go`:
+
+**File: `search_test.go`**
+
+```go
+package main
+
+import (
+	"testing"
+)
+
+func BenchmarkSearch(b *testing.B) {
+	numbers := make([]int, 100000)
+
+	for i := range numbers {
+		numbers[i] = i
+	}
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		Search(numbers, 99999)
+	}
+}
+```
+
+Create `search.go`:
+
+**File: `search.go`**
+
+```go
+package main
+
+func Search(numbers []int, target int) int {
+	for i, number := range numbers {
+		if number == target {
+			return i
+		}
+	}
+
+	return -1
+}
+```
+
+Run the benchmark:
+
+```bash
+go test -bench=BenchmarkSearch
+```
+
+The slice creation and initialization happen before `b.ResetTimer()`. The benchmark measures the repeated calls to `Search`.
+
+Use `b.ResetTimer()` when setup work should not contribute to the measurement.
+
+---
+
+## 7. Measuring Memory Allocations
+
+Performance is not only about execution time. Memory allocations can also affect application performance.
+
+Go benchmarks can report allocation information with `b.ReportAllocs()`.
+
+Example:
+
+```go
+package main
+
+import (
+	"testing"
+)
+
+func CreateMessage(name string) string {
+	return "Hello, " + name
+}
+
+func BenchmarkCreateMessage(b *testing.B) {
+	b.ReportAllocs()
+
+	for i := 0; i < b.N; i++ {
+		CreateMessage("Siam")
+	}
+}
+```
+
+Run it:
+
+```bash
+go test -bench=BenchmarkCreateMessage
+```
+
+You can also use the `-benchmem` flag:
+
+```bash
+go test -bench=. -benchmem
+```
+
+Example output:
+
+```text
+BenchmarkCreateMessage-4    10000000    120 ns/op    16 B/op    1 allocs/op
+```
+
+The additional measurements mean:
+
+- `16 B/op`: approximately 16 bytes allocated per operation.
+- `1 allocs/op`: approximately one memory allocation per operation.
+
+The `b.ReportAllocs()` method asks the benchmark to report allocation statistics. The `-benchmem` command-line flag enables allocation reporting when running benchmarks.
+
+You can use either approach, but `-benchmem` is convenient when you want allocation information for several benchmarks.
+
+---
+
+## 8. Preventing Compiler Optimizations
+
+Go's compiler can optimize code to make it faster.
+
+Sometimes, a benchmark performs an operation whose result is never used. The compiler may determine that the operation has no observable effect and remove some or all of the work.
+
+This can produce misleading benchmark results.
+
+A common solution is to store the result in a package-level variable called a sink.
+
+Example:
+
+```go
+package main
+
+var result int
+
+func Calculate(value int) int {
+	return value * value
+}
+```
+
+Create `math_test.go`:
+
+**File: `math_test.go`**
+
+```go
+package main
+
+import "testing"
+
+func BenchmarkCalculate(b *testing.B) {
+	var r int
+
+	for i := 0; i < b.N; i++ {
+		r = Calculate(i)
+	}
+
+	result = r
+}
+```
+
+Run it:
+
+```bash
+go test -bench=BenchmarkCalculate
+```
+
+The package-level `result` variable makes the final result observable outside the benchmark function.
+
+This helps prevent the compiler from removing the calculation simply because its result is unused.
+
+For more complex benchmarks, make sure the work being measured has an observable effect. A sink should not introduce unnecessary work into the measured loop.
+
+---
+
+## 9. Comparing Two Implementations
+
+Benchmarks are especially useful when comparing different ways to solve the same problem.
+
+Imagine you want to find a number in a slice. You have two implementations:
+
+- One uses a normal loop.
+- Another uses a different approach.
+
+You can benchmark both and compare their results.
+
+Create `search.go`:
+
+**File: `search.go`**
+
+```go
+package main
+
+func LinearSearch(numbers []int, target int) int {
+	for i, number := range numbers {
+		if number == target {
+			return i
+		}
+	}
+
+	return -1
+}
+
+func SearchFirst(numbers []int, target int) int {
+	for i := 0; i < len(numbers); i++ {
+		if numbers[i] == target {
+			return i
+		}
+	}
+
+	return -1
+}
+```
+
+Create `search_test.go`:
+
+**File: `search_test.go`**
+
+```go
+package main
+
+import "testing"
+
+var searchResult int
+
+func BenchmarkLinearSearch(b *testing.B) {
+	numbers := make([]int, 10000)
+
+	for i := range numbers {
+		numbers[i] = i
+	}
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		searchResult = LinearSearch(numbers, 9999)
+	}
+}
+
+func BenchmarkSearchFirst(b *testing.B) {
+	numbers := make([]int, 10000)
+
+	for i := range numbers {
+		numbers[i] = i
+	}
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		searchResult = SearchFirst(numbers, 9999)
+	}
+}
+```
+
+Run both benchmarks:
+
+```bash
+go test -bench='Search' -benchmem
+```
+
+Example output:
+
+```text
+BenchmarkLinearSearch-4    200000    6000 ns/op    0 B/op    0 allocs/op
+BenchmarkSearchFirst-4     200000    5800 ns/op    0 B/op    0 allocs/op
+```
+
+These numbers are illustrative, not guaranteed results.
+
+In this example, `SearchFirst` appears slightly faster in the measured run. Both implementations perform the same basic search, so the difference may be small.
+
+Do not assume that one implementation is always faster because of a single benchmark run. Repeat the measurements and test under similar conditions.
+
+---
+
+## 10. Keep Benchmark Setup Outside the Loop
+
+A benchmark should measure the operation you actually care about.
+
+If you create test data inside the benchmark loop, the benchmark measures both setup and the operation.
+
+Consider this example:
+
+```go
+func BenchmarkBad(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		numbers := make([]int, 10000)
+
+		Search(numbers, 500)
+	}
+}
+```
+
+This benchmark includes slice allocation and initialization costs in every iteration.
+
+If you only want to measure the search operation, prepare the data before the loop:
+
+```go
+func BenchmarkGood(b *testing.B) {
+	numbers := make([]int, 10000)
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		Search(numbers, 500)
+	}
+}
+```
+
+This separates setup from the repeated operation.
+
+However, setup should remain inside the loop if creating the data is genuinely part of the real operation you want to measure.
+
+The important rule is to measure the complete workload you care about, not accidentally include unrelated work.
+
+---
+
+## 11. Why Benchmark Results Need Care
+
+Benchmarks provide measurements, not universal performance guarantees.
+
+The same code can produce different results on different machines or even on the same machine at different times.
+
+Several factors can influence benchmark results.
+
+### Machine Differences
+
+Different processors, memory speeds, operating systems, and Go versions can produce different results.
+
+A benchmark result from your laptop may not match the result on a production server.
+
+### Background Processes
+
+Other applications can consume CPU and memory while a benchmark is running.
+
+This can make your code appear slower than it really is.
+
+### Small Performance Differences
+
+A result of `100 ns/op` and another result of `98 ns/op` does not automatically prove that the second implementation is meaningfully faster.
+
+Small differences can come from measurement noise.
+
+### Different Benchmark Conditions
+
+Comparisons are only useful when both implementations are tested under similar conditions.
+
+Use the same input data, machine, Go version, and benchmark settings whenever possible.
+
+### Repeated Measurements
+
+Run benchmarks multiple times to see whether the results are consistent.
+
+```bash
+go test -bench=. -benchmem -count=5
+```
+
+For more careful comparisons, you can save benchmark results and use Go's optional `benchstat` tool to analyze them. It is not part of the Go standard library, so you do not need it for basic benchmarking.
+
+The best approach is to measure first, identify a real performance problem, make a focused change, and measure again.
+
+---
+
+## 12. Common Mistakes
+
+### Mistake 1: Using the Wrong Function Signature
+
+Benchmark functions must accept `*testing.B`.
+
+Wrong:
+
+```go
+func BenchmarkAdd(t *testing.T) {
+	// Incorrect benchmark parameter.
+}
+```
+
+Right:
+
+```go
+func BenchmarkAdd(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		Add(10, 20)
+	}
+}
+```
+
+Use `*testing.T` for tests and `*testing.B` for benchmarks.
+
+### Mistake 2: Ignoring b.N
+
+A benchmark should use `b.N` to control how many times the operation runs.
+
+Wrong:
+
+```go
+func BenchmarkAdd(b *testing.B) {
+	Add(10, 20)
+}
+```
+
+Right:
+
+```go
+func BenchmarkAdd(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		Add(10, 20)
+	}
+}
+```
+
+Without the loop, you are not repeatedly measuring the operation as intended.
+
+### Mistake 3: Including Unnecessary Setup Time
+
+Creating test data inside the loop can distort the measurement.
+
+Wrong:
+
+```go
+func BenchmarkSearch(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		numbers := make([]int, 1000)
+		Search(numbers, 500)
+	}
+}
+```
+
+Right:
+
+```go
+func BenchmarkSearch(b *testing.B) {
+	numbers := make([]int, 1000)
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		Search(numbers, 500)
+	}
+}
+```
+
+Keep setup outside the loop when it is not part of the workload you want to measure.
+
+### Mistake 4: Ignoring Memory Allocations
+
+Execution time alone does not tell you how much memory an operation allocates.
+
+Wrong:
+
+```bash
+go test -bench=.
+```
+
+Right:
+
+```bash
+go test -bench=. -benchmem
+```
+
+Use allocation reporting when memory usage is important to your performance investigation.
+
+### Mistake 5: Trusting a Single Benchmark Run
+
+One benchmark result may be affected by background activity or measurement noise.
+
+Wrong:
+
+```bash
+go test -bench=.
+```
+
+Right:
+
+```bash
+go test -bench=. -count=5
+```
+
+Repeated measurements help you identify whether a performance difference is consistent.
+
+### Mistake 6: Benchmarking Work That the Compiler Can Remove
+
+If the result of an operation is unused, compiler optimizations may make the benchmark misleading.
+
+Wrong:
+
+```go
+func BenchmarkCalculate(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		Calculate(i)
+	}
+}
+```
+
+Right:
+
+```go
+var benchmarkResult int
+
+func BenchmarkCalculate(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		benchmarkResult = Calculate(i)
+	}
+}
+```
+
+Store the result in a package-level sink when necessary to make the work observable.
+
+---
+
+## 13. Practice Exercises
+
+Try these exercises before reading the solutions. Create a separate Go package or use a dedicated directory for each exercise.
+
+### Exercise 1: Benchmark a String Function
+
+Write a function named `JoinNames` that joins two strings with a space between them.
+
+Requirements:
+
+- Accept two string parameters.
+- Return the combined string.
+- Write a benchmark named `BenchmarkJoinNames`.
+- Use the `b.N` loop.
+- Store the result in a package-level variable.
+
+### Exercise 2: Measure Slice Creation
+
+Write a benchmark that measures the cost of creating a slice containing 1,000 integers.
+
+Requirements:
+
+- Create the slice inside the benchmark loop.
+- Use `b.ReportAllocs()`.
+- Run the benchmark with `-benchmem`.
+- Observe the allocation measurements.
+
+### Exercise 3: Compare Two Search Functions
+
+Write two functions that search for a number in a slice.
+
+Requirements:
+
+- Implement one using a range loop.
+- Implement another using an index-based loop.
+- Create one benchmark for each function.
+- Use the same input data.
+- Keep setup outside the benchmark loops.
+- Compare their `ns/op` and allocation results.
+
+### Solutions
+
+#### Solution 1: Benchmark a String Function
+
+Create `strings.go`:
+
+**File: `strings.go`**
+
+```go
+package main
+
+func JoinNames(first, second string) string {
+	return first + " " + second
+}
+```
+
+Create `strings_test.go`:
+
+**File: `strings_test.go`**
+
+```go
+package main
+
+import "testing"
+
+var joinedResult string
+
+func BenchmarkJoinNames(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		joinedResult = JoinNames("Siam", "Kazi")
+	}
+}
+```
+
+Run:
+
+```bash
+go test -bench=BenchmarkJoinNames -benchmem
+```
+
+The benchmark repeatedly joins the strings and stores the result so that the operation remains observable.
+
+#### Solution 2: Measure Slice Creation
+
+Create `slice_test.go`:
+
+**File: `slice_test.go`**
+
+```go
+package main
+
+import "testing"
+
+var sliceResult []int
+
+func BenchmarkCreateSlice(b *testing.B) {
+	b.ReportAllocs()
+
+	for i := 0; i < b.N; i++ {
+		sliceResult = make([]int, 1000)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -bench=BenchmarkCreateSlice -benchmem
+```
+
+This benchmark measures slice creation and reports memory allocation information.
+
+Because slice creation is the operation being measured, it belongs inside the loop.
+
+#### Solution 3: Compare Two Search Functions
+
+Create `search.go`:
+
+**File: `search.go`**
+
+```go
+package main
+
+func SearchRange(numbers []int, target int) int {
+	for i, number := range numbers {
+		if number == target {
+			return i
+		}
+	}
+
+	return -1
+}
+
+func SearchIndex(numbers []int, target int) int {
+	for i := 0; i < len(numbers); i++ {
+		if numbers[i] == target {
+			return i
+		}
+	}
+
+	return -1
+}
+```
+
+Create `search_test.go`:
+
+**File: `search_test.go`**
+
+```go
+package main
+
+import "testing"
+
+var foundIndex int
+
+func BenchmarkSearchRange(b *testing.B) {
+	numbers := make([]int, 10000)
+
+	for i := range numbers {
+		numbers[i] = i
+	}
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		foundIndex = SearchRange(numbers, 9999)
+	}
+}
+
+func BenchmarkSearchIndex(b *testing.B) {
+	numbers := make([]int, 10000)
+
+	for i := range numbers {
+		numbers[i] = i
+	}
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		foundIndex = SearchIndex(numbers, 9999)
+	}
+}
+```
+
+Run:
+
+```bash
+go test -bench='BenchmarkSearch' -benchmem -count=5
+```
+
+Compare the average execution time and allocation measurements.
+
+Both functions should return the same result. Your benchmark helps you investigate whether either implementation offers a meaningful performance advantage on your machine.
+
+---
+
+## Summary
+
+- Benchmarks measure the performance of Go code.
+- Benchmark functions use the signature `func BenchmarkXxx(b *testing.B)`.
+- Use `b.N` to repeat the operation the number of times selected by Go's benchmark framework.
+- Run benchmarks with `go test -bench=.`.
+- The `ns/op` measurement represents average nanoseconds per operation.
+- Use `b.ResetTimer()` to exclude setup work from the measured time.
+- Use `b.ReportAllocs()` or `-benchmem` to measure memory allocations.
+- A package-level sink variable can help prevent compiler optimizations from removing benchmark work.
+- Compare implementations using the same input data and conditions.
+- Keep unrelated setup outside the benchmark loop.
+- Repeat benchmark runs because machine differences and measurement noise can affect results.
+- Measure before optimizing, then benchmark again to check whether your changes actually helped.

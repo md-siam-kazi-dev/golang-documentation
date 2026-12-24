@@ -1,38 +1,961 @@
 ---
 title: "Fuzz Testing"
-description: "Learn about fuzz testing in Go."
+description: "Learn how to find bugs in Go programs using automatically generated inputs and property-based testing."
 order: 9
 section: "Go - Testing"
-slug: "fuzz-testing"
 ---
 
-Fuzz Testing is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are testing a calculator. You try adding 2 and 3, multiplying 4 and 5, and dividing 10 by 2. Every example works correctly, so you assume the calculator is reliable.
 
-## Overview
+But what happens when someone enters an extremely large number, an empty string, unusual characters, or unexpected input? Your manually selected examples cannot cover every possible situation.
 
-Fuzz Testing fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Fuzz testing helps solve this problem. Instead of testing only the inputs you think of, Go automatically generates many different inputs and checks whether your program behaves correctly.
 
-## Key Concepts
+---
 
-- Understand the core idea behind fuzz testing.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Fuzz Testing?
 
-## Example
+Fuzz testing is a testing technique that automatically provides different inputs to a function to discover unexpected behavior and bugs.
+
+Traditional unit tests usually use inputs that developers choose manually. Fuzz testing explores a much larger range of possible inputs, including unusual, malformed, and unexpected values.
+
+For example, imagine you have a function that converts strings into integers.
+
+You might manually test:
+
+- `"123"` as a valid number.
+- `"0"` as zero.
+- `"hello"` as invalid input.
+- `"-50"` as a negative number.
+
+These examples are useful, but they do not cover every possible string.
+
+A fuzz test might discover problems involving:
+
+- Empty strings.
+- Very long strings.
+- Unexpected Unicode characters.
+- Special symbols.
+- Invalid number formats.
+- Unexpected combinations of characters.
+
+Fuzz testing is especially useful when your program accepts input from users, files, networks, or external systems.
+
+Important: Fuzz testing does not replace unit testing. Normal tests verify known requirements, while fuzz testing explores unexpected inputs that you might not think to test manually.
+
+---
+
+## 2. How Go Fuzz Testing Works
+
+Go includes native fuzz testing support in its standard testing package.
+
+A fuzz test uses a function with this signature:
+
+```go
+func FuzzXxx(f *testing.F)
+```
+
+The name must begin with `Fuzz`, followed by a descriptive name.
+
+For example:
+
+```go
+func FuzzParseNumber(f *testing.F)
+```
+
+The `*testing.F` parameter provides methods for configuring and running the fuzz test.
+
+A typical fuzz test has three important parts:
+
+- Seed corpus: Initial inputs provided by the developer.
+- Fuzz target: The function that receives generated inputs.
+- Assertions or invariants: Conditions that must remain true for every input.
+
+The fuzzing engine uses the initial inputs as a starting point and generates additional inputs to explore different execution paths.
+
+Go then checks whether the target violates the conditions you defined.
+
+---
+
+## 3. Writing Your First Fuzz Test
+
+Let's create a simple function that reverses a string.
+
+Create `reverse.go`:
 
 ```go
 package main
 
-import "fmt"
+func Reverse(input string) string {
+	runes := []rune(input)
 
-func main() {
-	fmt.Println("Hello from Fuzz Testing")
+	for i, j := 0, len(runes)-1; i < j; i, j = i+1, j-1 {
+		runes[i], runes[j] = runes[j], runes[i]
+	}
+
+	return string(runes)
 }
 ```
 
-## Next Steps
+This function converts the input into runes before reversing it. That matters because a Go string contains UTF-8 encoded bytes, and reversing individual bytes can corrupt multi-byte characters.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying fuzz testing to a small project.
+Now create `reverse_test.go`:
+
+```go
+package main
+
+import "testing"
+
+func FuzzReverse(f *testing.F) {
+	f.Add("hello")
+	f.Add("Go")
+	f.Add("")
+	f.Add("こんにちは")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		reversed := Reverse(input)
+
+		if Reverse(reversed) != input {
+			t.Errorf("reverse twice failed for %q", input)
+		}
+	})
+}
+```
+
+Run the fuzz test:
+
+```bash
+go test -fuzz=FuzzReverse
+```
+
+Example output:
+
+```text
+fuzz: elapsed: 0s, gathering baseline coverage: 4/4 completed
+fuzz: elapsed: 3s, execs: 50000
+PASS
+ok      example    3.100s
+```
+
+The exact number of executions and elapsed time depend on your machine.
+
+The important result is that Go successfully executed the fuzz target against many inputs without finding a violation.
+
+---
+
+## 4. Understanding f.Add()
+
+The `f.Add()` method adds initial inputs to the seed corpus.
+
+A seed corpus gives the fuzzing engine useful starting examples.
+
+In the previous example:
+
+```go
+f.Add("hello")
+f.Add("Go")
+f.Add("")
+f.Add("こんにちは")
+```
+
+These inputs represent different situations:
+
+- A normal word.
+- A short string.
+- An empty string.
+- A string containing non-ASCII characters.
+
+Go uses these seeds as starting points when generating additional inputs.
+
+You can add multiple seeds with different supported types.
+
+For example:
+
+```go
+func FuzzAdd(f *testing.F) {
+	f.Add(10, 20)
+	f.Add(-5, 100)
+	f.Add(0, 0)
+
+	f.Fuzz(func(t *testing.T, a, b int) {
+		_ = a + b
+	})
+}
+```
+
+The types passed to `f.Add()` must match the parameter types in the fuzz target.
+
+For example, if the seed contains two integers, the fuzz target must accept two integers after `*testing.T`.
+
+Seeds are important because they help the fuzzing engine explore useful starting points. Choose examples that represent normal inputs, edge cases, and interesting conditions.
+
+---
+
+## 5. Understanding f.Fuzz()
+
+The `f.Fuzz()` method defines the actual fuzz target.
+
+Its callback receives a `*testing.T` followed by the input values that Go generates.
+
+Example:
+
+```go
+func FuzzLength(f *testing.F) {
+	f.Add("hello")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		if len(input) < 0 {
+			t.Fatal("string length cannot be negative")
+		}
+	})
+}
+```
+
+Here, `input` is automatically generated by Go's fuzzing engine.
+
+The target function runs repeatedly with different values.
+
+You can use supported input types such as:
+
+- `string`
+- `[]byte`
+- `bool`
+- `int`
+- `int8`, `int16`, `int32`, and `int64`
+- `uint`, `uint8`, `uint16`, `uint32`, and `uint64`
+- `float32` and `float64`
+
+The types used by the fuzz target must be supported by Go's fuzzing system.
+
+You can also use multiple parameters:
+
+```go
+func FuzzCompare(f *testing.F) {
+	f.Add("apple", "banana")
+
+	f.Fuzz(func(t *testing.T, first, second string) {
+		_ = first == second
+	})
+}
+```
+
+Each generated input is passed to the callback. Your job is to check whether the program continues to satisfy its expected properties.
+
+---
+
+## 6. Testing Properties and Invariants
+
+A fuzz test becomes useful when you define a property that must always be true.
+
+A property is a condition that should remain valid for a wide range of inputs.
+
+For example, consider the reverse function.
+
+If you reverse a string twice, you should get the original string back.
+
+This property can be written as:
+
+```go
+Reverse(Reverse(input)) == input
+```
+
+This is called a round-trip property.
+
+Another example is a number conversion function. If a valid integer is converted to a string and parsed again, the original integer should be recovered.
+
+Create `number.go`:
+
+```go
+package main
+
+import (
+	"strconv"
+)
+
+func FormatNumber(number int) string {
+	return strconv.Itoa(number)
+}
+
+func ParseNumber(input string) (int, error) {
+	return strconv.Atoi(input)
+}
+```
+
+Create `number_test.go`:
+
+```go
+package main
+
+import (
+	"testing"
+)
+
+func FuzzNumberRoundTrip(f *testing.F) {
+	f.Add(0)
+	f.Add(100)
+	f.Add(-50)
+
+	f.Fuzz(func(t *testing.T, number int) {
+		text := FormatNumber(number)
+
+		parsed, err := ParseNumber(text)
+		if err != nil {
+			t.Fatalf("unexpected parsing error: %v", err)
+		}
+
+		if parsed != number {
+			t.Fatalf("expected %d, got %d", number, parsed)
+		}
+	})
+}
+```
+
+Run:
+
+```bash
+go test -fuzz=FuzzNumberRoundTrip
+```
+
+Example output:
+
+```text
+fuzz: elapsed: 0s, gathering baseline coverage: 3/3 completed
+fuzz: elapsed: 3s, execs: 60000
+PASS
+ok      example    3.100s
+```
+
+This test checks a property instead of checking only a few manually selected outputs.
+
+Remember: A good fuzz test does not simply execute a function. It checks whether the function satisfies a meaningful rule for every generated input.
+
+---
+
+## 7. Running Fuzz Tests with Time Limits
+
+By default, Go continues fuzzing until you stop the process or a failure occurs.
+
+You can control the fuzzing duration with the `-fuzztime` flag.
+
+Run a fuzz test for five seconds:
+
+```bash
+go test -fuzz=FuzzReverse -fuzztime=5s
+```
+
+Run it for one minute:
+
+```bash
+go test -fuzz=FuzzReverse -fuzztime=1m
+```
+
+Run it for a specific number of executions:
+
+```bash
+go test -fuzz=FuzzReverse -fuzztime=10000x
+```
+
+The `x` suffix specifies an execution count rather than a duration.
+
+You can also run fuzzing with additional verbosity:
+
+```bash
+go test -v -fuzz=FuzzReverse -fuzztime=10s
+```
+
+For normal development, a short fuzzing duration can quickly catch problems. For more important code, run fuzz tests longer to explore more inputs.
+
+---
+
+## 8. What Happens When Fuzzing Finds a Bug?
+
+One of the most useful features of Go fuzzing is automatic failure reproduction.
+
+When the fuzzing engine finds an input that causes your target to fail, Go saves that input in a corpus file.
+
+These files are stored under:
+
+```text
+testdata/fuzz/
+```
+
+For example:
+
+```text
+testdata/
+└── fuzz/
+    └── FuzzReverse/
+        └── abc123def456
+```
+
+The exact filename is generated by Go.
+
+Let's intentionally create a buggy function to understand how this works.
+
+Create `bug.go`:
+
+```go
+package main
+
+func FirstByte(input string) byte {
+	return input[0]
+}
+```
+
+This function panics when the input is empty because it tries to access the first byte of a string that has no bytes.
+
+Create `bug_test.go`:
+
+```go
+package main
+
+import "testing"
+
+func FuzzFirstByte(f *testing.F) {
+	f.Add("hello")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		if len(input) == 0 {
+			return
+		}
+
+		FirstByte(input)
+	})
+}
+```
+
+The example above deliberately excludes empty strings, so it will not discover the bug. Remove the condition to let fuzzing explore empty input:
+
+```go
+func FuzzFirstByte(f *testing.F) {
+	f.Add("hello")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		FirstByte(input)
+	})
+}
+```
+
+Run:
+
+```bash
+go test -fuzz=FuzzFirstByte -fuzztime=10s
+```
+
+Example failure:
+
+```text
+--- FAIL: FuzzFirstByte
+    panic: runtime error: index out of range [0] with length 0
+
+Failing input written to testdata/fuzz/FuzzFirstByte/...
+```
+
+Go saves the failing input so that you can reproduce the problem later.
+
+The generated input becomes part of your test corpus. This makes it easier to prevent the same bug from returning after you fix it.
+
+---
+
+## 9. Re-Running a Saved Failure as a Normal Test
+
+A saved fuzzing failure can be reproduced without running the fuzzing engine again.
+
+When you run ordinary tests, Go also executes saved corpus entries.
+
+For example:
+
+```bash
+go test
+```
+
+If a saved input causes the fuzz target to fail, the ordinary test run will fail too.
+
+This is useful because you do not need to rediscover the same input every time.
+
+The saved input acts like a regression test.
+
+After finding the bug, fix the implementation.
+
+Create the corrected `bug.go`:
+
+```go
+package main
+
+func FirstByte(input string) (byte, bool) {
+	if len(input) == 0 {
+		return 0, false
+	}
+
+	return input[0], true
+}
+```
+
+Update `bug_test.go`:
+
+```go
+package main
+
+import "testing"
+
+func FuzzFirstByte(f *testing.F) {
+	f.Add("hello")
+	f.Add("")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		_, ok := FirstByte(input)
+
+		if input == "" && ok {
+			t.Fatal("empty input should not have a first byte")
+		}
+
+		if input != "" && !ok {
+			t.Fatal("non-empty input should have a first byte")
+		}
+	})
+}
+```
+
+Run the normal tests:
+
+```bash
+go test
+```
+
+Then run fuzzing again:
+
+```bash
+go test -fuzz=FuzzFirstByte -fuzztime=10s
+```
+
+The saved failure is now checked as part of the regular test suite.
+
+---
+
+## 10. When Should You Use Fuzz Testing?
+
+Fuzz testing is particularly valuable when code processes input that may be unpredictable or malformed.
+
+You do not need to fuzz every function. Focus on code where unexpected inputs could cause crashes, incorrect results, or security problems.
+
+### Parsers
+
+Parsers process structured input such as JSON, XML, configuration files, or custom formats.
+
+Unexpected input can expose problems involving malformed structures, nested data, or unusual character sequences.
+
+For example, a JSON parser wrapper can be fuzzed with arbitrary byte slices.
+
+```go
+func FuzzJSONParser(f *testing.F) {
+	f.Add([]byte(`{"name":"Siam"}`))
+	f.Add([]byte(`{}`))
+
+	f.Fuzz(func(t *testing.T, input []byte) {
+		var data map[string]any
+
+		_ = json.Unmarshal(input, &data)
+	})
+}
+```
+
+The goal is to ensure that unexpected input does not cause an unexpected panic or violate another property you define.
+
+### Encoders and Decoders
+
+Encoding and decoding functions often have useful round-trip properties.
+
+For example, encoding data and then decoding it should recover the original value.
+
+This makes fuzz testing useful for:
+
+- Text encoders.
+- Binary formats.
+- Compression wrappers.
+- Custom serialization.
+- Data conversion functions.
+
+### Validators
+
+Input validators should handle both valid and invalid values safely.
+
+For example, an email validation function may receive empty strings, extremely long strings, Unicode characters, or unusual punctuation.
+
+Fuzz testing can help uncover unexpected behavior that manually selected test cases miss.
+
+### Security-Sensitive Input Processing
+
+Fuzzing can help find crashes and unexpected behavior in code that processes untrusted input.
+
+It is not a complete security audit, but it can reveal defects that ordinary tests may overlook.
+
+---
+
+## 11. Common Mistakes
+
+### Mistake 1: Forgetting the Fuzz Prefix
+
+Go expects fuzz functions to start with `Fuzz`.
+
+Wrong:
+
+```go
+func TestReverseFuzz(f *testing.F) {
+}
+```
+
+Right:
+
+```go
+func FuzzReverse(f *testing.F) {
+}
+```
+
+Use the correct naming convention so Go recognizes the function as a fuzz target.
+
+### Mistake 2: Using Different Seed and Target Types
+
+The values passed to `f.Add()` must match the fuzz target's input parameter types.
+
+Wrong:
+
+```go
+func FuzzExample(f *testing.F) {
+	f.Add(100)
+
+	f.Fuzz(func(t *testing.T, input string) {
+		_ = input
+	})
+}
+```
+
+Right:
+
+```go
+func FuzzExample(f *testing.F) {
+	f.Add("100")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		_ = input
+	})
+}
+```
+
+Keep seed types and target parameter types consistent.
+
+### Mistake 3: Testing Without an Invariant
+
+A fuzz target that only calls a function may not detect incorrect results.
+
+Wrong:
+
+```go
+func FuzzReverse(f *testing.F) {
+	f.Fuzz(func(t *testing.T, input string) {
+		Reverse(input)
+	})
+}
+```
+
+Right:
+
+```go
+func FuzzReverse(f *testing.F) {
+	f.Fuzz(func(t *testing.T, input string) {
+		reversed := Reverse(input)
+
+		if Reverse(reversed) != input {
+			t.Fatal("reverse round-trip failed")
+		}
+	})
+}
+```
+
+Define a property that describes correct behavior.
+
+### Mistake 4: Ignoring Empty and Unusual Inputs
+
+A function may work for normal inputs but panic on empty or unexpected values.
+
+Wrong:
+
+```go
+func FuzzFirstByte(f *testing.F) {
+	f.Add("hello")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		if FirstByte(input) == 0 {
+			t.Fatal("unexpected result")
+		}
+	})
+}
+```
+
+Right:
+
+```go
+func FuzzFirstByte(f *testing.F) {
+	f.Add("hello")
+	f.Add("")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		if input == "" {
+			return
+		}
+
+		FirstByte(input)
+	})
+}
+```
+
+The right example avoids calling the unsafe function with empty input, but this is only appropriate if empty input is intentionally outside the function's accepted domain. If empty input should be supported, fix the implementation and test that behavior instead.
+
+### Mistake 5: Assuming Fuzzing Replaces Unit Tests
+
+Fuzzing explores many inputs, but it does not automatically verify every business requirement.
+
+Wrong approach:
+
+```text
+Only write fuzz tests.
+Skip normal unit tests.
+```
+
+Better approach:
+
+```text
+Write unit tests for expected behavior.
+Add fuzz tests for unexpected inputs.
+Run both during development.
+```
+
+Use each testing technique for what it does best.
+
+### Mistake 6: Ignoring Saved Failures
+
+When fuzzing finds a failure, the saved input is valuable.
+
+Wrong approach:
+
+```text
+Find a bug.
+Fix the code.
+Delete the failing corpus entry.
+```
+
+Better approach:
+
+```text
+Find a bug.
+Fix the code.
+Keep the saved input.
+Run normal tests again.
+```
+
+Keeping regression inputs helps prevent the same bug from returning.
+
+---
+
+## 12. Practice Exercises
+
+Try these exercises before reading the solutions.
+
+### Exercise 1: Fuzz a String Reverser
+
+Write a function that reverses a string.
+
+Requirements:
+
+- Support Unicode characters.
+- Create a fuzz test named `FuzzReverse`.
+- Add at least three seed inputs.
+- Check that reversing twice returns the original string.
+- Run the fuzz test for 10 seconds.
+
+### Exercise 2: Fuzz a Number Parser
+
+Write a function that converts a string into an integer using the standard library.
+
+Requirements:
+
+- Use `strconv.Atoi`.
+- Create a fuzz test named `FuzzParseNumber`.
+- Add valid and invalid seed strings.
+- Check that parsing never causes an unexpected panic.
+- If parsing succeeds, verify that converting the result back to a string produces a valid integer representation.
+
+### Exercise 3: Fuzz a JSON Decoder
+
+Write a fuzz test for JSON decoding.
+
+Requirements:
+
+- Use the standard library's `encoding/json` package.
+- Accept arbitrary `[]byte` inputs.
+- Add at least two valid JSON seed inputs.
+- Check that decoding never causes an unexpected panic.
+- Run fuzzing for 15 seconds.
+
+### Solutions
+
+#### Solution 1: Fuzz a String Reverser
+
+Create `reverse.go`:
+
+```go
+package main
+
+func Reverse(input string) string {
+	runes := []rune(input)
+
+	for i, j := 0, len(runes)-1; i < j; i, j = i+1, j-1 {
+		runes[i], runes[j] = runes[j], runes[i]
+	}
+
+	return string(runes)
+}
+```
+
+Create `reverse_test.go`:
+
+```go
+package main
+
+import "testing"
+
+func FuzzReverse(f *testing.F) {
+	f.Add("hello")
+	f.Add("")
+	f.Add("বাংলা")
+	f.Add("こんにちは")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		result := Reverse(input)
+
+		if Reverse(result) != input {
+			t.Fatalf("round-trip failed for %q", input)
+		}
+	})
+}
+```
+
+Run:
+
+```bash
+go test -fuzz=FuzzReverse -fuzztime=10s
+```
+
+The test checks that reversing a string twice always restores the original input.
+
+#### Solution 2: Fuzz a Number Parser
+
+Create `parser.go`:
+
+```go
+package main
+
+import (
+	"strconv"
+)
+
+func ParseNumber(input string) (int, error) {
+	return strconv.Atoi(input)
+}
+```
+
+Create `parser_test.go`:
+
+```go
+package main
+
+import (
+	"strconv"
+	"testing"
+)
+
+func FuzzParseNumber(f *testing.F) {
+	f.Add("100")
+	f.Add("-50")
+	f.Add("0")
+	f.Add("hello")
+	f.Add("")
+
+	f.Fuzz(func(t *testing.T, input string) {
+		number, err := ParseNumber(input)
+
+		if err != nil {
+			return
+		}
+
+		formatted := strconv.Itoa(number)
+
+		parsedAgain, err := strconv.Atoi(formatted)
+		if err != nil {
+			t.Fatalf("formatted number could not be parsed: %v", err)
+		}
+
+		if parsedAgain != number {
+			t.Fatalf("expected %d, got %d", number, parsedAgain)
+		}
+	})
+}
+```
+
+Run:
+
+```bash
+go test -fuzz=FuzzParseNumber -fuzztime=10s
+```
+
+The test accepts invalid strings as expected parser failures. When parsing succeeds, it checks that the resulting integer can be formatted and parsed again without changing its value.
+
+#### Solution 3: Fuzz a JSON Decoder
+
+Create `json_test.go`:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func FuzzJSONDecoder(f *testing.F) {
+	f.Add([]byte(`{"name":"Siam"}`))
+	f.Add([]byte(`{"age":21}`))
+	f.Add([]byte(`{}`))
+
+	f.Fuzz(func(t *testing.T, input []byte) {
+		var data map[string]any
+
+		_ = json.Unmarshal(input, &data)
+	})
+}
+```
+
+Run:
+
+```bash
+go test -fuzz=FuzzJSONDecoder -fuzztime=15s
+```
+
+The fuzz test supplies arbitrary byte sequences to the JSON decoder. Invalid JSON is expected, so decoding errors are ignored; an unexpected panic would still fail the fuzz test.
+
+---
+
+## Summary
+
+- Fuzz testing automatically generates inputs to discover bugs.
+- Go provides built-in fuzz testing through the standard testing package.
+- Fuzz functions use the signature `func FuzzXxx(f *testing.F)`.
+- Use `f.Add()` to provide initial seed inputs.
+- Use `f.Fuzz()` to define the function that receives generated inputs.
+- Write meaningful properties or invariants to check correctness.
+- Round-trip properties are useful for parsers, encoders, and decoders.
+- Run fuzz tests with `go test -fuzz=FuzzXxx`.
+- Use `-fuzztime` to control how long fuzzing runs.
+- Go saves failing inputs under `testdata/fuzz`.
+- Saved failures are automatically checked during normal test runs.
+- Fuzz testing is especially useful for parsers, encoders, validators, and functions that process untrusted input.
+- Combine fuzz testing with ordinary unit tests for stronger coverage.

@@ -1,38 +1,1582 @@
 ---
 title: "API Versioning"
-description: "Learn about api versioning in Go."
 order: 13
 section: "Go - REST API Development"
-slug: "api-versioning"
+description: "Learn how to version Go REST APIs, support multiple versions, and introduce breaking changes without unexpectedly disrupting existing clients."
 ---
 
-API Versioning is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine a company that sells a popular mobile phone. After releasing the first model, it introduces a new model with a different charging port and several redesigned features. Customers who own the older model still need compatible chargers and accessories.
 
-## Overview
+APIs face a similar challenge. Once developers build applications that depend on your API, changing its behavior can break their applications. API versioning gives you a way to introduce changes while continuing to support existing clients.
 
-API Versioning fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In this lesson, you will learn why API versions matter, how to identify breaking changes, and how to implement URL, header, and media-type versioning in Go using only the standard library.
 
-## Key Concepts
+---
 
-- Understand the core idea behind api versioning.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is API Versioning?
 
-## Example
+API versioning is the practice of maintaining different versions of an API so that changes can be introduced without unexpectedly breaking existing applications.
+
+Suppose you build an e-commerce API.
+
+Your first version returns products like this:
+
+```json
+{
+  "id": 1,
+  "name": "Laptop",
+  "price": 75000
+}
+```
+
+Later, you decide to rename the name field to title and change the price representation.
+
+Your new response might look like this:
+
+```json
+{
+  "id": 1,
+  "title": "Laptop",
+  "price": {
+    "amount": 75000,
+    "currency": "BDT"
+  }
+}
+```
+
+These changes might improve your API design, but existing applications may expect the original response structure.
+
+If you change the response without warning, applications using the old format may stop working.
+
+Versioning allows both formats to exist:
+
+```text
+/api/v1/products
+/api/v2/products
+```
+
+Clients using version 1 continue receiving the old response, while clients using version 2 receive the updated response.
+
+### Why Do APIs Need Versions?
+
+API versioning is useful for several reasons.
+
+#### 1. Maintain backward compatibility
+
+Existing applications can continue using the API contract they were built against.
+
+#### 2. Introduce breaking changes safely
+
+You can redesign request formats, response structures, or endpoint behavior without immediately affecting every client.
+
+#### 3. Give developers migration time
+
+Clients can gradually move from an older API version to a newer one.
+
+#### 4. Support different client requirements
+
+A mobile application that has not been updated might still require an older API version, while a new web application can use the latest version.
+
+#### 5. Make API evolution predictable
+
+Version numbers help developers understand which contract an application is using.
+
+Remember that versioning is not a reason to create a new version for every small improvement. Good API design should minimize unnecessary breaking changes.
+
+---
+
+## 2. Breaking and Non-Breaking Changes
+
+Before deciding whether an API needs a new version, you must understand the difference between breaking and non-breaking changes.
+
+### 2.1 Breaking Changes
+
+A breaking change is a modification that can cause existing API clients to stop working or behave incorrectly.
+
+Consider this original response:
+
+```json
+{
+  "id": 10,
+  "name": "Keyboard",
+  "price": 1500
+}
+```
+
+An application might contain:
+
+```javascript
+console.log(product.name);
+```
+
+If you rename name to title, the application no longer receives the field it expects.
+
+Common breaking changes include:
+
+- Removing an existing endpoint.
+- Renaming or removing a response field.
+- Changing a field's data type.
+- Making an optional request field mandatory.
+- Changing authentication requirements.
+- Changing the meaning of an existing field.
+- Removing a supported query parameter.
+- Changing response behavior in a way that existing clients cannot handle.
+
+For example, changing a response field from a number to an object is potentially breaking:
+
+```json
+{
+  "price": 1500
+}
+```
+
+Becomes:
+
+```json
+{
+  "price": {
+    "amount": 1500,
+    "currency": "BDT"
+  }
+}
+```
+
+A client expecting a number may fail when it receives an object.
+
+### 2.2 Non-Breaking Changes
+
+A non-breaking change adds functionality while preserving the existing API contract.
+
+Examples include:
+
+- Adding a new optional response field.
+- Adding a new endpoint.
+- Adding an optional query parameter with a backward-compatible default.
+- Improving internal performance without changing API behavior.
+- Fixing a bug while preserving documented behavior.
+
+For example, adding a description field:
+
+```json
+{
+  "id": 10,
+  "name": "Keyboard",
+  "price": 1500,
+  "description": "Wireless mechanical keyboard"
+}
+```
+
+Existing clients that only use id, name, and price can continue working.
+
+However, adding a field is not automatically safe in every API. Some clients reject unknown fields, validate responses strictly, or depend on exact serialized output.
+
+Always consider how your actual clients consume the API.
+
+### 2.3 Quick Comparison
+
+| Change | Usually breaking? |
+| --- | --- |
+| Remove an endpoint | Yes |
+| Rename a response field | Yes |
+| Change a field's type | Yes |
+| Add an optional response field | No |
+| Add a new endpoint | No |
+| Require a previously optional field | Yes |
+| Add an optional query parameter | No |
+| Change authentication requirements | Yes |
+
+The word "usually" matters because compatibility depends on the API contract and client behavior.
+
+A good rule is to treat changes as breaking whenever existing clients must modify their code to continue working.
+
+---
+
+## 3. Common API Versioning Strategies
+
+There are several ways to communicate an API version.
+
+The most common approaches are:
+
+- URL path versioning.
+- HTTP header versioning.
+- Media-type versioning using the Accept header.
+
+Each approach has different advantages and tradeoffs.
+
+### 3.1 URL Path Versioning
+
+URL path versioning places the version directly in the endpoint URL.
+
+For example:
+
+```text
+/api/v1/products
+/api/v2/products
+```
+
+This is one of the easiest approaches to understand and implement.
+
+Advantages:
+
+- Versions are visible in URLs.
+- Easy to test using a browser or curl.
+- Easy to configure in routers and reverse proxies.
+- Simple to document.
+- Convenient for clients that cache URLs.
+
+Disadvantages:
+
+- Creates separate URLs for different versions.
+- Version information becomes part of the resource path.
+- Supporting multiple versions may require additional routing and handler code.
+
+URL versioning is a practical default for many REST APIs, especially when you are building a new project.
+
+### 3.2 Header Versioning
+
+Header versioning communicates the API version through a custom HTTP request header.
+
+For example:
+
+```http
+GET /api/products HTTP/1.1
+Host: localhost:8080
+API-Version: 2
+```
+
+The URL remains the same, but the server selects the response format based on the header.
+
+Advantages:
+
+- Keeps URLs clean.
+- Separates version information from resource paths.
+- Allows clients to request different versions of the same endpoint.
+
+Disadvantages:
+
+- The version is less visible when reading URLs.
+- Developers must remember to send the correct header.
+- Testing and caching can require additional configuration.
+
+If a response changes based on a request header, shared caches should account for that header. The server can use the Vary response header to indicate that the response depends on a particular request header.
+
+### 3.3 Media-Type Versioning
+
+Media-type versioning uses the HTTP Accept header to indicate which representation the client wants.
+
+For example:
+
+```http
+GET /api/products HTTP/1.1
+Host: localhost:8080
+Accept: application/vnd.example.v2+json
+```
+
+Here, the client requests version 2 of the API representation.
+
+The server can return the version-specific representation while keeping the endpoint URL unchanged.
+
+Advantages:
+
+- Uses HTTP content negotiation.
+- Keeps resource URLs independent of representation versions.
+- Can support different representations of the same resource.
+
+Disadvantages:
+
+- Less familiar to many developers.
+- Requires clients to construct the correct media type.
+- Can make API testing and documentation more complicated.
+- Requires careful handling of unsupported media types.
+
+### Strategy Comparison
+
+| Strategy | Version location | Main advantage | Main tradeoff |
+| --- | --- | --- | --- |
+| URL path | /api/v1 | Simple and visible | Version appears in URL |
+| Header | API-Version | Clean URLs | Less visible |
+| Media type | Accept | HTTP content negotiation | More complex |
+
+There is no single versioning strategy that every API must use. Choose one that your clients can understand and your team can maintain consistently.
+
+---
+
+## 4. Implementing URL Path Versioning in Go
+
+Let's begin with URL path versioning.
+
+We will create two API versions:
+
+- Version 1 returns the original product response.
+- Version 2 returns an updated product response.
+
+Go's standard library provides net/http and http.ServeMux for routing.
+
+In Go 1.22 and later, ServeMux supports method-aware patterns and path wildcards.
+
+For this example, we will use explicit route patterns.
+
+File: `main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+    "encoding/json"
+    "log"
+    "net/http"
+)
+
+type ProductV1 struct {
+    ID    int    `json:"id"`
+    Name  string `json:"name"`
+    Price int    `json:"price"`
+}
+
+type ProductV2 struct {
+    ID    int    `json:"id"`
+    Title string `json:"title"`
+    Price struct {
+        Amount   int    `json:"amount"`
+        Currency string `json:"currency"`
+    } `json:"price"`
+}
+
+func productsV1(w http.ResponseWriter, r *http.Request) {
+    product := ProductV1{
+        ID:    1,
+        Name:  "Laptop",
+        Price: 75000,
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    json.NewEncoder(w).Encode(product)
+}
+
+func productsV2(w http.ResponseWriter, r *http.Request) {
+    product := ProductV2{
+        ID:    1,
+        Title: "Laptop",
+    }
+
+    product.Price.Amount = 75000
+    product.Price.Currency = "BDT"
+
+    w.Header().Set("Content-Type", "application/json")
+
+    json.NewEncoder(w).Encode(product)
+}
 
 func main() {
-	fmt.Println("Hello from API Versioning")
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /api/v1/products", productsV1)
+    mux.HandleFunc("GET /api/v2/products", productsV2)
+
+    log.Println("Server running at http://localhost:8080")
+
+    log.Fatal(http.ListenAndServe(":8080", mux))
 }
 ```
 
-## Next Steps
+### Run the Server
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying api versioning to a small project.
+```bash
+go run main.go
+```
+
+Expected terminal output:
+
+```text
+2026/12/25 Server running at http://localhost:8080
+```
+
+### Test Version 1
+
+Open another terminal:
+
+```bash
+curl http://localhost:8080/api/v1/products
+```
+
+Expected response:
+
+```json
+{
+  "id": 1,
+  "name": "Laptop",
+  "price": 75000
+}
+```
+
+### Test Version 2
+
+```bash
+curl http://localhost:8080/api/v2/products
+```
+
+Expected response:
+
+```json
+{
+  "id": 1,
+  "title": "Laptop",
+  "price": {
+    "amount": 75000,
+    "currency": "BDT"
+  }
+}
+```
+
+Both versions are available simultaneously.
+
+Existing applications can continue using version 1, while newer applications can use version 2.
+
+### Why Use Separate Response Types?
+
+Notice that we created two different Go structures:
+
+```go
+type ProductV1 struct {
+    ID    int    `json:"id"`
+    Name  string `json:"name"`
+    Price int    `json:"price"`
+}
+```
+
+And:
+
+```go
+type ProductV2 struct {
+    ID    int    `json:"id"`
+    Title string `json:"title"`
+    Price struct {
+        Amount   int    `json:"amount"`
+        Currency string `json:"currency"`
+    } `json:"price"`
+}
+```
+
+This keeps each API version's response structure explicit.
+
+Avoid forcing multiple versions into one structure with many optional fields and complicated conditional logic. Separate response types make it easier to understand and maintain each contract.
+
+---
+
+## 5. Organizing Versioned Routes
+
+As an API grows, placing every route in main.go becomes difficult to maintain.
+
+You can organize routes by version using separate registration functions.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "log"
+    "net/http"
+)
+
+type Product struct {
+    ID   int    `json:"id"`
+    Name string `json:"name"`
+}
+
+type ProductV2 struct {
+    ID    int    `json:"id"`
+    Title string `json:"title"`
+}
+
+func registerV1(mux *http.ServeMux) {
+    mux.HandleFunc("GET /api/v1/products", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        product := Product{
+            ID:   1,
+            Name: "Laptop",
+        }
+
+        w.Header().Set("Content-Type", "application/json")
+        json.NewEncoder(w).Encode(product)
+    })
+}
+
+func registerV2(mux *http.ServeMux) {
+    mux.HandleFunc("GET /api/v2/products", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        product := ProductV2{
+            ID:    1,
+            Title: "Laptop",
+        }
+
+        w.Header().Set("Content-Type", "application/json")
+        json.NewEncoder(w).Encode(product)
+    })
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    registerV1(mux)
+    registerV2(mux)
+
+    log.Println("Server running at http://localhost:8080")
+
+    log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run it:
+
+```bash
+go run main.go
+```
+
+Test both versions:
+
+```bash
+curl http://localhost:8080/api/v1/products
+curl http://localhost:8080/api/v2/products
+```
+
+This structure becomes more useful when an API has many resources.
+
+A larger project might organize version-specific handlers into separate packages:
+
+```text
+internal/
+├── api/
+│   ├── v1/
+│   │   ├── products.go
+│   │   └── users.go
+│   └── v2/
+│       ├── products.go
+│       └── users.go
+├── service/
+│   └── product_service.go
+└── repository/
+    └── product_repository.go
+```
+
+The service and repository layers can often be shared between versions.
+
+Each version should have its own API contract, but that does not mean every version needs a completely separate business logic implementation.
+
+---
+
+## 6. Implementing Header Versioning in Go
+
+Now let's implement header versioning.
+
+Instead of requesting different URLs, clients will send an API-Version header.
+
+For example:
+
+```http
+GET /api/products
+API-Version: 1
+```
+
+Or:
+
+```http
+GET /api/products
+API-Version: 2
+```
+
+The server reads the header and chooses the correct response.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+)
+
+type ProductV1 struct {
+    ID   int    `json:"id"`
+    Name string `json:"name"`
+}
+
+type ProductV2 struct {
+    ID    int    `json:"id"`
+    Title string `json:"title"`
+}
+
+func productsHandler(w http.ResponseWriter, r *http.Request) {
+    version := r.Header.Get("API-Version")
+
+    w.Header().Set("Content-Type", "application/json")
+    w.Header().Set("Vary", "API-Version")
+
+    switch version {
+    case "1":
+        product := ProductV1{
+            ID:   1,
+            Name: "Laptop",
+        }
+
+        json.NewEncoder(w).Encode(product)
+
+    case "2":
+        product := ProductV2{
+            ID:    1,
+            Title: "Laptop",
+        }
+
+        json.NewEncoder(w).Encode(product)
+
+    default:
+        http.Error(
+            w,
+            "Unsupported API version",
+            http.StatusBadRequest,
+        )
+    }
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /api/products", productsHandler)
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+### Run the Server
+
+```bash
+go run main.go
+```
+
+### Request Version 1
+
+```bash
+curl -i -H "API-Version: 1" http://localhost:8080/api/products
+```
+
+Expected JSON response:
+
+```json
+{
+  "id": 1,
+  "name": "Laptop"
+}
+```
+
+### Request Version 2
+
+```bash
+curl -i -H "API-Version: 2" http://localhost:8080/api/products
+```
+
+Expected JSON response:
+
+```json
+{
+  "id": 1,
+  "title": "Laptop"
+}
+```
+
+### What Does Vary Do?
+
+The response contains:
+
+```http
+Vary: API-Version
+```
+
+This tells HTTP caches that the response can differ depending on the API-Version request header.
+
+Without correct cache variation, a shared cache could serve a response created for one version to a client requesting another version.
+
+For production applications, also consider whether your API should return HTTP 400 or another documented status when the version header is missing or unsupported.
+
+The important thing is to define the behavior clearly and keep it consistent.
+
+---
+
+## 7. Implementing Media-Type Versioning
+
+Media-type versioning uses the Accept header.
+
+A client might send:
+
+```http
+Accept: application/vnd.example.v2+json
+```
+
+The server checks the requested media type and returns the matching representation.
+
+This example supports two media types:
+
+- `application/vnd.example.v1+json`
+- `application/vnd.example.v2+json`
+
+File: `main.go`
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+)
+
+type ProductV1 struct {
+    ID   int    `json:"id"`
+    Name string `json:"name"`
+}
+
+type ProductV2 struct {
+    ID    int    `json:"id"`
+    Title string `json:"title"`
+}
+
+func productsHandler(w http.ResponseWriter, r *http.Request) {
+    accept := r.Header.Get("Accept")
+
+    switch accept {
+    case "application/vnd.example.v1+json":
+        product := ProductV1{
+            ID:   1,
+            Name: "Laptop",
+        }
+
+        w.Header().Set(
+            "Content-Type",
+            "application/vnd.example.v1+json",
+        )
+
+        w.Header().Set("Vary", "Accept")
+
+        json.NewEncoder(w).Encode(product)
+
+    case "application/vnd.example.v2+json":
+        product := ProductV2{
+            ID:    1,
+            Title: "Laptop",
+        }
+
+        w.Header().Set(
+            "Content-Type",
+            "application/vnd.example.v2+json",
+        )
+
+        w.Header().Set("Vary", "Accept")
+
+        json.NewEncoder(w).Encode(product)
+
+    default:
+        http.Error(
+            w,
+            "Unsupported media type",
+            http.StatusNotAcceptable,
+        )
+    }
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /api/products", productsHandler)
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+### Run the Server
+
+```bash
+go run main.go
+```
+
+### Request Version 1
+
+```bash
+curl -i \
+  -H "Accept: application/vnd.example.v1+json" \
+  http://localhost:8080/api/products
+```
+
+Expected JSON response:
+
+```json
+{
+  "id": 1,
+  "name": "Laptop"
+}
+```
+
+### Request Version 2
+
+```bash
+curl -i \
+  -H "Accept: application/vnd.example.v2+json" \
+  http://localhost:8080/api/products
+```
+
+Expected JSON response:
+
+```json
+{
+  "id": 1,
+  "title": "Laptop"
+}
+```
+
+### Why Return HTTP 406?
+
+The server returns:
+
+```text
+406 Not Acceptable
+```
+
+when it cannot provide a representation matching the client's requested media type.
+
+This is more appropriate than silently returning an unrelated version.
+
+The example uses exact header matching to keep the lesson simple. Real HTTP Accept headers can contain multiple media types, quality values, and wildcards. A production implementation should parse and negotiate supported media types rather than assuming the header contains only one exact value.
+
+---
+
+## 8. Supporting Two API Versions at Once
+
+Supporting multiple API versions means keeping older contracts available while newer versions are introduced.
+
+Imagine your API currently supports:
+
+```text
+/api/v1/products
+/api/v2/products
+```
+
+Version 1 uses the original response structure, while version 2 contains the redesigned structure.
+
+You should not immediately remove version 1 when version 2 becomes available.
+
+Instead, use a gradual migration process.
+
+### A Practical Migration Strategy
+
+#### Step 1: Keep the existing version working
+
+Do not change the response contract of version 1.
+
+#### Step 2: Create the new version
+
+Add version 2 with the updated request and response formats.
+
+#### Step 3: Share internal business logic
+
+Both versions can use the same service layer when their business behavior is identical.
+
+#### Step 4: Update documentation
+
+Explain the differences between versions and show migration examples.
+
+#### Step 5: Inform existing clients
+
+Communicate that a new version is available and explain whether the older version will eventually be retired.
+
+#### Step 6: Monitor usage
+
+Measure how many requests still use version 1 and identify clients that need additional migration time.
+
+#### Step 7: Retire the old version carefully
+
+Only remove version 1 after communicating the retirement timeline and giving clients a reasonable migration opportunity.
+
+### Example Project Structure
+
+```text
+internal/
+├── api/
+│   ├── v1/
+│   │   └── products.go
+│   └── v2/
+│       └── products.go
+├── service/
+│   └── product_service.go
+└── repository/
+    └── product_repository.go
+```
+
+The two API versions can call the same service:
+
+```go
+type ProductService interface {
+    GetProducts() ([]Product, error)
+}
+```
+
+Each version converts the internal product data into its own response structure.
+
+For example:
+
+```go
+func toV1(product Product) ProductV1 {
+    return ProductV1{
+        ID:    product.ID,
+        Name:  product.Name,
+        Price: product.Price,
+    }
+}
+
+func toV2(product Product) ProductV2 {
+    return ProductV2{
+        ID:    product.ID,
+        Title: product.Name,
+    }
+}
+```
+
+This approach separates API representation from business logic.
+
+The service remains responsible for application behavior, while each API version controls how data is presented to clients.
+
+---
+
+## 9. Deprecating an API Version
+
+Sometimes an older API version must eventually be retired.
+
+For example, you might decide that version 1 will no longer be supported because version 2 provides a better contract.
+
+However, clients need time to migrate.
+
+Deprecation means that an API version is still available but is no longer recommended for new development.
+
+Sunset means that the API version is scheduled to stop working at a specified future date.
+
+A responsible deprecation process communicates this information clearly.
+
+### 9.1 The Deprecation Header
+
+The Deprecation response header communicates that a resource or API version has been deprecated.
+
+For example:
+
+```http
+Deprecation: @1798761600
+```
+
+The value uses a structured date representation defined by the applicable HTTP deprecation specification. The example timestamp represents a future date, but you should calculate and publish the actual date for your API.
+
+A server can send a deprecation header on responses from an older API version.
+
+### 9.2 The Sunset Header
+
+The Sunset header communicates when the deprecated resource is expected to become unavailable.
+
+For example:
+
+```http
+Sunset: Fri, 31 Dec 2027 23:59:59 GMT
+```
+
+Unlike the Deprecation header, the Sunset header uses an HTTP-date value.
+
+These headers serve different purposes:
+
+- Deprecation indicates that the API is deprecated.
+- Sunset indicates when the API is expected to become unavailable.
+
+A deprecation notice does not automatically disable an endpoint. Your application must implement the actual retirement process separately.
+
+### 9.3 Adding Deprecation Headers in Go
+
+You can add these headers to the version 1 response.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+    "time"
+)
+
+type ProductV1 struct {
+    ID   int    `json:"id"`
+    Name string `json:"name"`
+}
+
+func productsV1(w http.ResponseWriter, r *http.Request) {
+    product := ProductV1{
+        ID:   1,
+        Name: "Laptop",
+    }
+
+    deprecationTime := time.Date(
+        2027,
+        time.January,
+        1,
+        0,
+        0,
+        0,
+        0,
+        time.UTC,
+    )
+
+    sunsetTime := time.Date(
+        2027,
+        time.December,
+        31,
+        23,
+        59,
+        59,
+        0,
+        time.UTC,
+    )
+
+    w.Header().Set(
+        "Deprecation",
+        "@"+deprecationTime.Format("1136239445"),
+    )
+
+    w.Header().Set(
+        "Sunset",
+        sunsetTime.Format(http.TimeFormat),
+    )
+
+    w.Header().Set(
+        "Link",
+        `<https://example.com/docs/migration-v1-to-v2>; rel="deprecation"`,
+    )
+
+    w.Header().Set("Content-Type", "application/json")
+
+    json.NewEncoder(w).Encode(product)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /api/v1/products", productsV1)
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+### Run the Server
+
+```bash
+go run main.go
+```
+
+Test it:
+
+```bash
+curl -i http://localhost:8080/api/v1/products
+```
+
+You should receive headers similar to:
+
+```http
+Deprecation: @1798761600
+Sunset: Fri, 31 Dec 2027 23:59:59 GMT
+Link: <https://example.com/docs/migration-v1-to-v2>; rel="deprecation"
+Content-Type: application/json
+```
+
+The exact date values depend on the configured timestamps.
+
+The Link header points clients toward migration information. Use a real documentation URL belonging to your API.
+
+### 9.4 Documentation and Communication
+
+HTTP headers alone are not enough.
+
+Your deprecation announcement should explain:
+
+- Which version is deprecated.
+- Why it is being deprecated.
+- Which version should replace it.
+- What changes clients need to make.
+- The date when support will end.
+- Where developers can get migration assistance.
+
+You can communicate this through:
+
+- API documentation.
+- Developer announcements.
+- Email notifications.
+- Changelogs.
+- Dashboard notifications.
+- Release notes.
+
+### 9.5 Give Clients Enough Time
+
+Do not announce deprecation today and remove the endpoint tomorrow.
+
+A reasonable migration period depends on your users and the type of API.
+
+For a public API used by many external developers, the migration period may need to be several months or longer.
+
+For an internal API controlled by one development team, a shorter timeline may be practical.
+
+The important thing is to publish the timeline, monitor usage, and communicate changes before removing support.
+
+---
+
+## 10. Avoiding Too Much Versioning
+
+Versioning is useful, but creating too many versions can make an API difficult to maintain.
+
+Imagine an API with:
+
+```text
+/api/v1/products
+/api/v2/products
+/api/v3/products
+/api/v4/products
+/api/v5/products
+```
+
+If every version has separate business logic, tests, documentation, and bug fixes, maintenance becomes expensive.
+
+Developers must also understand which version they should use.
+
+### Do Not Create a New Version for Every Change
+
+Many improvements do not require a new major API version.
+
+For example:
+
+- Adding a new endpoint.
+- Adding an optional response field.
+- Improving database query performance.
+- Fixing an internal implementation bug.
+- Adding an optional query parameter without changing existing behavior.
+
+These changes can often be introduced without changing the API version.
+
+### Avoid Premature Versioning
+
+You do not need multiple API versions before you have a real compatibility problem.
+
+If you are building a small application and control all its clients, starting with one stable API contract may be enough.
+
+You can introduce versioning when:
+
+- External developers depend on your API.
+- Multiple applications use different contracts.
+- You need to introduce breaking changes.
+- Older clients cannot be updated immediately.
+- Your API has a documented compatibility policy.
+
+### Establish a Versioning Policy
+
+A simple policy can answer important questions:
+
+- How do you decide whether a change is breaking?
+- When do you create a new major version?
+- How long do you support older versions?
+- How do you announce deprecations?
+- How much migration time do clients receive?
+- How do you monitor version usage?
+
+Consistency is more important than choosing a complicated versioning system.
+
+For many new Go REST APIs, URL path versioning is a practical starting point because it is easy to understand, document, and route.
+
+---
+
+## 11. Common Mistakes
+
+### Mistake 1: Changing an Existing API Without Checking Compatibility
+
+Renaming a response field or changing its data type can break applications that depend on the original format.
+
+Better approach: Identify breaking changes before implementation and introduce a new version when necessary.
+
+### Mistake 2: Creating a New Version for Every Small Improvement
+
+Adding a new optional field or improving performance usually does not require a new API version.
+
+Better approach: Preserve backward compatibility and create new versions only when the API contract needs a breaking change.
+
+### Mistake 3: Removing an Old Version Immediately
+
+Existing mobile applications and external integrations may not be updated when a new version becomes available.
+
+Better approach: Keep the older version available during a published migration period.
+
+### Mistake 4: Duplicating All Business Logic
+
+Creating completely separate applications for each API version can lead to duplicated code and inconsistent behavior.
+
+Better approach: Keep version-specific request and response structures separate while sharing common services and repositories.
+
+### Mistake 5: Forgetting Cache Behavior With Header Versioning
+
+If an API returns different responses based on a request header, shared caches may serve the wrong representation unless they account for that header.
+
+Better approach: Use the appropriate Vary header and configure your caching infrastructure correctly.
+
+### Mistake 6: Returning the Wrong Version for Unsupported Requests
+
+Silently returning the latest version when a client requests an unsupported version can cause unexpected compatibility problems.
+
+Better approach: Return a documented error response when the requested version is not supported.
+
+### Mistake 7: Deprecating Without Communication
+
+A Deprecation header does not guarantee that developers will notice the change.
+
+Better approach: Publish migration documentation, announce the timeline, and monitor usage.
+
+### Mistake 8: Treating Version Numbers as a Replacement for Good API Design
+
+Creating a new version does not solve every design problem.
+
+Better approach: Design stable resource names, predictable responses, consistent error formats, and backward-compatible changes from the beginning.
+
+---
+
+## 12. Practice Exercises
+
+Use these exercises to test your understanding of API versioning in Go.
+
+### Exercise 1: Build Two URL Versions
+
+Create a product API with two versions.
+
+Version 1 should return:
+
+```json
+{
+  "id": 1,
+  "name": "Monitor"
+}
+```
+
+Version 2 should return:
+
+```json
+{
+  "id": 1,
+  "title": "Monitor",
+  "currency": "BDT"
+}
+```
+
+Your task:
+
+- Create separate Go response structures.
+- Register /api/v1/products.
+- Register /api/v2/products.
+- Return the correct JSON from each handler.
+- Test both endpoints using curl.
+
+### Exercise 2: Add Header Versioning
+
+Create a single endpoint:
+
+```text
+/api/products
+```
+
+Your task:
+
+- Read the API-Version request header.
+- Return the version 1 response when the value is 1.
+- Return the version 2 response when the value is 2.
+- Set Vary: API-Version.
+- Return HTTP 400 when the version is missing or unsupported.
+
+### Exercise 3: Deprecate an Old API Version
+
+Assume version 1 will stop working at a published future date.
+
+Your task:
+
+- Keep version 1 operational.
+- Add a Deprecation response header.
+- Add a Sunset response header.
+- Add a Link header pointing to migration documentation.
+- Create a version 2 endpoint.
+- Explain how you would notify developers and decide when version 1 can be removed.
+
+### Solutions
+
+The following solutions use simplified examples to demonstrate the main concepts.
+
+#### Solution 1: Build Two URL Versions
+
+File: `main.go`
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+)
+
+type ProductV1 struct {
+    ID   int    `json:"id"`
+    Name string `json:"name"`
+}
+
+type ProductV2 struct {
+    ID       int    `json:"id"`
+    Title    string `json:"title"`
+    Currency string `json:"currency"`
+}
+
+func productsV1(w http.ResponseWriter, r *http.Request) {
+    product := ProductV1{
+        ID:   1,
+        Name: "Monitor",
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    json.NewEncoder(w).Encode(product)
+}
+
+func productsV2(w http.ResponseWriter, r *http.Request) {
+    product := ProductV2{
+        ID:       1,
+        Title:    "Monitor",
+        Currency: "BDT",
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    json.NewEncoder(w).Encode(product)
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /api/v1/products", productsV1)
+    mux.HandleFunc("GET /api/v2/products", productsV2)
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/api/v1/products
+curl http://localhost:8080/api/v2/products
+```
+
+#### Solution 2: Add Header Versioning
+
+File: `main.go`
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+)
+
+type ProductV1 struct {
+    ID   int    `json:"id"`
+    Name string `json:"name"`
+}
+
+type ProductV2 struct {
+    ID    int    `json:"id"`
+    Title string `json:"title"`
+}
+
+func productsHandler(w http.ResponseWriter, r *http.Request) {
+    version := r.Header.Get("API-Version")
+
+    w.Header().Set("Vary", "API-Version")
+    w.Header().Set("Content-Type", "application/json")
+
+    switch version {
+    case "1":
+        json.NewEncoder(w).Encode(ProductV1{
+            ID:   1,
+            Name: "Monitor",
+        })
+
+    case "2":
+        json.NewEncoder(w).Encode(ProductV2{
+            ID:    1,
+            Title: "Monitor",
+        })
+
+    default:
+        http.Error(
+            w,
+            "Unsupported API version",
+            http.StatusBadRequest,
+        )
+    }
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /api/products", productsHandler)
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test version 2:
+
+```bash
+curl -i -H "API-Version: 2" http://localhost:8080/api/products
+```
+
+#### Solution 3: Deprecate an Old API Version
+
+File: `main.go`
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+    "time"
+)
+
+type Product struct {
+    ID   int    `json:"id"`
+    Name string `json:"name"`
+}
+
+func productsV1(w http.ResponseWriter, r *http.Request) {
+    sunset := time.Date(
+        2027,
+        time.December,
+        31,
+        23,
+        59,
+        59,
+        0,
+        time.UTC,
+    )
+
+    deprecation := time.Date(
+        2027,
+        time.January,
+        1,
+        0,
+        0,
+        0,
+        0,
+        time.UTC,
+    )
+
+    w.Header().Set(
+        "Deprecation",
+        "@"+deprecation.Format("1136239445"),
+    )
+
+    w.Header().Set(
+        "Sunset",
+        sunset.Format(http.TimeFormat),
+    )
+
+    w.Header().Set(
+        "Link",
+        `<https://example.com/docs/migration>; rel="deprecation"`,
+    )
+
+    w.Header().Set("Content-Type", "application/json")
+
+    json.NewEncoder(w).Encode(Product{
+        ID:   1,
+        Name: "Monitor",
+    })
+}
+
+func productsV2(w http.ResponseWriter, r *http.Request) {
+    w.Header().Set("Content-Type", "application/json")
+
+    json.NewEncoder(w).Encode(map[string]any{
+        "id":    1,
+        "title": "Monitor",
+    })
+}
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /api/v1/products", productsV1)
+    mux.HandleFunc("GET /api/v2/products", productsV2)
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Check the deprecated endpoint:
+
+```bash
+curl -i http://localhost:8080/api/v1/products
+```
+
+Check the new endpoint:
+
+```bash
+curl -i http://localhost:8080/api/v2/products
+```
+
+The old version remains available while clients migrate.
+
+Before removing it, publish the retirement date, communicate the migration requirements, monitor remaining usage, and provide reasonable time for affected clients to update their applications.
+
+---
+
+## Summary
+
+- API versioning allows an API to evolve without unexpectedly breaking existing clients.
+- A breaking change can require existing clients to modify their code, while a non-breaking change preserves the existing contract.
+- Common breaking changes include renaming fields, changing data types, removing endpoints, and changing authentication requirements.
+- URL path versioning places the version in the endpoint, such as /api/v1/products.
+- Header versioning uses a request header such as API-Version.
+- Media-type versioning uses the Accept header to request a particular representation.
+- Go's net/http package and http.ServeMux can implement all three approaches.
+- Supporting multiple versions does not require duplicating every service and repository.
+- Keep version-specific request and response structures separate while sharing compatible business logic.
+- The Deprecation header communicates that an API is deprecated, while the Sunset header communicates when it is expected to become unavailable.
+- Publish migration documentation, communicate retirement timelines, and monitor old-version usage.
+- Avoid creating unnecessary versions for changes that can remain backward-compatible.
+- For many new REST APIs, URL path versioning is a simple and practical starting point.

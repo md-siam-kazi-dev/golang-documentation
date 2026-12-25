@@ -1,36 +1,1683 @@
 ---
 title: "JWT Authentication"
-description: "Learn about jwt authentication in Go."
 order: 10
 section: "Go - REST API Development"
-slug: "jwt-authentication"
+description: "Learn how JSON Web Tokens work, how to sign and verify HS256 tokens in Go, and how to protect REST API routes with JWT middleware."
 ---
 
-## Overview
+Imagine receiving a temporary entry pass after proving your identity at a secure building. The pass contains information about who you are and when it expires. Each time you enter a protected area, security checks whether the pass is genuine and still valid.
 
-JWT Authentication fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A JSON Web Token, commonly called a JWT, works in a similar way. After a user logs in, an API can issue a signed token that the client sends with future requests. The server verifies the signature and claims before allowing access.
 
-## Key Concepts
+In this lesson, you will understand JWT structure, implement HS256 signing and verification using Go's standard library, and protect API routes with authentication middleware.
 
-- Understand the core idea behind jwt authentication.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is a JWT?
+
+JWT stands for JSON Web Token. It is a compact format for transferring claims between two parties.
+
+A claim is a piece of information about a user or the token itself. For example, a token might identify a user, specify when the token expires, and identify the application that issued it.
+
+A JWT is commonly used for authentication in REST APIs because it allows a server to verify a signed token without looking up a session record for every request.
+
+### JWT Structure
+
+A signed JWT has three parts:
+
+```text
+header.payload.signature
+```
+
+Each part is encoded using Base64URL encoding. The three encoded parts are separated by periods.
+
+A JWT might look like this:
+
+```text
+eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9
+.
+eyJzdWIiOiIxMjMiLCJpc3MiOiJteS1hcGkiLCJleHAiOjE5MDAwMDAwMDB9
+.
+signature-data
+```
+
+The actual signature is longer than the shortened illustration above.
+
+The three parts have different responsibilities:
+
+- **Header:** Describes the token type and signing algorithm.
+- **Payload:** Contains claims such as the user ID and expiration time.
+- **Signature:** Allows the server to detect whether the signed content has been modified.
+
+### Header
+
+The header is a JSON object that describes the token.
+
+```json
+{
+  "alg": "HS256",
+  "typ": "JWT"
+}
+```
+
+The `alg` field identifies the signing algorithm. In this lesson, we will use HS256, which means HMAC with SHA-256.
+
+The `typ` field identifies the token type. It is commonly set to `JWT`.
+
+### Payload
+
+The payload contains claims.
+
+```json
+{
+  "sub": "123",
+  "iss": "my-api",
+  "iat": 1893456000,
+  "exp": 1893459600
+}
+```
+
+These fields identify the subject, issuer, issue time, and expiration time.
+
+JWT payloads are encoded, not encrypted. Anyone who obtains a token can decode its header and payload without knowing the signing secret.
+
+Never put passwords, API keys, private information, or other secrets in a JWT payload.
+
+### Signature
+
+The signature is calculated from the encoded header, encoded payload, and a secret key.
+
+For HS256, the signing input is:
+
+```text
+base64url(header).base64url(payload)
+```
+
+The server calculates an HMAC-SHA256 signature using its secret key.
+
+If someone changes the header or payload, the signature will no longer match. The server can therefore reject the modified token.
+
+---
+
+## 2. Base64URL Encoding
+
+JWT uses Base64URL encoding rather than ordinary Base64.
+
+Base64URL is designed to work safely in URLs and similar contexts. It replaces certain characters used by standard Base64 and normally omits trailing padding characters.
+
+Go provides Base64URL encoding through the standard library package `encoding/base64`.
+
+The following example encodes and decodes a string.
+
+File: `main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+	"encoding/base64"
+	"fmt"
+)
 
 func main() {
-	fmt.Println("Hello from JWT Authentication")
+	message := "Hello JWT"
+
+	encoded := base64.RawURLEncoding.EncodeToString(
+		[]byte(message),
+	)
+
+	decoded, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println("Original:", message)
+	fmt.Println("Encoded:", encoded)
+	fmt.Println("Decoded:", string(decoded))
 }
 ```
 
-## Next Steps
+Run the program:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying jwt authentication to a small project.
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Original: Hello JWT
+Encoded: SGVsbG8gSldU
+Decoded: Hello JWT
+```
+
+`RawURLEncoding` uses the URL-safe Base64 alphabet without padding. JWT uses this representation for its header, payload, and signature.
+
+Base64URL is not encryption. Encoding a value does not make it secret or prevent someone from reading it.
+
+---
+
+## 3. Standard JWT Claims
+
+JWT defines registered claim names that applications can use for common token information.
+
+The most important claims for this lesson are:
+
+| Claim | Meaning |
+|---|---|
+| `sub` | Subject, usually the user ID |
+| `exp` | Expiration time |
+| `iat` | Time the token was issued |
+| `iss` | Issuer that created the token |
+
+These claims are optional in the general JWT specification, but an application can require specific claims as part of its security policy.
+
+### Subject: `sub`
+
+The `sub` claim identifies the subject of the token.
+
+For an authenticated API user, this is commonly the user's unique database ID.
+
+```json
+{
+  "sub": "user-123"
+}
+```
+
+Use a stable identifier rather than relying on a display name that might change.
+
+### Expiration: `exp`
+
+The `exp` claim specifies when the token expires.
+
+JWT NumericDate values represent seconds since the Unix epoch.
+
+```json
+{
+  "exp": 1893459600
+}
+```
+
+After the expiration time, the server must reject the token.
+
+### Issued At: `iat`
+
+The `iat` claim records when the token was issued.
+
+```json
+{
+  "iat": 1893456000
+}
+```
+
+This can help applications check whether a token was issued at an acceptable time.
+
+### Issuer: `iss`
+
+The `iss` claim identifies the system that issued the token.
+
+```json
+{
+  "iss": "my-api"
+}
+```
+
+A server should verify that the issuer matches the expected value. Otherwise, a token issued by an unrelated system might be accepted accidentally.
+
+### Example Claims Structure in Go
+
+File: `claims.go`
+
+```go
+package main
+
+type Claims struct {
+	Subject  string `json:"sub"`
+	Issuer   string `json:"iss"`
+	IssuedAt int64  `json:"iat"`
+	Expires  int64  `json:"exp"`
+}
+```
+
+The Go structure maps JSON claim names to fields. The application can now create and validate these claims without manually building JSON strings.
+
+---
+
+## 4. HS256 Signing
+
+HS256 is a symmetric signing algorithm.
+
+The same secret key is used to sign a token and verify its signature. The server that issues tokens and the server that validates them must therefore protect and share the same secret.
+
+HS256 uses HMAC with SHA-256. Go provides the required functionality through the standard library packages `crypto/hmac` and `crypto/sha256`.
+
+### How Signing Works
+
+The signing process is:
+
+1. Create a JWT header.
+2. Create a claims payload.
+3. Encode the header using Base64URL.
+4. Encode the payload using Base64URL.
+5. Join the encoded parts with a period.
+6. Calculate an HMAC-SHA256 signature using the secret.
+7. Encode the signature using Base64URL.
+8. Join all three parts into the final token.
+
+The result is a signed JWT.
+
+### HMAC in Go
+
+Before implementing JWT signing, understand how HMAC works.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+)
+
+func main() {
+	secret := []byte("example-secret-key")
+	message := []byte("hello")
+
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(message)
+
+	signature := mac.Sum(nil)
+
+	fmt.Println(hex.EncodeToString(signature))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+<hexadecimal HMAC-SHA256 signature>
+```
+
+The exact signature is determined by the message and secret. In a JWT, the signature is encoded using Base64URL rather than hexadecimal.
+
+---
+
+## 5. Implement JWT Signing in Go
+
+For learning purposes, we will implement a small HS256 JWT signer using only Go's standard library.
+
+This implementation is educational code. It demonstrates the core mechanics, but it is not a complete replacement for a maintained JWT library in production.
+
+### Define the Header and Claims
+
+The header will contain a fixed algorithm and token type.
+
+File: `jwt.go`
+
+```go
+package main
+
+type JWTHeader struct {
+	Algorithm string `json:"alg"`
+	Type      string `json:"typ"`
+}
+
+type Claims struct {
+	Subject  string `json:"sub"`
+	Issuer   string `json:"iss"`
+	IssuedAt int64  `json:"iat"`
+	Expires  int64  `json:"exp"`
+}
+```
+
+The application will always issue HS256 tokens. The algorithm is selected by the server, not by an untrusted request.
+
+### Create the Signing Function
+
+The signing function accepts claims and a secret key.
+
+File: `jwt.go`
+
+```go
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+)
+
+var ErrInvalidToken = errors.New("invalid token")
+
+func SignJWT(claims Claims, secret []byte) (string, error) {
+	if len(secret) < 32 {
+		return "", errors.New("secret must be at least 32 bytes")
+	}
+
+	header := JWTHeader{
+		Algorithm: "HS256",
+		Type:      "JWT",
+	}
+
+	headerJSON, err := json.Marshal(header)
+	if err != nil {
+		return "", err
+	}
+
+	payloadJSON, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+
+	encoding := base64.RawURLEncoding
+
+	encodedHeader := encoding.EncodeToString(headerJSON)
+	encodedPayload := encoding.EncodeToString(payloadJSON)
+
+	signingInput := strings.Join(
+		[]string{encodedHeader, encodedPayload},
+		".",
+	)
+
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(signingInput))
+
+	signature := mac.Sum(nil)
+	encodedSignature := encoding.EncodeToString(signature)
+
+	return signingInput + "." + encodedSignature, nil
+}
+```
+
+The function serializes the header and claims as JSON. It then encodes both values and calculates the HMAC signature over their combined representation.
+
+The minimum secret length is a basic safeguard for this educational implementation. Production secret management should also consider secure generation, storage, rotation, and deployment practices.
+
+### Understand the Signing Input
+
+The signing function calculates the signature from exactly two encoded parts:
+
+```text
+encoded-header.encoded-payload
+```
+
+The signature is then appended as the third part.
+
+If an attacker changes the subject, issuer, or expiration claim, the payload changes. The original signature will no longer validate against the modified signing input.
+
+---
+
+## 6. Verify JWT Signatures
+
+Creating a token is only half of the process. A server must verify the token before trusting its claims.
+
+A safe verification process should:
+
+1. Check that the token has exactly three parts.
+2. Decode the header.
+3. Reject unsupported algorithms.
+4. Reject the `none` algorithm.
+5. Decode the payload.
+6. Recalculate the expected signature.
+7. Compare signatures safely.
+8. Validate the claims.
+9. Return the claims only if every required check succeeds.
+
+Never trust claims simply because they can be decoded.
+
+### Why Reject `alg: none`?
+
+JWT supports an unsecured token form that uses the `none` algorithm. Such a token has no cryptographic signature.
+
+A protected API must not accept an unsigned token as proof of identity.
+
+The verifier should also reject unexpected algorithms. If the application expects HS256, it must accept only HS256 rather than trusting whatever algorithm appears in the token header.
+
+### Constant-Time Signature Comparison
+
+Ordinary string comparison can reveal information through differences in comparison time.
+
+Go provides `subtle.ConstantTimeCompare` in the `crypto/subtle` package. It compares byte slices in constant time when their lengths are equal.
+
+We will use it to compare the expected signature with the supplied signature.
+
+### Implement Verification
+
+Add the following function to `jwt.go`.
+
+File: `jwt.go`
+
+```go
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+)
+
+func VerifyJWT(
+	token string,
+	secret []byte,
+	expectedIssuer string,
+) (Claims, error) {
+	var claims Claims
+
+	if len(secret) < 32 {
+		return claims, ErrInvalidToken
+	}
+
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return claims, ErrInvalidToken
+	}
+
+	encoding := base64.RawURLEncoding
+
+	headerJSON, err := encoding.DecodeString(parts[0])
+	if err != nil {
+		return claims, ErrInvalidToken
+	}
+
+	var header JWTHeader
+
+	err = json.Unmarshal(headerJSON, &header)
+	if err != nil {
+		return claims, ErrInvalidToken
+	}
+
+	if header.Algorithm != "HS256" {
+		return claims, ErrInvalidToken
+	}
+
+	if header.Type != "JWT" {
+		return claims, ErrInvalidToken
+	}
+
+	payloadJSON, err := encoding.DecodeString(parts[1])
+	if err != nil {
+		return claims, ErrInvalidToken
+	}
+
+	signature, err := encoding.DecodeString(parts[2])
+	if err != nil {
+		return claims, ErrInvalidToken
+	}
+
+	signingInput := parts[0] + "." + parts[1]
+
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(signingInput))
+
+	expectedSignature := mac.Sum(nil)
+
+	if len(signature) != len(expectedSignature) {
+		return claims, ErrInvalidToken
+	}
+
+	if subtle.ConstantTimeCompare(
+		signature,
+		expectedSignature,
+	) != 1 {
+		return claims, ErrInvalidToken
+	}
+
+	err = json.Unmarshal(payloadJSON, &claims)
+	if err != nil {
+		return claims, ErrInvalidToken
+	}
+
+	now := time.Now().Unix()
+
+	if claims.Subject == "" {
+		return claims, ErrInvalidToken
+	}
+
+	if claims.Issuer != expectedIssuer {
+		return claims, ErrInvalidToken
+	}
+
+	if claims.IssuedAt <= 0 || claims.IssuedAt > now {
+		return claims, ErrInvalidToken
+	}
+
+	if claims.Expires <= now {
+		return claims, ErrInvalidToken
+	}
+
+	return claims, nil
+}
+```
+
+This verifier accepts only the HS256 algorithm and requires the expected issuer. It also rejects tokens with missing subjects, invalid issue times, or expired expiration times.
+
+The signature is verified before the payload is trusted. This prevents an attacker from changing claims and having the application accept the modified data.
+
+### Expiration Validation
+
+The expiration check is:
+
+```go
+if claims.Expires <= now {
+	return claims, ErrInvalidToken
+}
+```
+
+A token is invalid when its expiration time is equal to or earlier than the current time.
+
+JWT specifications allow some clock-skew tolerance, but an application should define that policy deliberately. This educational implementation uses strict expiration without a tolerance window.
+
+---
+
+## 7. Create and Verify a Complete JWT
+
+Now combine the signing and verification functions into a runnable example.
+
+The example creates a token for a user, verifies it, and prints the subject and issuer.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"time"
+)
+
+func main() {
+	secret := []byte(
+		"this-is-a-demo-secret-key-at-least-32-bytes",
+	)
+
+	now := time.Now()
+
+	claims := Claims{
+		Subject:  "user-123",
+		Issuer:   "my-api",
+		IssuedAt: now.Unix(),
+		Expires:  now.Add(15 * time.Minute).Unix(),
+	}
+
+	token, err := SignJWT(claims, secret)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("JWT created")
+
+	verifiedClaims, err := VerifyJWT(
+		token,
+		secret,
+		"my-api",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("JWT verified")
+	fmt.Println("Subject:", verifiedClaims.Subject)
+	fmt.Println("Issuer:", verifiedClaims.Issuer)
+}
+```
+
+Place the `SignJWT` and `VerifyJWT` functions in `jwt.go` in the same Go package.
+
+Run the program:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+JWT created
+JWT verified
+Subject: user-123
+Issuer: my-api
+```
+
+The token is generated dynamically, so its exact encoded value changes each time.
+
+### Test an Invalid Token
+
+After creating the token, modify one character in its payload or signature before verification.
+
+For example:
+
+```go
+tamperedToken := token[:len(token)-1] + "x"
+
+_, err = VerifyJWT(
+	tamperedToken,
+	secret,
+	"my-api",
+)
+
+if err != nil {
+	fmt.Println("Tampered token rejected")
+}
+```
+
+Expected output for the additional test:
+
+```text
+Tampered token rejected
+```
+
+A modified token should fail signature verification. A verifier must never accept claims from a token whose signature is invalid.
+
+---
+
+## 8. Protect Routes With JWT Middleware
+
+In a REST API, clients commonly send JWTs through the `Authorization` header.
+
+The usual format is:
+
+```http
+Authorization: Bearer your-jwt-token
+```
+
+The middleware reads this header, extracts the token, verifies it, and places the authenticated user's identity into request context.
+
+The protected handler can then access the subject without parsing the token again.
+
+### Create a Context Helper
+
+Use a private context key to store the authenticated user's subject.
+
+File: `context.go`
+
+```go
+package main
+
+import (
+	"context"
+	"net/http"
+)
+
+type contextKey string
+
+const subjectContextKey contextKey = "authenticatedSubject"
+
+func WithSubject(
+	ctx context.Context,
+	subject string,
+) context.Context {
+	return context.WithValue(
+		ctx,
+		subjectContextKey,
+		subject,
+	)
+}
+
+func SubjectFromContext(
+	r *http.Request,
+) (string, bool) {
+	subject, ok := r.Context().Value(
+		subjectContextKey,
+	).(string)
+
+	return subject, ok
+}
+```
+
+The context carries request-scoped identity information through the handler chain. It does not replace database lookups or authorization checks.
+
+### Create JWT Middleware
+
+The middleware needs the signing secret and expected issuer.
+
+File: `middleware.go`
+
+```go
+package main
+
+import (
+	"net/http"
+	"strings"
+)
+
+func JWTAuthMiddleware(
+	secret []byte,
+	issuer string,
+) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(
+			w http.ResponseWriter,
+			r *http.Request,
+		) {
+			header := r.Header.Get("Authorization")
+
+			parts := strings.SplitN(header, " ", 2)
+
+			if len(parts) != 2 ||
+				!strings.EqualFold(parts[0], "Bearer") {
+				http.Error(
+					w,
+					"Unauthorized",
+					http.StatusUnauthorized,
+				)
+				return
+			}
+
+			token := strings.TrimSpace(parts[1])
+
+			if token == "" {
+				http.Error(
+					w,
+					"Unauthorized",
+					http.StatusUnauthorized,
+				)
+				return
+			}
+
+			claims, err := VerifyJWT(
+				token,
+				secret,
+				issuer,
+			)
+			if err != nil {
+				http.Error(
+					w,
+					"Unauthorized",
+					http.StatusUnauthorized,
+				)
+				return
+			}
+
+			ctx := WithSubject(
+				r.Context(),
+				claims.Subject,
+			)
+
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+```
+
+The middleware rejects missing, malformed, expired, incorrectly signed, and otherwise invalid tokens. It returns HTTP 401 without exposing internal verification details.
+
+After successful verification, the subject is added to request context.
+
+### Create a Protected Handler
+
+File: `handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+func ProfileHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	subject, ok := SubjectFromContext(r)
+	if !ok {
+		http.Error(
+			w,
+			"Unauthorized",
+			http.StatusUnauthorized,
+		)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(map[string]any{
+		"message": "Authenticated successfully",
+		"user_id": subject,
+	})
+}
+```
+
+The handler reads the authenticated subject from context. In a real application, it can use that subject to load the user's profile from the database.
+
+### Connect the Route
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+	"os"
+)
+
+func main() {
+	secret := os.Getenv("JWT_SECRET")
+	if len(secret) < 32 {
+		log.Fatal("JWT_SECRET must contain at least 32 bytes")
+	}
+
+	mux := http.NewServeMux()
+
+	profile := http.HandlerFunc(ProfileHandler)
+
+	mux.Handle(
+		"GET /api/profile",
+		JWTAuthMiddleware(
+			[]byte(secret),
+			"my-api",
+		)(profile),
+	)
+
+	log.Println("Server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+The server reads the JWT secret from an environment variable rather than hardcoding it in the source code.
+
+Run the server with a development secret:
+
+```bash
+export JWT_SECRET="this-is-a-demo-secret-key-at-least-32-bytes"
+go run .
+```
+
+Expected startup output:
+
+```text
+Server running on :8080
+```
+
+This route now requires a valid JWT issued with the configured secret and expected issuer.
+
+To test it, create a token using the signing example with the same secret and issuer, then send it in the `Authorization` header:
+
+```bash
+curl -i \
+  -H "Authorization: Bearer YOUR_GENERATED_TOKEN" \
+  http://localhost:8080/api/profile
+```
+
+Expected response shape:
+
+```json
+{
+  "message": "Authenticated successfully",
+  "user_id": "user-123"
+}
+```
+
+The token value must be a real token generated by the signing function. The text `YOUR_GENERATED_TOKEN` is explanatory and is not itself a valid credential.
+
+---
+
+## 9. Access Tokens vs Refresh Tokens
+
+Applications often use two kinds of tokens: access tokens and refresh tokens.
+
+They have different responsibilities and should not be treated as interchangeable.
+
+### Access Tokens
+
+An access token is used to access protected API resources.
+
+Access tokens should generally have a relatively short lifetime. If an access token is stolen, a short expiration period limits how long it remains useful.
+
+For example, an application might issue an access token that expires after 15 minutes. The exact lifetime depends on the application's risk and usability requirements.
+
+A client sends the access token with protected requests:
+
+```http
+GET /api/profile
+Authorization: Bearer access-token
+```
+
+The server verifies the signature and required claims before processing the request.
+
+### Refresh Tokens
+
+A refresh token is used to obtain a new access token after the previous access token expires.
+
+A refresh token generally has a longer lifetime and must be protected carefully. It should only be accepted by a dedicated refresh endpoint, not used as an ordinary access token.
+
+A typical flow is:
+
+1. The user logs in.
+2. The server issues an access token and refresh token.
+3. The client uses the access token for API requests.
+4. The access token expires.
+5. The client sends the refresh token to the refresh endpoint.
+6. The server validates the refresh token.
+7. The server issues a new access token, and possibly rotates the refresh token.
+
+Refresh tokens should be stored securely and should support revocation or rotation. For browser applications, storing refresh tokens in appropriately protected cookies may be preferable to exposing them to JavaScript.
+
+### Why Use Two Tokens?
+
+The main reason is to balance security and usability.
+
+Short-lived access tokens reduce the time available to use a stolen token. Refresh tokens allow users to continue using the application without repeatedly entering their passwords.
+
+A refresh token should have its own validation rules and should not be accepted by normal protected routes. Consider including a token type or purpose claim and validating it explicitly.
+
+---
+
+## 10. Stateless JWTs and Revocation
+
+One important feature of JWT authentication is that a server can validate a token without retrieving a session record for every request.
+
+This is useful for distributed systems because multiple API instances can verify tokens using the same trusted signing configuration.
+
+However, stateless authentication has a limitation: a valid signed token normally remains valid until it expires.
+
+Suppose a user logs out or an administrator disables their account. A previously issued JWT might still have a valid signature and an expiration time in the future.
+
+The server will continue accepting it unless the application has an additional revocation mechanism.
+
+### Common Revocation Strategies
+
+There are several ways to handle this limitation.
+
+### Short-lived access tokens
+
+Use short expiration times so that stolen or unwanted access tokens become invalid quickly.
+
+### Token denylist
+
+Store revoked token identifiers, such as a unique `jti` claim, in a shared store. Check the denylist during verification.
+
+This introduces a lookup on each request, reducing some of the stateless performance benefits.
+
+### Token version
+
+Store a token version or authentication version for each user. When a user's credentials change or an account is disabled, increment the version.
+
+The server must compare the token's version against the current version stored for that user.
+
+### Refresh token revocation
+
+Store refresh-token records and revoke them when a user logs out or an account is compromised. This prevents those refresh tokens from creating new access tokens.
+
+### Choosing a Strategy
+
+There is no single revocation strategy that fits every application.
+
+A small application may start with short-lived access tokens and protected refresh-token records. A system with strict account-disable requirements may also need immediate revocation checks.
+
+Remember that a JWT signature proves that the token was signed by a trusted issuer. It does not prove that the user still has permission to access every resource.
+
+---
+
+## 11. Secret Management With Environment Variables
+
+HS256 uses a shared secret key. Anyone who obtains that secret can potentially create tokens that your server will accept.
+
+Treat the signing secret like a database password or another critical application credential.
+
+### Avoid Hardcoding Secrets
+
+This is unsafe:
+
+```go
+secret := []byte("my-secret")
+```
+
+A secret committed to a Git repository can remain in its history even after the visible source code is changed.
+
+Never commit production signing secrets to source control.
+
+### Read the Secret From an Environment Variable
+
+Go provides `os.Getenv` for reading environment variables.
+
+```go
+secret := os.Getenv("JWT_SECRET")
+
+if len(secret) < 32 {
+	log.Fatal("JWT_SECRET is missing or too short")
+}
+```
+
+For local development, you can export a secret in your terminal:
+
+```bash
+export JWT_SECRET="this-is-a-demo-secret-key-at-least-32-bytes"
+```
+
+Then start the application:
+
+```bash
+go run .
+```
+
+For production, use your hosting platform's secret-management settings or a dedicated secret manager.
+
+### Generate a Strong Secret
+
+Use cryptographically secure random bytes rather than choosing a short human-readable password.
+
+The following program generates a random 32-byte secret and prints it as hexadecimal text.
+
+File: `generate_secret.go`
+
+```go
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log"
+)
+
+func main() {
+	secret := make([]byte, 32)
+
+	_, err := rand.Read(secret)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println(hex.EncodeToString(secret))
+}
+```
+
+Run:
+
+```bash
+go run generate_secret.go
+```
+
+Expected output:
+
+```text
+A different 64-character hexadecimal secret each time
+```
+
+Use the generated value as the environment variable value. Keep it private and do not paste it into public repositories, logs, or frontend code.
+
+### Secret Rotation
+
+A production application should have a plan for rotating signing secrets.
+
+When changing the secret, tokens signed with the previous secret will fail verification unless the server temporarily supports multiple trusted keys.
+
+A key identifier in the JWT header can help select among configured keys, but the server must still use a trusted local key configuration. Never let an untrusted token choose an arbitrary algorithm or provide its own verification key.
+
+---
+
+## 12. Production JWT Libraries
+
+Writing a JWT implementation is useful for understanding the underlying format and cryptographic operations. However, production authentication code must account for many details beyond signing and verifying a basic HS256 token.
+
+These include strict claim validation, key rotation, algorithm restrictions, token types, parsing behavior, and edge cases.
+
+For production applications, prefer a maintained JWT library instead of maintaining a custom implementation.
+
+One commonly used Go option is the external package `github.com/golang-jwt/jwt/v5`.
+
+Install it with:
+
+```bash
+go get github.com/golang-jwt/jwt/v5
+```
+
+This package provides JWT parsing, signing, registered claims, and validation features.
+
+When using a JWT library:
+
+- Explicitly allow only the algorithms your application expects.
+- Validate the issuer and audience where applicable.
+- Require expiration and other necessary claims.
+- Use secure key management.
+- Reject unexpected token types.
+- Keep the library updated.
+
+A library does not automatically make an authentication system secure. You are still responsible for choosing safe configuration and enforcing your application's authorization rules.
+
+The standard-library implementation in this lesson is intended to teach JWT mechanics, not to serve as a production authentication framework.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Treating Base64URL as Encryption
+
+Base64URL only encodes data. Anyone who obtains a JWT can decode its header and payload.
+
+**Better approach:** Never put passwords, API keys, or private secrets in the payload. Use encryption separately when confidentiality is required.
+
+### 2. Accepting the `none` Algorithm
+
+An unsecured JWT has no signature. Accepting it can allow attackers to provide arbitrary claims.
+
+**Better approach:** Require the exact signing algorithm expected by the application, such as HS256, and reject `none`.
+
+### 3. Trusting the Algorithm in the Header
+
+The JWT header is controlled by whoever provides the token. Blindly trusting its algorithm can lead to dangerous verification behavior.
+
+**Better approach:** Configure the accepted algorithm on the server and reject every unexpected value.
+
+### 4. Forgetting Expiration Validation
+
+A valid signature does not mean a token is still valid.
+
+**Better approach:** Require an expiration claim and reject tokens whose expiration time has passed.
+
+### 5. Using a Weak Signing Secret
+
+A short or predictable secret can make it easier for attackers to guess the signing key.
+
+**Better approach:** Generate a strong random secret and keep it outside source control.
+
+### 6. Putting Secrets in the JWT Payload
+
+JWT payloads are readable by anyone who obtains the token.
+
+**Better approach:** Store only the claims needed for authentication and authorization. Keep secrets in secure server-side storage.
+
+### 7. Comparing Signatures With Ordinary String Comparison
+
+Ordinary comparisons may expose timing information.
+
+**Better approach:** Use a constant-time comparison such as `subtle.ConstantTimeCompare` after validating signature lengths.
+
+### 8. Using Access Tokens as Refresh Tokens
+
+Access tokens and refresh tokens have different purposes and lifetimes.
+
+**Better approach:** Give them separate validation rules and accept refresh tokens only at the refresh endpoint.
+
+### 9. Assuming Logout Immediately Invalidates a JWT
+
+A stateless token can remain valid after logout if the server has no revocation mechanism.
+
+**Better approach:** Use short-lived access tokens and an appropriate refresh-token revocation or denylist strategy.
+
+### 10. Forgetting Authorization Checks
+
+A valid JWT proves that a token was issued by a trusted system. It does not prove that the user owns a requested resource or has administrator privileges.
+
+**Better approach:** Check roles, permissions, and resource ownership separately after authentication.
+
+---
+
+## 14. Practice Exercises
+
+Use these exercises to test your understanding of JWT signing, verification, and middleware.
+
+### Exercise 1: Create a JWT With Custom Claims
+
+Extend the claims structure to include a role.
+
+Your implementation should:
+
+- Add a role claim.
+- Create a token for a user with the role `admin`.
+- Sign the token using HS256.
+- Verify the token.
+- Print the subject and role.
+- Confirm that the token is rejected after modifying its signature.
+
+### Exercise 2: Add an Expiration and Issuer Check
+
+Extend the verification logic to test invalid claims.
+
+Your implementation should:
+
+- Reject a token with an expired `exp` claim.
+- Reject a token with a missing subject.
+- Reject a token with an unexpected issuer.
+- Reject a token whose `iat` value is in the future.
+- Accept a correctly signed token with valid claims.
+
+### Exercise 3: Protect an Administrator Route
+
+Extend the JWT middleware example to create an administrator-only endpoint.
+
+Your implementation should:
+
+- Include a role claim in the token.
+- Add the subject and role to request context.
+- Authenticate the token before the handler executes.
+- Return HTTP 401 for invalid tokens.
+- Return HTTP 403 for authenticated users without the administrator role.
+- Allow users with the `admin` role to access the endpoint.
+
+Remember that a valid signature is an authentication check. The role check is an authorization decision.
+
+---
+
+### Solutions
+
+### Solution 1: Create a JWT With Custom Claims
+
+Add a role field to the claims structure.
+
+File: `jwt.go`
+
+```go
+package main
+
+type Claims struct {
+	Subject  string `json:"sub"`
+	Issuer   string `json:"iss"`
+	Role     string `json:"role"`
+	IssuedAt int64  `json:"iat"`
+	Expires  int64  `json:"exp"`
+}
+```
+
+Create and verify a token.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	secret := []byte(
+		"this-is-a-demo-secret-key-at-least-32-bytes",
+	)
+
+	now := time.Now()
+
+	claims := Claims{
+		Subject:  "user-123",
+		Issuer:   "my-api",
+		Role:     "admin",
+		IssuedAt: now.Unix(),
+		Expires:  now.Add(15 * time.Minute).Unix(),
+	}
+
+	token, err := SignJWT(claims, secret)
+	if err != nil {
+		panic(err)
+	}
+
+	verified, err := VerifyJWT(token, secret, "my-api")
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println("Subject:", verified.Subject)
+	fmt.Println("Role:", verified.Role)
+
+	tampered := token[:len(token)-1] + "x"
+
+	_, err = VerifyJWT(tampered, secret, "my-api")
+	if err != nil {
+		fmt.Println("Modified token rejected")
+	}
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Subject: user-123
+Role: admin
+Modified token rejected
+```
+
+The signing and verification functions remain the same because JSON automatically includes the new role field.
+
+### Solution 2: Add an Expiration and Issuer Check
+
+The existing `VerifyJWT` function already checks the subject, issuer, issue time, and expiration.
+
+You can test the expiration check by creating a token that has already expired.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	secret := []byte(
+		"this-is-a-demo-secret-key-at-least-32-bytes",
+	)
+
+	now := time.Now()
+
+	claims := Claims{
+		Subject:  "user-123",
+		Issuer:   "my-api",
+		IssuedAt: now.Add(-time.Hour).Unix(),
+		Expires:  now.Add(-time.Minute).Unix(),
+	}
+
+	token, err := SignJWT(claims, secret)
+	if err != nil {
+		panic(err)
+	}
+
+	_, err = VerifyJWT(token, secret, "my-api")
+
+	if err != nil {
+		fmt.Println("Expired token rejected")
+	}
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Expired token rejected
+```
+
+The token has a valid signature, but its expiration time is in the past. Verification must therefore fail.
+
+You can test an unexpected issuer by changing the issuer in the claims or passing a different expected issuer to `VerifyJWT`.
+
+### Solution 3: Protect an Administrator Route
+
+First, extend the context helper to store both the subject and role.
+
+File: `context.go`
+
+```go
+package main
+
+import (
+	"context"
+	"net/http"
+)
+
+type contextKey string
+
+const (
+	subjectContextKey contextKey = "authenticatedSubject"
+	roleContextKey    contextKey = "authenticatedRole"
+)
+
+func WithIdentity(
+	ctx context.Context,
+	subject string,
+	role string,
+) context.Context {
+	ctx = context.WithValue(
+		ctx,
+		subjectContextKey,
+		subject,
+	)
+
+	ctx = context.WithValue(
+		ctx,
+		roleContextKey,
+		role,
+	)
+
+	return ctx
+}
+
+func IdentityFromContext(
+	r *http.Request,
+) (string, string, bool) {
+	subject, subjectOK := r.Context().Value(
+		subjectContextKey,
+	).(string)
+
+	role, roleOK := r.Context().Value(
+		roleContextKey,
+	).(string)
+
+	return subject, role, subjectOK && roleOK
+}
+```
+
+Next, update the authentication middleware so that it stores both claims.
+
+File: `middleware.go`
+
+```go
+package main
+
+import (
+	"net/http"
+	"strings"
+)
+
+func JWTAuthMiddleware(
+	secret []byte,
+	issuer string,
+) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(
+			w http.ResponseWriter,
+			r *http.Request,
+		) {
+			parts := strings.SplitN(
+				r.Header.Get("Authorization"),
+				" ",
+				2,
+			)
+
+			if len(parts) != 2 ||
+				!strings.EqualFold(parts[0], "Bearer") {
+				http.Error(
+					w,
+					"Unauthorized",
+					http.StatusUnauthorized,
+				)
+				return
+			}
+
+			claims, err := VerifyJWT(
+				strings.TrimSpace(parts[1]),
+				secret,
+				issuer,
+			)
+			if err != nil {
+				http.Error(
+					w,
+					"Unauthorized",
+					http.StatusUnauthorized,
+				)
+				return
+			}
+
+			ctx := WithIdentity(
+				r.Context(),
+				claims.Subject,
+				claims.Role,
+			)
+
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+```
+
+Create the administrator authorization middleware.
+
+File: `admin_middleware.go`
+
+```go
+package main
+
+import (
+	"net/http"
+)
+
+func AdminOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		_, role, ok := IdentityFromContext(r)
+
+		if !ok {
+			http.Error(
+				w,
+				"Unauthorized",
+				http.StatusUnauthorized,
+			)
+			return
+		}
+
+		if role != "admin" {
+			http.Error(
+				w,
+				"Forbidden",
+				http.StatusForbidden,
+			)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+```
+
+Create the protected handler.
+
+File: `admin_handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+func AdminHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	subject, _, _ := IdentityFromContext(r)
+
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(map[string]any{
+		"message": "Welcome, administrator",
+		"user_id": subject,
+	})
+}
+```
+
+Finally, connect both middleware layers.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+	"os"
+)
+
+func main() {
+	secret := os.Getenv("JWT_SECRET")
+
+	if len(secret) < 32 {
+		log.Fatal("JWT_SECRET must contain at least 32 bytes")
+	}
+
+	mux := http.NewServeMux()
+
+	admin := http.HandlerFunc(AdminHandler)
+
+	protected := JWTAuthMiddleware(
+		[]byte(secret),
+		"my-api",
+	)(
+		AdminOnly(admin),
+	)
+
+	mux.Handle("GET /api/admin", protected)
+
+	log.Println("Server running on :8080")
+	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run the server:
+
+```bash
+export JWT_SECRET="this-is-a-demo-secret-key-at-least-32-bytes"
+go run .
+```
+
+The middleware executes in this order:
+
+1. JWT authentication verifies the token and adds the identity to context.
+2. `AdminOnly` checks whether the authenticated user has the administrator role.
+3. `AdminHandler` runs only when both checks succeed.
+
+Expected behavior:
+
+| Request | Result |
+|---|---|
+| No token | 401 Unauthorized |
+| Invalid token | 401 Unauthorized |
+| Valid token with `user` role | 403 Forbidden |
+| Valid token with `admin` role | 200 OK |
+
+This pattern separates authentication from authorization and keeps protected handlers focused on their actual responsibilities.
+
+---
+
+## Summary
+
+- JWT stands for JSON Web Token and commonly uses the structure `header.payload.signature`.
+- JWT header and payload data use Base64URL encoding, not encryption.
+- The standard claims covered here are `sub`, `exp`, `iat`, and `iss`.
+- HS256 uses HMAC-SHA256 with a shared secret key for signing and verification.
+- Go provides JWT building blocks through `encoding/base64`, `encoding/json`, `crypto/hmac`, `crypto/sha256`, and `crypto/subtle`.
+- A verifier must reject `alg: none` and every algorithm that the application does not explicitly support.
+- Verify the signature before trusting claims, and validate expiration, issuer, subject, and issue time.
+- JWT middleware can read Bearer tokens, verify them, and place authenticated identity information in request context.
+- Access tokens are used for API requests, while refresh tokens obtain new access tokens.
+- Stateless JWTs do not automatically support immediate revocation. Use short lifetimes and an appropriate revocation strategy.
+- Keep signing secrets outside source code using environment variables or a dedicated secret manager.
+- Never put passwords, API keys, or private secrets in a JWT payload.
+- Use a maintained JWT library for production applications rather than relying on an educational custom implementation.

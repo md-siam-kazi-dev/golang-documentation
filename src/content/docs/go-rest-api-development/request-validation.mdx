@@ -1,36 +1,2481 @@
 ---
 title: "Request Validation"
-description: "Learn about request validation in Go."
 order: 4
 section: "Go - REST API Development"
-slug: "request-validation"
+description: "Learn how to validate JSON bodies, required fields, path parameters, and query parameters in Go REST APIs."
 ---
 
-## Overview
+Imagine a restaurant where customers can order food through an online form. The restaurant cannot simply trust whatever a customer submits. Someone might enter a negative quantity, leave the food name empty, or submit an unexpected value.
 
-Request Validation fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A REST API faces the same problem. Every request comes from outside your application, so you must treat its data as untrusted. Request validation checks whether incoming data has the correct structure, required fields, valid formats, and acceptable values before your application uses it.
 
-## Key Concepts
+In this lesson, you will learn how to validate request bodies, path parameters, and query parameters using only Go's standard library.
 
-- Understand the core idea behind request validation.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Why Request Validation Matters
+
+Request validation means checking client input before processing it.
+
+A client can send data through:
+
+- JSON request bodies.
+- URL path parameters.
+- URL query parameters.
+- HTTP headers.
+- Form submissions.
+
+Never assume that a client will follow your API documentation.
+
+A browser form might prevent someone from entering a negative age, but an attacker can send a request directly using `curl`, Postman, or a custom program.
+
+### What Can Go Wrong Without Validation?
+
+Consider an endpoint that creates a user.
+
+The expected request might look like this:
+
+```json
+{
+  "name": "Siam",
+  "age": 21,
+  "email": "siam@example.com"
+}
+```
+
+However, a client could send:
+
+```json
+{
+  "name": "",
+  "age": -10,
+  "email": "not-an-email"
+}
+```
+
+Or even:
+
+```json
+{
+  "name": "Siam",
+  "age": "twenty-one",
+  "admin": true
+}
+```
+
+Without validation, invalid data might:
+
+- Cause application errors.
+- Create incomplete database records.
+- Break business rules.
+- Produce unexpected behavior.
+- Introduce security problems.
+- Make your API difficult to maintain.
+
+### Validation and Business Logic
+
+Validation should happen before business logic.
+
+A typical request-processing flow looks like this:
+
+1. Receive the HTTP request.
+2. Check the request method and content type.
+3. Limit the request body size.
+4. Decode the request body.
+5. Validate required fields and field values.
+6. Return validation errors if necessary.
+7. Execute business logic only when the request is valid.
+8. Send the response.
+
+Validation does not replace database constraints or authorization checks. It is one layer of protection in a larger application.
+
+---
+
+## 2. Strict JSON Decoding
+
+Go's `encoding/json` package provides the `json.Decoder` type for reading JSON request bodies.
+
+A simple decoder looks like this:
+
+```go
+decoder := json.NewDecoder(r.Body)
+
+var input CreateUserRequest
+
+err := decoder.Decode(&input)
+if err != nil {
+    http.Error(w, "Invalid JSON", http.StatusBadRequest)
+    return
+}
+```
+
+This works, but it does not enforce every rule you may need.
+
+For example, the default decoder ignores unknown JSON fields.
+
+A request containing an unexpected `isAdmin` field could still decode successfully:
+
+```json
+{
+  "name": "Siam",
+  "age": 21,
+  "isAdmin": true
+}
+```
+
+For APIs that require strict input, use `DisallowUnknownFields`.
+
+### Using DisallowUnknownFields
+
+The `DisallowUnknownFields` method tells the decoder to reject JSON fields that do not exist in the destination struct.
+
+Example:
 
 ```go
 package main
 
-import "fmt"
+import (
+    "encoding/json"
+    "fmt"
+    "strings"
+)
+
+type CreateUserRequest struct {
+    Name string `json:"name"`
+    Age  int    `json:"age"`
+}
 
 func main() {
-	fmt.Println("Hello from Request Validation")
+    body := `{"name":"Siam","age":21,"isAdmin":true}`
+
+    decoder := json.NewDecoder(strings.NewReader(body))
+    decoder.DisallowUnknownFields()
+
+    var input CreateUserRequest
+
+    err := decoder.Decode(&input)
+    if err != nil {
+        fmt.Println("Decode error:", err)
+        return
+    }
+
+    fmt.Println("Name:", input.Name)
+    fmt.Println("Age:", input.Age)
 }
 ```
 
-## Next Steps
+Save this as `main.go`.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying request validation to a small project.
+Run it:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Decode error: json: unknown field "isAdmin"
+```
+
+The decoder now rejects unexpected fields instead of silently ignoring them.
+
+### Why Strict Decoding Is Useful
+
+Strict decoding helps you:
+
+- Detect misspelled field names.
+- Reject unexpected input.
+- Make API contracts clearer.
+- Prevent clients from assuming unsupported fields are accepted.
+
+For example, a client might accidentally send `emial` instead of `email`. Strict decoding makes this mistake easier to detect.
+
+However, strict decoding is not appropriate for every API. Some APIs intentionally allow additional fields for forward compatibility. Choose the behavior that matches your API contract.
+
+---
+
+## 3. Limit the Request Body Size
+
+Never allow clients to submit unlimited request bodies.
+
+A malicious client could send an extremely large JSON document and consume server memory and processing resources.
+
+Go provides `http.MaxBytesReader` to limit the amount of data read from a request body.
+
+Example:
+
+```go
+r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+```
+
+The expression `1<<20` represents 1,048,576 bytes, or approximately 1 MiB.
+
+When the client sends more data than the configured limit, reading the body returns an error.
+
+### Complete Body Size Example
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "errors"
+    "fmt"
+    "io"
+    "net/http"
+)
+
+type Message struct {
+    Text string `json:"text"`
+}
+
+func createMessage(w http.ResponseWriter, r *http.Request) {
+    r.Body = http.MaxBytesReader(w, r.Body, 20)
+
+    var message Message
+
+    decoder := json.NewDecoder(r.Body)
+
+    err := decoder.Decode(&message)
+    if err != nil {
+        var maxBytesErr *http.MaxBytesError
+
+        if errors.As(err, &maxBytesErr) {
+            http.Error(
+                w,
+                "Request body is too large",
+                http.StatusRequestEntityTooLarge,
+            )
+            return
+        }
+
+        if errors.Is(err, io.EOF) {
+            http.Error(
+                w,
+                "Request body is required",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        http.Error(
+            w,
+            "Invalid JSON",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    _ = json.NewEncoder(w).Encode(map[string]string{
+        "message": message.Text,
+    })
+}
+
+func main() {
+    http.HandleFunc("POST /messages", createMessage)
+
+    fmt.Println("Server running on :8080")
+
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+Run the server:
+
+```bash
+go run main.go
+```
+
+Send a small request:
+
+```bash
+curl -i -X POST http://localhost:8080/messages \
+  -H "Content-Type: application/json" \
+  -d '{"text":"Hello"}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"message":"Hello"}
+```
+
+Send a larger request:
+
+```bash
+curl -i -X POST http://localhost:8080/messages \
+  -H "Content-Type: application/json" \
+  -d '{"text":"This request contains more than twenty bytes"}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 413 Request Entity Too Large
+Content-Type: text/plain; charset=utf-8
+
+Request body is too large
+```
+
+The example uses a small limit to make testing easy. Production APIs should choose a limit appropriate for the endpoint.
+
+For example:
+
+- A login endpoint might need only a few kilobytes.
+- A profile update endpoint might need a larger limit.
+- An endpoint accepting documents may require a separate upload strategy.
+
+Do not use an unlimited request body simply because your application expects JSON.
+
+---
+
+## 4. Accept Only One JSON Value
+
+Another common problem is accepting multiple JSON values in one request body.
+
+Consider this request:
+
+```json
+{"name":"Siam"}
+{"name":"Another User"}
+```
+
+A single call to `Decode` reads the first JSON value. It does not automatically guarantee that the rest of the request body is empty.
+
+For a normal JSON API endpoint, you generally want exactly one JSON value.
+
+### Detecting Additional JSON Values
+
+After decoding the expected object, attempt to decode another value.
+
+If the second decode returns `io.EOF`, there is no additional JSON value.
+
+If it successfully decodes another value, the request contains extra JSON.
+
+Example:
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "errors"
+    "fmt"
+    "io"
+    "strings"
+)
+
+type User struct {
+    Name string `json:"name"`
+}
+
+func decodeOneJSON(body string) error {
+    decoder := json.NewDecoder(strings.NewReader(body))
+    decoder.DisallowUnknownFields()
+
+    var user User
+
+    if err := decoder.Decode(&user); err != nil {
+        return err
+    }
+
+    var extra any
+
+    err := decoder.Decode(&extra)
+
+    if !errors.Is(err, io.EOF) {
+        if err == nil {
+            return fmt.Errorf("request must contain only one JSON value")
+        }
+
+        return err
+    }
+
+    fmt.Println("Accepted:", user.Name)
+
+    return nil
+}
+
+func main() {
+    valid := `{"name":"Siam"}`
+    invalid := `{"name":"Siam"} {"name":"Alex"}`
+
+    fmt.Println("Valid request:")
+
+    if err := decodeOneJSON(valid); err != nil {
+        fmt.Println("Error:", err)
+    }
+
+    fmt.Println()
+
+    fmt.Println("Invalid request:")
+
+    if err := decodeOneJSON(invalid); err != nil {
+        fmt.Println("Error:", err)
+    }
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Valid request:
+Accepted: Siam
+
+Invalid request:
+Error: request must contain only one JSON value
+```
+
+This technique also rejects trailing non-whitespace content because the second decoding attempt returns a syntax error instead of `io.EOF`.
+
+A JSON decoder allows normal whitespace after a JSON value. That is valid and should not be rejected.
+
+---
+
+## 5. Check the Content-Type Header
+
+An endpoint expecting JSON should verify that the client actually sends JSON.
+
+The `Content-Type` header describes the media type of the request body.
+
+A typical JSON request includes:
+
+```http
+Content-Type: application/json
+```
+
+If a client sends plain text or form data to a JSON endpoint, your API should reject it instead of treating it as a valid JSON request.
+
+### Checking Content-Type
+
+Use Go's `mime` package to parse the media type.
+
+```go
+package main
+
+import (
+    "fmt"
+    "mime"
+)
+
+func main() {
+    contentType := "application/json; charset=utf-8"
+
+    mediaType, _, err := mime.ParseMediaType(contentType)
+    if err != nil {
+        fmt.Println("Invalid Content-Type")
+        return
+    }
+
+    if mediaType != "application/json" {
+        fmt.Println("Expected application/json")
+        return
+    }
+
+    fmt.Println("Content-Type accepted")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Content-Type accepted
+```
+
+Using `mime.ParseMediaType` is better than comparing the entire header directly.
+
+For example, these are both valid JSON content types:
+
+```http
+Content-Type: application/json
+```
+
+```http
+Content-Type: application/json; charset=utf-8
+```
+
+The second one contains an additional parameter.
+
+### Checking Content-Type in a Handler
+
+A reusable helper makes this check easier:
+
+```go
+func requireJSON(w http.ResponseWriter, r *http.Request) bool {
+    contentType := r.Header.Get("Content-Type")
+
+    mediaType, _, err := mime.ParseMediaType(contentType)
+
+    if err != nil || mediaType != "application/json" {
+        http.Error(
+            w,
+            "Content-Type must be application/json",
+            http.StatusUnsupportedMediaType,
+        )
+
+        return false
+    }
+
+    return true
+}
+```
+
+Use it before decoding the request body:
+
+```go
+func createUser(w http.ResponseWriter, r *http.Request) {
+    if !requireJSON(w, r) {
+        return
+    }
+
+    // Decode and validate the JSON body here.
+}
+```
+
+The `415 Unsupported Media Type` status tells the client that the server does not accept the submitted media type.
+
+For endpoints that support multiple formats, check each supported media type explicitly.
+
+---
+
+## 6. Required Fields and Pointer Fields
+
+A Go struct field with a basic type receives its zero value when the corresponding JSON field is missing.
+
+For example:
+
+```go
+type CreateUserRequest struct {
+    Name string `json:"name"`
+    Age  int    `json:"age"`
+}
+```
+
+Consider this request:
+
+```json
+{
+    "name": "Siam"
+}
+```
+
+After decoding, the `Age` field contains `0`.
+
+But what if the client intentionally sends this?
+
+```json
+{
+    "name": "Siam",
+    "age": 0
+}
+```
+
+Both requests produce the same value for `Age`.
+
+You cannot determine whether the client omitted the field or explicitly provided zero.
+
+### Using Pointer Fields
+
+A pointer field allows you to distinguish between a missing field and a field containing its zero value.
+
+```go
+type CreateUserRequest struct {
+    Name string `json:"name"`
+    Age  *int   `json:"age"`
+}
+```
+
+Now the decoder behaves differently:
+
+| JSON input | Value of Age |
+|---|---|
+| Field missing | nil |
+| "age": 0 | Pointer to 0 |
+| "age": 21 | Pointer to 21 |
+
+Example:
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "fmt"
+    "strings"
+)
+
+type CreateUserRequest struct {
+    Name string `json:"name"`
+    Age  *int   `json:"age"`
+}
+
+func main() {
+    bodies := []string{
+        `{"name":"Siam"}`,
+        `{"name":"Siam","age":0}`,
+        `{"name":"Siam","age":21}`,
+    }
+
+    for _, body := range bodies {
+        var input CreateUserRequest
+
+        err := json.NewDecoder(strings.NewReader(body)).Decode(&input)
+        if err != nil {
+            fmt.Println("Decode error:", err)
+            continue
+        }
+
+        if input.Age == nil {
+            fmt.Println("Age was not provided")
+        } else {
+            fmt.Println("Age:", *input.Age)
+        }
+    }
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Age was not provided
+Age: 0
+Age: 21
+```
+
+### When Should You Use Pointer Fields?
+
+Pointer fields are useful when a field is required but its zero value might be valid.
+
+Examples:
+
+- A user can intentionally set an account balance to zero.
+- A product can have zero stock.
+- A user can explicitly disable a setting.
+- A client can intentionally submit a score of zero.
+
+For ordinary fields where zero is always invalid, a normal type may be enough.
+
+### Important: Missing and Null
+
+For a pointer field, both a missing JSON field and an explicit JSON `null` normally result in `nil`.
+
+For example:
+
+```json
+{}
+```
+
+```json
+{
+  "age": null
+}
+```
+
+Both produce a nil pointer.
+
+If your API needs to distinguish between missing and `null`, you need a custom type or custom unmarshalling logic.
+
+---
+
+## 7. Validate Required Fields
+
+Successful JSON decoding does not mean the request is valid.
+
+For example, this JSON is syntactically valid:
+
+```json
+{
+  "name": "",
+  "age": 0
+}
+```
+
+But your application may require a non-empty name and an age within a particular range.
+
+Validation should check the actual values after decoding.
+
+### Simple Required Field Validation
+
+```go
+package main
+
+import (
+    "fmt"
+    "strings"
+)
+
+type CreateUserRequest struct {
+    Name string
+    Age  int
+}
+
+func validateUser(input CreateUserRequest) error {
+    if strings.TrimSpace(input.Name) == "" {
+        return fmt.Errorf("name is required")
+    }
+
+    if input.Age <= 0 {
+        return fmt.Errorf("age must be greater than zero")
+    }
+
+    return nil
+}
+
+func main() {
+    input := CreateUserRequest{
+        Name: "   ",
+        Age:  21,
+    }
+
+    if err := validateUser(input); err != nil {
+        fmt.Println("Validation error:", err)
+        return
+    }
+
+    fmt.Println("User is valid")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Validation error: name is required
+```
+
+Notice the use of `strings.TrimSpace`.
+
+Checking only `input.Name == ""` would allow a name containing spaces.
+
+### Required Field Rules
+
+A required field should be checked according to its meaning.
+
+Examples:
+
+```go
+if strings.TrimSpace(input.Name) == "" {
+    // Name is missing or blank.
+}
+```
+
+```go
+if input.Age <= 0 {
+    // Age must be positive.
+}
+```
+
+```go
+if input.Quantity < 1 {
+    // Quantity must be at least one.
+}
+```
+
+Avoid assuming that every field should reject zero. A boolean field, for example, may legitimately be `false`.
+
+---
+
+## 8. Validate Length, Range, and Format
+
+Different fields need different validation rules.
+
+A string might have a minimum and maximum length. A number might need to fall within a range. An email address or username might need to follow a particular format.
+
+Validation rules should match your application's requirements.
+
+### String Length Validation
+
+For user-facing text, Go's `len` function measures bytes, not Unicode characters.
+
+If you want to count Unicode code points, use the `utf8.RuneCountInString` function from the standard library.
+
+Example:
+
+```go
+package main
+
+import (
+    "fmt"
+    "unicode/utf8"
+)
+
+func validateName(name string) error {
+    length := utf8.RuneCountInString(name)
+
+    if length < 2 {
+        return fmt.Errorf("name must contain at least 2 characters")
+    }
+
+    if length > 50 {
+        return fmt.Errorf("name must not exceed 50 characters")
+    }
+
+    return nil
+}
+
+func main() {
+    names := []string{
+        "S",
+        "Siam",
+        "A very long name that is intentionally much longer than the allowed limit",
+    }
+
+    for _, name := range names {
+        err := validateName(name)
+
+        if err != nil {
+            fmt.Println(name, ":", err)
+        } else {
+            fmt.Println(name, ": valid")
+        }
+    }
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+S : name must contain at least 2 characters
+Siam : valid
+A very long name that is intentionally much longer than the allowed limit : name must not exceed 50 characters
+```
+
+Unicode code points are not always the same as user-perceived characters. Some visible characters consist of multiple code points. For many ordinary API fields, rune counting is a reasonable starting point.
+
+### Numeric Range Validation
+
+Suppose an API accepts a product quantity.
+
+The quantity must be at least one and cannot exceed 100.
+
+```go
+func validateQuantity(quantity int) error {
+    if quantity < 1 {
+        return fmt.Errorf("quantity must be at least 1")
+    }
+
+    if quantity > 100 {
+        return fmt.Errorf("quantity must not exceed 100")
+    }
+
+    return nil
+}
+```
+
+The same pattern works for:
+
+- Age.
+- Product prices.
+- Page sizes.
+- Ratings.
+- Inventory quantities.
+
+Always choose limits based on business requirements rather than arbitrary assumptions.
+
+### Format Validation with Regular Expressions
+
+The `regexp` package provides regular expression matching.
+
+Suppose usernames must:
+
+- Start with a letter.
+- Contain only letters, numbers, and underscores.
+- Have between 3 and 20 characters.
+
+You can define a regular expression:
+
+```go
+var usernamePattern = regexp.MustCompile(
+    `^[a-zA-Z][a-zA-Z0-9_]{2,19}$`,
+)
+```
+
+Then validate a username:
+
+```go
+func validateUsername(username string) error {
+    if !usernamePattern.MatchString(username) {
+        return fmt.Errorf("username must start with a letter and contain 3 to 20 letters, numbers, or underscores")
+    }
+
+    return nil
+}
+```
+
+This is useful for fields with a clearly defined format.
+
+### Email Format Validation
+
+A simple email check can use `net/mail`.
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/mail"
+)
+
+func validateEmail(email string) error {
+    address, err := mail.ParseAddress(email)
+    if err != nil {
+        return fmt.Errorf("invalid email address")
+    }
+
+    if address.Address != email {
+        return fmt.Errorf("enter a plain email address")
+    }
+
+    return nil
+}
+
+func main() {
+    emails := []string{
+        "siam@example.com",
+        "not-an-email",
+        "Siam <siam@example.com>",
+    }
+
+    for _, email := range emails {
+        if err := validateEmail(email); err != nil {
+            fmt.Println(email, ":", err)
+        } else {
+            fmt.Println(email, ": valid")
+        }
+    }
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+siam@example.com : valid
+not-an-email : invalid email address
+Siam <siam@example.com> : enter a plain email address
+```
+
+This checks whether an address can be parsed. It does not prove that the mailbox exists or can receive messages.
+
+Email verification requires an additional process, such as sending a confirmation link.
+
+---
+
+## 9. Collect Multiple Validation Errors
+
+Returning only the first validation error can make API clients frustrating to use.
+
+Imagine a user submits a registration form with three invalid fields:
+
+- The name is empty.
+- The email is invalid.
+- The age is outside the accepted range.
+
+If your API reports only the name error, the client must fix it and submit the request again to discover the other problems.
+
+A better approach is to collect field errors into a map.
+
+### Define a Validation Error Map
+
+```go
+type ValidationErrors map[string]string
+```
+
+The map uses the field name as the key and its validation message as the value.
+
+Example response:
+
+```json
+{
+  "errors": {
+    "age": "must be between 18 and 100",
+    "email": "must be a valid email address",
+    "name": "is required"
+  }
+}
+```
+
+This structure is easy for frontend applications to understand.
+
+### Validate All Fields
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "fmt"
+    "net/http"
+    "net/mail"
+    "strings"
+    "unicode/utf8"
+)
+
+type CreateUserRequest struct {
+    Name  string `json:"name"`
+    Email string `json:"email"`
+    Age   int    `json:"age"`
+}
+
+type ValidationErrors map[string]string
+
+func validateUser(input CreateUserRequest) ValidationErrors {
+    errors := make(ValidationErrors)
+
+    name := strings.TrimSpace(input.Name)
+
+    if name == "" {
+        errors["name"] = "is required"
+    } else if utf8.RuneCountInString(name) > 50 {
+        errors["name"] = "must not exceed 50 characters"
+    }
+
+    address, err := mail.ParseAddress(input.Email)
+
+    if err != nil || address.Address != input.Email {
+        errors["email"] = "must be a valid email address"
+    }
+
+    if input.Age < 18 || input.Age > 100 {
+        errors["age"] = "must be between 18 and 100"
+    }
+
+    return errors
+}
+
+func createUser(w http.ResponseWriter, r *http.Request) {
+    var input CreateUserRequest
+
+    if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+        http.Error(w, "Invalid JSON", http.StatusBadRequest)
+        return
+    }
+
+    validationErrors := validateUser(input)
+
+    if len(validationErrors) > 0 {
+        w.Header().Set("Content-Type", "application/json")
+        w.WriteHeader(http.StatusUnprocessableEntity)
+
+        _ = json.NewEncoder(w).Encode(map[string]any{
+            "errors": validationErrors,
+        })
+
+        return
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    w.WriteHeader(http.StatusCreated)
+
+    _ = json.NewEncoder(w).Encode(map[string]any{
+        "message": "User created successfully",
+        "user":    input,
+    })
+}
+
+func main() {
+    http.HandleFunc("POST /users", createUser)
+
+    fmt.Println("Server running on :8080")
+
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Send invalid data:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"","email":"invalid","age":15}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+
+{"errors":{"age":"must be between 18 and 100","email":"must be a valid email address","name":"is required"}}
+```
+
+The order of keys in a JSON object is not guaranteed. Your client should not depend on their order.
+
+Send valid data:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Siam","email":"siam@example.com","age":21}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 201 Created
+Content-Type: application/json
+
+{"message":"User created successfully","user":{"name":"Siam","email":"siam@example.com","age":21}}
+```
+
+This example demonstrates field-level error collection. It will be improved later by adding strict JSON decoding, body limits, and reusable response helpers.
+
+### Why Use a Map?
+
+A map gives each field a clear error message.
+
+For example:
+
+```go
+errors["email"] = "must be a valid email address"
+```
+
+A frontend can use the field name to display the error beside the corresponding input.
+
+For more complex APIs, you may want multiple messages per field.
+
+You could use:
+
+```go
+type ValidationErrors map[string][]string
+```
+
+That allows one field to contain multiple validation messages.
+
+---
+
+## 10. HTTP 400 vs HTTP 422
+
+Both `400 Bad Request` and `422 Unprocessable Entity` are commonly used for invalid requests.
+
+However, they describe different kinds of problems.
+
+### 400 Bad Request
+
+Use `400 Bad Request` when the server cannot properly interpret the request.
+
+Examples include:
+
+- Malformed JSON.
+- Invalid JSON syntax.
+- Missing required request body.
+- Unknown JSON fields when strict decoding is enabled.
+- Multiple JSON values when only one is accepted.
+- Invalid query parameter syntax.
+
+Example:
+
+```http
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+```
+
+```json
+{
+  "error": "Invalid JSON"
+}
+```
+
+### 422 Unprocessable Content
+
+Use `422 Unprocessable Content` when the request is syntactically valid but its data does not satisfy validation rules.
+
+Examples include:
+
+- An empty required name.
+- An age outside the accepted range.
+- An invalid username format.
+- A product quantity that violates business rules.
+
+Example:
+
+```http
+HTTP/1.1 422 Unprocessable Content
+Content-Type: application/json
+```
+
+```json
+{
+  "errors": {
+    "age": "must be at least 18"
+  }
+}
+```
+
+### Choosing the Correct Status Code
+
+| Situation | Status code |
+|---|---|
+| Malformed JSON | 400 |
+| Unknown JSON field | 400 |
+| Missing request body | 400 |
+| Unsupported Content-Type | 415 |
+| Request body too large | 413 |
+| Valid JSON with invalid field values | 422 |
+| Successfully created resource | 201 |
+
+The important thing is consistency.
+
+Your API should use predictable status codes so clients can handle errors correctly.
+
+---
+
+## 11. Validate Path Parameters
+
+Path parameters identify a specific resource.
+
+For example:
+
+```http
+GET /users/42
+```
+
+Here, `42` is the user ID.
+
+Go 1.22 introduced enhanced routing patterns in `net/http`, including named path wildcards.
+
+You can access a named path parameter using:
+
+```go
+id := r.PathValue("id")
+```
+
+But the value is still a string. You must validate it before using it.
+
+### Validate an Integer Path Parameter
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+    "strconv"
+)
+
+func getUser(w http.ResponseWriter, r *http.Request) {
+    rawID := r.PathValue("id")
+
+    id, err := strconv.Atoi(rawID)
+    if err != nil || id <= 0 {
+        http.Error(
+            w,
+            "User ID must be a positive integer",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    _ = json.NewEncoder(w).Encode(map[string]any{
+        "id":      id,
+        "message": "User found",
+    })
+}
+
+func main() {
+    http.HandleFunc("GET /users/{id}", getUser)
+
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Send a valid request:
+
+```bash
+curl -i http://localhost:8080/users/42
+```
+
+Expected response:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"id":42,"message":"User found"}
+```
+
+Send an invalid request:
+
+```bash
+curl -i http://localhost:8080/users/abc
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain; charset=utf-8
+
+User ID must be a positive integer
+```
+
+Send a zero ID:
+
+```bash
+curl -i http://localhost:8080/users/0
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain; charset=utf-8
+
+User ID must be a positive integer
+```
+
+### Why Validate Path Parameters?
+
+Never pass a raw path parameter directly into database operations.
+
+A valid integer may still be an invalid resource identifier.
+
+For example, an API might require:
+
+- A positive integer.
+- A valid UUID.
+- A slug containing only permitted characters.
+- An identifier within a supported range.
+
+Validation checks the parameter's format and basic rules. Authorization must separately determine whether the current user is allowed to access that resource.
+
+---
+
+## 12. Validate Query Parameters
+
+Query parameters provide additional information about a request.
+
+For example:
+
+```http
+GET /users?page=2&limit=10
+```
+
+Here:
+
+- `page` identifies the requested page.
+- `limit` determines how many records should be returned.
+
+Query parameters are strings, so you must parse and validate them.
+
+### Validate Pagination Parameters
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+    "strconv"
+)
+
+func listUsers(w http.ResponseWriter, r *http.Request) {
+    query := r.URL.Query()
+
+    page := 1
+    limit := 10
+
+    if rawPage := query.Get("page"); rawPage != "" {
+        parsedPage, err := strconv.Atoi(rawPage)
+
+        if err != nil || parsedPage < 1 {
+            http.Error(
+                w,
+                "page must be a positive integer",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        page = parsedPage
+    }
+
+    if rawLimit := query.Get("limit"); rawLimit != "" {
+        parsedLimit, err := strconv.Atoi(rawLimit)
+
+        if err != nil || parsedLimit < 1 || parsedLimit > 100 {
+            http.Error(
+                w,
+                "limit must be between 1 and 100",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        limit = parsedLimit
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    _ = json.NewEncoder(w).Encode(map[string]int{
+        "page":  page,
+        "limit": limit,
+    })
+}
+
+func main() {
+    http.HandleFunc("GET /users", listUsers)
+
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Send a valid request:
+
+```bash
+curl "http://localhost:8080/users?page=2&limit=20"
+```
+
+Expected response:
+
+```json
+{
+  "limit": 20,
+  "page": 2
+}
+```
+
+Send an invalid request:
+
+```bash
+curl -i "http://localhost:8080/users?page=-1&limit=20"
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain; charset=utf-8
+
+page must be a positive integer
+```
+
+Send an invalid limit:
+
+```bash
+curl -i "http://localhost:8080/users?page=1&limit=500"
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain; charset=utf-8
+
+limit must be between 1 and 100
+```
+
+### Validate Optional Query Parameters
+
+Some query parameters are optional.
+
+For example:
+
+```http
+GET /products?category=books
+```
+
+If the client does not provide a category, your application can use a default value.
+
+```go
+category := r.URL.Query().Get("category")
+
+if category == "" {
+    category = "all"
+}
+```
+
+However, optional does not mean unrestricted.
+
+If the category is provided, you should still check that it is supported.
+
+### Validate Allowed Query Values
+
+Suppose an endpoint supports sorting by `name`, `price`, or `created_at`.
+
+You should not accept arbitrary sort values.
+
+```go
+func isAllowedSort(value string) bool {
+    allowed := map[string]bool{
+        "name":       true,
+        "price":      true,
+        "created_at": true,
+    }
+
+    return allowed[value]
+}
+```
+
+Then:
+
+```go
+sort := r.URL.Query().Get("sort")
+
+if sort == "" {
+    sort = "created_at"
+}
+
+if !isAllowedSort(sort) {
+    http.Error(
+        w,
+        "Invalid sort field",
+        http.StatusBadRequest,
+    )
+    return
+}
+```
+
+This is especially important when query parameters influence database sorting or filtering.
+
+Never directly insert an unchecked client-provided column name into a SQL query.
+
+---
+
+## 13. Build a Reusable JSON Request Decoder
+
+By now, you have learned several checks that every JSON endpoint may need:
+
+- Content-Type validation.
+- Request body size limits.
+- Strict JSON decoding.
+- Single JSON value enforcement.
+
+Repeating these checks in every handler creates unnecessary duplication.
+
+You can create a reusable helper that handles the common decoding rules.
+
+### Create a Generic Decoder
+
+Go supports generic functions, allowing one decoder helper to work with different request structs.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "errors"
+    "io"
+    "mime"
+    "net/http"
+)
+
+func decodeJSON[T any](
+    w http.ResponseWriter,
+    r *http.Request,
+    dst *T,
+) error {
+    contentType := r.Header.Get("Content-Type")
+
+    mediaType, _, err := mime.ParseMediaType(contentType)
+    if err != nil || mediaType != "application/json" {
+        return errors.New("Content-Type must be application/json")
+    }
+
+    r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+    decoder := json.NewDecoder(r.Body)
+    decoder.DisallowUnknownFields()
+
+    if err := decoder.Decode(dst); err != nil {
+        return err
+    }
+
+    var extra any
+
+    err = decoder.Decode(&extra)
+
+    if !errors.Is(err, io.EOF) {
+        if err == nil {
+            return errors.New("request must contain only one JSON value")
+        }
+
+        return err
+    }
+
+    return nil
+}
+
+type CreateUserRequest struct {
+    Name  string `json:"name"`
+    Email string `json:"email"`
+}
+
+func createUser(w http.ResponseWriter, r *http.Request) {
+    var input CreateUserRequest
+
+    err := decodeJSON(w, r, &input)
+    if err != nil {
+        var maxBytesErr *http.MaxBytesError
+
+        if errors.As(err, &maxBytesErr) {
+            http.Error(
+                w,
+                "Request body is too large",
+                http.StatusRequestEntityTooLarge,
+            )
+            return
+        }
+
+        if errors.Is(err, io.EOF) {
+            http.Error(
+                w,
+                "Request body is required",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        http.Error(
+            w,
+            err.Error(),
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    _ = json.NewEncoder(w).Encode(map[string]string{
+        "message": "Request decoded successfully",
+        "name":    input.Name,
+    })
+}
+
+func main() {
+    http.HandleFunc("POST /users", createUser)
+
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Send a valid request:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Siam","email":"siam@example.com"}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"message":"Request decoded successfully","name":"Siam"}
+```
+
+Send an unknown field:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Siam","email":"siam@example.com","role":"admin"}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain; charset=utf-8
+
+json: unknown field "role"
+```
+
+### Improve Error Handling in Production
+
+The generic decoder above returns errors, but it does not decide how every error should be presented to the client.
+
+In a larger application, you can define custom error types for:
+
+- Unsupported content type.
+- Request body too large.
+- Empty body.
+- Invalid JSON.
+- Unknown fields.
+- Additional JSON values.
+
+This lets your handlers return consistent status codes and response formats.
+
+Also remember that decoding and validation are separate responsibilities.
+
+A successfully decoded request can still contain invalid field values.
+
+A clean API should use:
+
+1. A decoding helper for request structure.
+2. A validation function for field rules.
+3. A response helper for consistent error output.
+4. A handler for application behavior.
+
+---
+
+## 14. A Complete Request Validation Example
+
+Let's combine the main concepts into one practical endpoint.
+
+The endpoint will:
+
+- Accept JSON only.
+- Limit the body to 1 MiB.
+- Reject unknown fields.
+- Reject multiple JSON values.
+- Validate required fields.
+- Validate email format.
+- Validate age range.
+- Return all field errors together.
+- Use appropriate HTTP status codes.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "errors"
+    "io"
+    "mime"
+    "net/http"
+    "net/mail"
+    "strings"
+    "unicode/utf8"
+)
+
+type CreateUserRequest struct {
+    Name  string `json:"name"`
+    Email string `json:"email"`
+    Age   *int   `json:"age"`
+}
+
+type ValidationErrors map[string]string
+
+func writeJSON(
+    w http.ResponseWriter,
+    status int,
+    data any,
+) {
+    w.Header().Set("Content-Type", "application/json")
+    w.WriteHeader(status)
+
+    _ = json.NewEncoder(w).Encode(data)
+}
+
+func decodeJSON[T any](
+    w http.ResponseWriter,
+    r *http.Request,
+    dst *T,
+) error {
+    contentType := r.Header.Get("Content-Type")
+
+    mediaType, _, err := mime.ParseMediaType(contentType)
+    if err != nil || mediaType != "application/json" {
+        return errors.New("unsupported content type")
+    }
+
+    r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+    decoder := json.NewDecoder(r.Body)
+    decoder.DisallowUnknownFields()
+
+    if err := decoder.Decode(dst); err != nil {
+        return err
+    }
+
+    var extra any
+
+    err = decoder.Decode(&extra)
+
+    if !errors.Is(err, io.EOF) {
+        if err == nil {
+            return errors.New("multiple JSON values are not allowed")
+        }
+
+        return err
+    }
+
+    return nil
+}
+
+func validateUser(input CreateUserRequest) ValidationErrors {
+    errors := make(ValidationErrors)
+
+    name := strings.TrimSpace(input.Name)
+
+    if name == "" {
+        errors["name"] = "is required"
+    } else if utf8.RuneCountInString(name) < 2 {
+        errors["name"] = "must contain at least 2 characters"
+    } else if utf8.RuneCountInString(name) > 50 {
+        errors["name"] = "must not exceed 50 characters"
+    }
+
+    address, err := mail.ParseAddress(input.Email)
+
+    if err != nil || address.Address != input.Email {
+        errors["email"] = "must be a valid email address"
+    }
+
+    if input.Age == nil {
+        errors["age"] = "is required"
+    } else if *input.Age < 18 || *input.Age > 100 {
+        errors["age"] = "must be between 18 and 100"
+    }
+
+    return errors
+}
+
+func createUser(w http.ResponseWriter, r *http.Request) {
+    var input CreateUserRequest
+
+    err := decodeJSON(w, r, &input)
+
+    if err != nil {
+        var maxBytesErr *http.MaxBytesError
+
+        if errors.As(err, &maxBytesErr) {
+            writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
+                "error": "Request body is too large",
+            })
+            return
+        }
+
+        if err.Error() == "unsupported content type" {
+            writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{
+                "error": err.Error(),
+            })
+            return
+        }
+
+        if errors.Is(err, io.EOF) {
+            writeJSON(w, http.StatusBadRequest, map[string]string{
+                "error": "Request body is required",
+            })
+            return
+        }
+
+        writeJSON(w, http.StatusBadRequest, map[string]string{
+            "error": err.Error(),
+        })
+        return
+    }
+
+    validationErrors := validateUser(input)
+
+    if len(validationErrors) > 0 {
+        writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+            "errors": validationErrors,
+        })
+        return
+    }
+
+    writeJSON(w, http.StatusCreated, map[string]any{
+        "message": "User created successfully",
+        "user": map[string]any{
+            "name":  strings.TrimSpace(input.Name),
+            "email": input.Email,
+            "age":   *input.Age,
+        },
+    })
+}
+
+func main() {
+    http.HandleFunc("POST /users", createUser)
+
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+Run the server:
+
+```bash
+go run main.go
+```
+
+### Test a Valid Request
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Siam","email":"siam@example.com","age":21}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 201 Created
+Content-Type: application/json
+
+{"message":"User created successfully","user":{"age":21,"email":"siam@example.com","name":"Siam"}}
+```
+
+### Test Multiple Validation Errors
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"S","email":"invalid","age":15}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+
+{"errors":{"age":"must be between 18 and 100","email":"must be a valid email address","name":"must contain at least 2 characters"}}
+```
+
+### Test an Unknown Field
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Siam","email":"siam@example.com","age":21,"admin":true}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{"error":"json: unknown field \"admin\""}
+```
+
+### Test a Missing Required Field
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Siam","email":"siam@example.com"}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+
+{"errors":{"age":"is required"}}
+```
+
+This example provides a solid foundation for request validation without installing an external validation library.
+
+For production applications, consider defining typed errors rather than comparing error strings. That makes status-code handling safer when your code grows.
+
+---
+
+## 15. Common Mistakes
+
+Request validation is easy to overlook when building endpoints quickly. Avoid these common mistakes.
+
+### Mistake 1: Trusting Client-Side Validation
+
+Frontend validation improves the user experience, but it does not protect your API.
+
+A client can bypass browser validation and send requests directly.
+
+**Better approach:** Always validate incoming data on the server, even if the frontend already checks it.
+
+### Mistake 2: Ignoring Unknown JSON Fields
+
+The default JSON decoder ignores fields that do not exist in the destination struct.
+
+This can hide misspelled fields and unexpected input.
+
+**Better approach:** Use `DisallowUnknownFields` when your API requires strict JSON input.
+
+### Mistake 3: Not Limiting Request Body Size
+
+Reading an unlimited request body can allow clients to consume excessive resources.
+
+**Better approach:** Use `http.MaxBytesReader` with a limit appropriate for the endpoint.
+
+### Mistake 4: Decoding Only the First JSON Value
+
+A single call to `Decode` does not guarantee that the body contains only one JSON value.
+
+**Better approach:** Decode a second time and require `io.EOF`.
+
+### Mistake 5: Using Zero Values to Detect Missing Fields
+
+A normal integer field cannot tell you whether the client omitted the field or explicitly submitted zero.
+
+**Better approach:** Use pointer fields when you need to distinguish missing values from valid zero values.
+
+### Mistake 6: Checking Strings Without Trimming Whitespace
+
+A name containing only spaces is not a useful name, even though it is not an empty string.
+
+**Better approach:** Use `strings.TrimSpace` before validating required text fields.
+
+### Mistake 7: Returning Only the First Field Error
+
+Clients may need several request attempts to discover every invalid field.
+
+**Better approach:** Collect errors into a map and return them together.
+
+### Mistake 8: Confusing JSON Errors with Validation Errors
+
+Malformed JSON and valid JSON containing invalid field values are different problems.
+
+**Better approach:** Use `400 Bad Request` for malformed input and commonly use `422 Unprocessable Content` for field validation failures.
+
+### Mistake 9: Forgetting to Validate Query and Path Parameters
+
+Path and query parameters are also client input.
+
+A URL such as `/users/abc` does not guarantee that `abc` is a valid user ID.
+
+**Better approach:** Parse and validate every parameter before using it.
+
+### Mistake 10: Assuming a Valid Email Address Exists
+
+A parser can check whether an email address has a valid structure, but it cannot confirm that the mailbox exists.
+
+**Better approach:** Use email verification when your application needs proof that the user controls an address.
+
+### Mistake 11: Treating Validation as Authorization
+
+A valid user ID does not mean the current user has permission to access that user's information.
+
+**Better approach:** Perform authorization checks separately after validating the identifier.
+
+---
+
+## 16. Practice Exercises
+
+Practice these exercises to strengthen your understanding of request validation.
+
+### Exercise 1: Validate Product Input
+
+Create a `POST /products` endpoint that accepts:
+
+```json
+{
+  "name": "Keyboard",
+  "price": 49,
+  "quantity": 5
+}
+```
+
+Requirements:
+
+- `name` is required.
+- The name must contain between 2 and 100 characters.
+- `price` must be greater than zero.
+- `quantity` must be between 1 and 500.
+- Collect all field errors into a map.
+- Return `422 Unprocessable Content` when validation fails.
+- Return `201 Created` when the request is valid.
+
+### Exercise 2: Validate UUID Path Parameters
+
+Create a `GET /orders/{id}` endpoint.
+
+Requirements:
+
+- Read the `id` path parameter.
+- Validate that it is a UUID.
+- Return `400 Bad Request` when the value is invalid.
+- Return a JSON response containing the ID when valid.
+
+Hint: The standard library does not provide a dedicated UUID parsing package. You can validate the UUID's textual structure using a regular expression or carefully written string checks.
+
+### Exercise 3: Build Pagination Validation
+
+Create a `GET /articles` endpoint.
+
+Support these query parameters:
+
+```text
+?page=2&limit=20&sort=title
+```
+
+Requirements:
+
+- Default `page` to 1.
+- Default `limit` to 10.
+- `page` must be a positive integer.
+- `limit` must be between 1 and 100.
+- `sort` can only be `title`, `created_at`, or `updated_at`.
+- Return all pagination settings as JSON.
+- Return `400 Bad Request` when a supplied value is invalid.
+
+### Solutions
+
+#### Solution 1: Validate Product Input
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+    "strings"
+    "unicode/utf8"
+)
+
+type ProductRequest struct {
+    Name     string  `json:"name"`
+    Price    float64 `json:"price"`
+    Quantity int     `json:"quantity"`
+}
+
+type ValidationErrors map[string]string
+
+func validateProduct(input ProductRequest) ValidationErrors {
+    errors := make(ValidationErrors)
+
+    name := strings.TrimSpace(input.Name)
+
+    if name == "" {
+        errors["name"] = "is required"
+    } else if utf8.RuneCountInString(name) < 2 {
+        errors["name"] = "must contain at least 2 characters"
+    } else if utf8.RuneCountInString(name) > 100 {
+        errors["name"] = "must not exceed 100 characters"
+    }
+
+    if input.Price <= 0 {
+        errors["price"] = "must be greater than zero"
+    }
+
+    if input.Quantity < 1 || input.Quantity > 500 {
+        errors["quantity"] = "must be between 1 and 500"
+    }
+
+    return errors
+}
+
+func createProduct(w http.ResponseWriter, r *http.Request) {
+    var input ProductRequest
+
+    if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+        http.Error(w, "Invalid JSON", http.StatusBadRequest)
+        return
+    }
+
+    validationErrors := validateProduct(input)
+
+    if len(validationErrors) > 0 {
+        w.Header().Set("Content-Type", "application/json")
+        w.WriteHeader(http.StatusUnprocessableEntity)
+
+        _ = json.NewEncoder(w).Encode(map[string]any{
+            "errors": validationErrors,
+        })
+
+        return
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+    w.WriteHeader(http.StatusCreated)
+
+    _ = json.NewEncoder(w).Encode(map[string]string{
+        "message": "Product created successfully",
+    })
+}
+
+func main() {
+    http.HandleFunc("POST /products", createProduct)
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl -i -X POST http://localhost:8080/products \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Keyboard","price":49,"quantity":5}'
+```
+
+Expected status:
+
+```text
+HTTP/1.1 201 Created
+```
+
+This solution focuses on field validation. In a production endpoint, add the strict JSON decoder and body-size checks from the earlier sections.
+
+#### Solution 2: Validate UUID Path Parameters
+
+A UUID in its common textual representation contains 36 characters, including four hyphens.
+
+You can check its structure using a regular expression.
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+    "regexp"
+)
+
+var uuidPattern = regexp.MustCompile(
+    `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`,
+)
+
+func getOrder(w http.ResponseWriter, r *http.Request) {
+    id := r.PathValue("id")
+
+    if !uuidPattern.MatchString(id) {
+        http.Error(
+            w,
+            "Invalid order ID",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    _ = json.NewEncoder(w).Encode(map[string]string{
+        "id":      id,
+        "message": "Order found",
+    })
+}
+
+func main() {
+    http.HandleFunc("GET /orders/{id}", getOrder)
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test a valid UUID:
+
+```bash
+curl http://localhost:8080/orders/550e8400-e29b-41d4-a716-446655440000
+```
+
+Expected response:
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "message": "Order found"
+}
+```
+
+The regular expression checks the UUID's textual structure. It does not verify every semantic property of a UUID version.
+
+#### Solution 3: Validate Pagination
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+    "strconv"
+)
+
+func listArticles(w http.ResponseWriter, r *http.Request) {
+    query := r.URL.Query()
+
+    page := 1
+    limit := 10
+    sort := query.Get("sort")
+
+    if rawPage := query.Get("page"); rawPage != "" {
+        value, err := strconv.Atoi(rawPage)
+
+        if err != nil || value < 1 {
+            http.Error(
+                w,
+                "page must be a positive integer",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        page = value
+    }
+
+    if rawLimit := query.Get("limit"); rawLimit != "" {
+        value, err := strconv.Atoi(rawLimit)
+
+        if err != nil || value < 1 || value > 100 {
+            http.Error(
+                w,
+                "limit must be between 1 and 100",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        limit = value
+    }
+
+    if sort == "" {
+        sort = "created_at"
+    }
+
+    allowedSorts := map[string]bool{
+        "title":      true,
+        "created_at": true,
+        "updated_at": true,
+    }
+
+    if !allowedSorts[sort] {
+        http.Error(
+            w,
+            "Invalid sort field",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    _ = json.NewEncoder(w).Encode(map[string]any{
+        "page":  page,
+        "limit": limit,
+        "sort":  sort,
+    })
+}
+
+func main() {
+    http.HandleFunc("GET /articles", listArticles)
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl "http://localhost:8080/articles?page=2&limit=20&sort=title"
+```
+
+Expected response:
+
+```json
+{
+  "limit": 20,
+  "page": 2,
+  "sort": "title"
+}
+```
+
+The sorting field is checked against an allowlist. This prevents clients from choosing arbitrary values that your database layer might otherwise use incorrectly.
+
+---
+
+## Summary
+
+Request validation protects your Go REST API from malformed, unexpected, and unacceptable client input.
+
+In this lesson, you learned:
+
+- Never trust client input, even when frontend validation exists.
+- Use `DisallowUnknownFields` to reject unexpected JSON fields.
+- Use `http.MaxBytesReader` to limit request body size.
+- Decode the body twice to ensure it contains exactly one JSON value.
+- Check `Content-Type` before decoding JSON.
+- Use pointer fields when you need to distinguish missing values from zero values.
+- Validate required fields, string lengths, numeric ranges, and formats.
+- Collect field errors into a map so clients can fix multiple problems at once.
+- Use `400 Bad Request` for malformed input and `422 Unprocessable Content` for valid JSON with invalid field values.
+- Validate path parameters and query parameters before using them.
+- Separate decoding, validation, authorization, and business logic.
+
+**The key principle:** Decode carefully, validate every untrusted value, and execute business logic only after the request passes validation.

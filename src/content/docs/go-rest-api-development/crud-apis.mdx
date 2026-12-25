@@ -1,38 +1,2511 @@
 ---
 title: "CRUD APIs"
-description: "Learn about crud apis in Go."
 order: 3
 section: "Go - REST API Development"
-slug: "crud-apis"
+description: "Learn how to build concurrency-safe CRUD REST APIs in Go using net/http, JSON, HTTP methods, mutex-protected storage, and proper HTTP status codes."
 ---
 
-CRUD APIs is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are building an online shopping application. Customers need to add products, view available products, update product information, and remove products they no longer want.
 
-## Overview
+Think of a product inventory as a notebook maintained by a shopkeeper. The shopkeeper can add a new product, read existing information, change product details, or remove an entry.
 
-CRUD APIs fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+These four operations are the foundation of CRUD: Create, Read, Update, and Delete.
 
-## Key Concepts
+In a REST API, HTTP methods provide a standard way to perform these operations. Go's standard library gives you everything needed to implement them without installing an external framework.
 
-- Understand the core idea behind crud apis.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+In this lesson, you will build a complete product CRUD API using `net/http`, JSON, a concurrency-safe in-memory store, and proper HTTP response codes.
 
-## Example
+---
+
+## 1. What Is CRUD?
+
+CRUD represents four fundamental operations used to manage application data.
+
+| Operation | Meaning | Example |
+|---|---|---|
+| Create | Add new data | Add a product |
+| Read | Retrieve existing data | Get product details |
+| Update | Modify existing data | Change product price |
+| Delete | Remove existing data | Delete a product |
+
+Almost every data-driven application uses CRUD operations.
+
+For example:
+
+- An e-commerce application manages products and orders.
+- A banking application manages customer accounts.
+- A blogging application manages articles and comments.
+- A task management application manages tasks and projects.
+
+CRUD is not a programming language feature. It is a general approach to managing persistent resources.
+
+### CRUD and HTTP Methods
+
+REST APIs commonly map CRUD operations to HTTP methods.
+
+| CRUD Operation | HTTP Method | Endpoint |
+|---|---|---|
+| Create | POST | `/api/v1/products` |
+| Read collection | GET | `/api/v1/products` |
+| Read one resource | GET | `/api/v1/products/{id}` |
+| Replace | PUT | `/api/v1/products/{id}` |
+| Partially update | PATCH | `/api/v1/products/{id}` |
+| Delete | DELETE | `/api/v1/products/{id}` |
+
+Each HTTP method communicates the intended operation.
+
+For example, `POST` creates a new product, while `GET` retrieves product information without changing the stored resource.
+
+### Why Use Different HTTP Methods?
+
+Using appropriate HTTP methods makes your API predictable.
+
+A client should be able to understand what an endpoint does by examining its method and URL.
+
+Consider these requests:
+
+```http
+POST /api/v1/products
+GET /api/v1/products
+PUT /api/v1/products/10
+PATCH /api/v1/products/10
+DELETE /api/v1/products/10
+```
+
+Each request targets the same product resource collection or an individual product.
+
+The method determines the intended operation.
+
+---
+
+## 2. Understanding the Product Resource
+
+Before implementing CRUD operations, define the structure of the resource you want to manage.
+
+A resource represents an entity in your application.
+
+For our example, the resource is a product.
+
+Each product will contain:
+
+- An ID.
+- A product name.
+- A price.
+- A description.
+
+A JSON representation might look like this:
+
+```json
+{
+  "id": 1,
+  "name": "Mechanical Keyboard",
+  "price": 2500,
+  "description": "Wireless mechanical keyboard"
+}
+```
+
+The API will use JSON to exchange product information between clients and the server.
+
+### Define the Product Struct
+
+Go structs are commonly used to represent API resources.
+
+```go
+type Product struct {
+	ID int `json:"id"`
+	Name string `json:"name"`
+	Price float64 `json:"price"`
+	Description string `json:"description"`
+}
+```
+
+The JSON struct tags determine how Go fields are represented in JSON.
+
+For example:
+
+```go
+Name string `json:"name"`
+```
+
+This tells the JSON encoder to use the property name `name`.
+
+Without an explicit JSON tag, Go uses the exported field name by default.
+
+### Why Do We Need an ID?
+
+Every product needs a unique identifier.
+
+The ID allows clients to retrieve, update, or delete a particular product.
+
+For example:
+
+```text
+/api/v1/products/1
+/api/v1/products/2
+/api/v1/products/3
+```
+
+Each URL identifies a different resource.
+
+In a real database-backed application, IDs may be generated by the database or application.
+
+For this lesson, we will generate IDs inside our in-memory store.
+
+---
+
+## 3. Understanding In-Memory Storage
+
+An in-memory store keeps application data in the server's RAM instead of a database.
+
+For learning CRUD operations, this approach is useful because it avoids database configuration and lets us focus on HTTP behavior.
+
+Go provides maps that can store products using their IDs as keys.
+
+For example:
+
+```go
+products := make(map[int]Product)
+```
+
+This creates a map where:
+
+- The key is an integer product ID.
+- The value is a Product struct.
+
+Add a product:
+
+```go
+products[1] = Product{
+	ID: 1,
+	Name: "Laptop",
+	Price: 75000,
+}
+```
+
+Retrieve a product:
+
+```go
+product := products[1]
+```
+
+Check whether a product exists:
+
+```go
+product, exists := products[1]
+
+if !exists {
+	fmt.Println("Product not found")
+}
+```
+
+Delete a product:
+
+```go
+delete(products, 1)
+```
+
+Maps provide convenient storage, but they are not safe for concurrent read and write operations.
+
+### Why Do We Need a Mutex?
+
+A Go HTTP server can process multiple requests concurrently.
+
+Imagine two clients accessing the same product store at nearly the same time.
+
+One request might add a product while another request reads the map.
+
+Concurrent map access involving writes can cause a data race or a runtime panic.
+
+To prevent this problem, we use a mutex.
+
+A mutex is a synchronization mechanism that controls access to shared data.
+
+Go provides `sync.Mutex` for this purpose.
+
+### Basic Mutex Usage
+
+```go
+var mu sync.Mutex
+
+mu.Lock()
+
+// Access shared data safely.
+
+mu.Unlock()
+```
+
+The `Lock` method acquires the mutex.
+
+The `Unlock` method releases it.
+
+A common pattern is:
+
+```go
+mu.Lock()
+defer mu.Unlock()
+```
+
+The deferred unlock runs when the function returns.
+
+This helps prevent accidentally leaving the mutex locked.
+
+### Read and Write Locks
+
+Go also provides `sync.RWMutex`.
+
+It supports two types of locks:
+
+- `RLock` and `RUnlock` for reading.
+- `Lock` and `Unlock` for writing.
+
+Multiple readers can access the protected data simultaneously, but a writer requires exclusive access.
+
+For our CRUD store, an `RWMutex` is useful because product listing and retrieval are read operations, while creation, replacement, patching, and deletion modify shared state.
+
+---
+
+## 4. Designing the CRUD API
+
+Before writing the implementation, define the endpoints.
+
+Our API will support six operations.
+
+| Method | Endpoint | Operation | Success status |
+|---|---|---|---|
+| GET | `/api/v1/products` | List products | 200 |
+| GET | `/api/v1/products/{id}` | Get product | 200 |
+| POST | `/api/v1/products` | Create product | 201 |
+| PUT | `/api/v1/products/{id}` | Replace product | 200 |
+| PATCH | `/api/v1/products/{id}` | Partially update product | 200 |
+| DELETE | `/api/v1/products/{id}` | Delete product | 204 |
+
+The collection endpoint manages the product collection.
+
+The individual resource endpoint manages one product identified by its ID.
+
+### Understanding the HTTP Status Codes
+
+Correct status codes help clients understand the result of their requests.
+
+| Status | Meaning | When to use |
+|---|---|---|
+| 200 | OK | Successful read or update |
+| 201 | Created | Successfully created resource |
+| 204 | No Content | Successful deletion |
+| 400 | Bad Request | Invalid request data |
+| 404 | Not Found | Resource does not exist |
+| 405 | Method Not Allowed | Unsupported HTTP method |
+| 409 | Conflict | Request conflicts with existing state |
+| 500 | Internal Server Error | Unexpected server failure |
+
+A successful operation does not always need to return JSON.
+
+For example, DELETE commonly returns `204 No Content`, meaning the operation succeeded without a response body.
+
+### Why Does POST Return 201?
+
+When a new product is successfully created, the server should return:
+
+```http
+HTTP/1.1 201 Created
+Location: /api/v1/products/3
+```
+
+The `Location` header identifies the newly created resource.
+
+This allows the client to know where the new product can be retrieved.
+
+### Why Does PUT Differ From PATCH?
+
+These methods have different meanings.
+
+**PUT replaces the resource.**
+
+The client provides a complete representation of the resource.
+
+**PATCH partially modifies the resource.**
+
+The client provides only the fields it wants to change.
+
+For example, a PUT request might contain:
+
+```json
+{
+  "name": "Gaming Mouse",
+  "price": 3500,
+  "description": "Wireless gaming mouse"
+}
+```
+
+A PATCH request might contain:
+
+```json
+{
+  "price": 3200
+}
+```
+
+The PATCH operation should preserve fields that were not included in the request.
+
+For this lesson, we will implement PATCH using JSON Merge Patch-style object updates for the three product fields.
+
+An empty patch will be rejected, and `null` will not be accepted as a replacement value for these fields.
+
+---
+
+## 5. Project Structure
+
+We will build a small but complete application.
+
+Use this project structure:
+
+```text
+crud-api/
+├── go.mod
+├── main.go
+├── models/
+│   └── product.go
+├── store/
+│   └── product_store.go
+└── handlers/
+    └── product.go
+```
+
+Each package has a separate responsibility.
+
+- `models` defines the product resource.
+- `store` manages shared product data.
+- `handlers` processes HTTP requests.
+- `main.go` initializes the application and starts the server.
+
+This separation makes the application easier to maintain and test.
+
+### Create the Project
+
+Run:
+
+```bash
+mkdir crud-api
+cd crud-api
+
+go mod init crud-api
+
+mkdir models store handlers
+
+touch main.go
+touch models/product.go
+touch store/product_store.go
+touch handlers/product.go
+```
+
+We will implement each file step by step.
+
+---
+
+## 6. Create the Product Model
+
+First, define the product structure.
+
+**File: `models/product.go`**
+
+```go
+package models
+
+type Product struct {
+	ID int `json:"id"`
+	Name string `json:"name"`
+	Price float64 `json:"price"`
+	Description string `json:"description"`
+}
+```
+
+This struct represents the product resource throughout the application.
+
+The store will maintain Product values, and handlers will encode or decode them as JSON.
+
+Notice that the ID is included in the response representation.
+
+However, clients should not be allowed to choose IDs when creating products.
+
+The store will generate IDs automatically.
+
+---
+
+## 7. Build a Concurrency-Safe Product Store
+
+The store is responsible for managing product data.
+
+We will implement the following methods:
+
+```text
+List()
+Get()
+Create()
+Replace()
+Patch()
+Delete()
+```
+
+All operations that access shared data will use an `RWMutex`.
+
+We will also maintain a counter for generating unique IDs.
+
+### Understanding the Store Structure
+
+Our store needs three fields:
+
+```go
+type ProductStore struct {
+	mu sync.RWMutex
+	products map[int]models.Product
+	nextID int
+}
+```
+
+The mutex protects both the product map and the ID counter.
+
+The `nextID` field tracks the next available identifier.
+
+We will initialize it to 1.
+
+### Complete Store Implementation
+
+**File: `store/product_store.go`**
+
+```go
+package store
+
+import (
+	"errors"
+	"sort"
+	"sync"
+
+	"crud-api/models"
+)
+
+var (
+	ErrNotFound = errors.New("product not found")
+	ErrConflict = errors.New("product already exists")
+	ErrInvalid = errors.New("invalid product data")
+)
+
+type ProductStore struct {
+	mu sync.RWMutex
+	products map[int]models.Product
+	nextID int
+}
+
+func NewProductStore() *ProductStore {
+	return &ProductStore{
+		products: make(map[int]models.Product),
+		nextID: 1,
+	}
+}
+
+func (s *ProductStore) List() []models.Product {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	products := make([]models.Product, 0, len(s.products))
+
+	for _, product := range s.products {
+		products = append(products, product)
+	}
+
+	sort.Slice(products, func(i, j int) bool {
+		return products[i].ID < products[j].ID
+	})
+
+	return products
+}
+
+func (s *ProductStore) Get(id int) (models.Product, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	product, exists := s.products[id]
+
+	if !exists {
+		return models.Product{}, ErrNotFound
+	}
+
+	return product, nil
+}
+
+func (s *ProductStore) Create(
+	product models.Product,
+) (models.Product, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if product.Name == "" || product.Price <= 0 {
+		return models.Product{}, ErrInvalid
+	}
+
+	for _, existing := range s.products {
+		if existing.Name == product.Name {
+			return models.Product{}, ErrConflict
+		}
+	}
+
+	product.ID = s.nextID
+	s.nextID++
+
+	s.products[product.ID] = product
+
+	return product, nil
+}
+
+func (s *ProductStore) Replace(
+	id int,
+	product models.Product,
+) (models.Product, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if product.Name == "" || product.Price <= 0 {
+		return models.Product{}, ErrInvalid
+	}
+
+	if _, exists := s.products[id]; !exists {
+		return models.Product{}, ErrNotFound
+	}
+
+	for existingID, existing := range s.products {
+		if existingID != id && existing.Name == product.Name {
+			return models.Product{}, ErrConflict
+		}
+	}
+
+	product.ID = id
+	s.products[id] = product
+
+	return product, nil
+}
+
+func (s *ProductStore) Patch(
+	id int,
+	updates map[string]any,
+) (models.Product, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	product, exists := s.products[id]
+
+	if !exists {
+		return models.Product{}, ErrNotFound
+	}
+
+	if len(updates) == 0 {
+		return models.Product{}, ErrInvalid
+	}
+
+	for key, value := range updates {
+		switch key {
+		case "name":
+			name, ok := value.(string)
+
+			if !ok || name == "" {
+				return models.Product{}, ErrInvalid
+			}
+
+			product.Name = name
+
+		case "price":
+			price, ok := value.(float64)
+
+			if !ok || price <= 0 {
+				return models.Product{}, ErrInvalid
+			}
+
+			product.Price = price
+
+		case "description":
+			description, ok := value.(string)
+
+			if !ok {
+				return models.Product{}, ErrInvalid
+			}
+
+			product.Description = description
+
+		default:
+			return models.Product{}, ErrInvalid
+		}
+	}
+
+	for existingID, existing := range s.products {
+		if existingID != id && existing.Name == product.Name {
+			return models.Product{}, ErrConflict
+		}
+	}
+
+	s.products[id] = product
+
+	return product, nil
+}
+
+func (s *ProductStore) Delete(id int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, exists := s.products[id]; !exists {
+		return ErrNotFound
+	}
+
+	delete(s.products, id)
+
+	return nil
+}
+```
+
+### Understanding Each Store Method
+
+#### List
+
+The `List` method returns all stored products.
+
+It acquires a read lock because it does not modify shared data.
+
+```go
+s.mu.RLock()
+defer s.mu.RUnlock()
+```
+
+It also creates a new slice instead of exposing the internal map.
+
+Sorting the results by ID makes the API output predictable.
+
+#### Get
+
+The `Get` method retrieves one product.
+
+It checks whether the requested ID exists.
+
+If the product is missing, it returns `ErrNotFound`.
+
+Returning an error allows the HTTP handler to choose the correct status code.
+
+#### Create
+
+The `Create` method validates the product before storing it.
+
+It also checks for duplicate product names.
+
+If a duplicate exists, the method returns `ErrConflict`.
+
+Otherwise, it assigns an ID and stores the product.
+
+The entire operation is protected by one write lock, so simultaneous creation requests cannot accidentally receive the same ID.
+
+#### Replace
+
+The `Replace` method replaces all editable product fields.
+
+It first verifies that the product exists.
+
+It then validates the new representation and checks whether another product already has the requested name.
+
+The original resource ID is preserved rather than accepting an ID supplied by the client.
+
+#### Patch
+
+The `Patch` method updates only the fields supplied by the client.
+
+It starts with the existing product and changes selected properties.
+
+For example, changing the price does not remove the product name or description.
+
+The method rejects unknown fields and invalid values.
+
+All modifications happen while holding the write lock.
+
+#### Delete
+
+The `Delete` method checks whether the product exists.
+
+If it does, the method removes it from the map.
+
+If it does not, it returns `ErrNotFound`.
+
+### Why Return Errors From the Store?
+
+The store should manage data rather than HTTP responses.
+
+It should not call:
+
+```go
+http.Error(w, "Product not found", http.StatusNotFound)
+```
+
+That would mix storage responsibilities with HTTP handling.
+
+Instead, it returns an error.
+
+The handler translates that error into an appropriate HTTP status code.
+
+This separation makes the store reusable outside HTTP handlers.
+
+---
+
+## 8. Build the HTTP Handlers
+
+Now we need to connect HTTP requests to store operations.
+
+The handlers will:
+
+1. Read incoming requests.
+2. Validate request data.
+3. Call the store.
+4. Return appropriate JSON responses.
+5. Set correct HTTP status codes.
+
+### Create the Handler Structure
+
+Our handler needs access to the product store.
+
+```go
+type ProductHandler struct {
+	store *store.ProductStore
+}
+```
+
+We will use a constructor:
+
+```go
+func NewProductHandler(
+	productStore *store.ProductStore,
+) *ProductHandler
+```
+
+This allows the application to inject the store when creating the handler.
+
+### Complete Handler Implementation
+
+**File: `handlers/product.go`**
+
+```go
+package handlers
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"crud-api/models"
+	"crud-api/store"
+)
+
+type ProductHandler struct {
+	store *store.ProductStore
+}
+
+func NewProductHandler(
+	productStore *store.ProductStore,
+) *ProductHandler {
+	return &ProductHandler{
+		store: productStore,
+	}
+}
+
+func writeJSON(
+	w http.ResponseWriter,
+	status int,
+	data any,
+) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		return
+	}
+}
+
+func writeError(
+	w http.ResponseWriter,
+	status int,
+	message string,
+) {
+	writeJSON(w, status, map[string]string{
+		"error": message,
+	})
+}
+
+func parseID(r *http.Request) (int, error) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		return 0, errors.New("invalid product ID")
+	}
+
+	return id, nil
+}
+
+func decodeJSON(
+	w http.ResponseWriter,
+	r *http.Request,
+	destination any,
+) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(destination); err != nil {
+		return err
+	}
+
+	var extra any
+
+	if err := decoder.Decode(&extra); err != io.EOF {
+		return errors.New("request must contain one JSON value")
+	}
+
+	return nil
+}
+
+func (h *ProductHandler) List(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	products := h.store.List()
+
+	writeJSON(
+		w,
+		http.StatusOK,
+		products,
+	)
+}
+
+func (h *ProductHandler) Get(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	id, err := parseID(r)
+
+	if err != nil {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			err.Error(),
+		)
+		return
+	}
+
+	product, err := h.store.Get(id)
+
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(
+			w,
+			http.StatusNotFound,
+			"Product not found",
+		)
+		return
+	}
+
+	if err != nil {
+		writeError(
+			w,
+			http.StatusInternalServerError,
+			"Failed to retrieve product",
+		)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, product)
+}
+
+func (h *ProductHandler) Create(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	var product models.Product
+
+	if err := decodeJSON(w, r, &product); err != nil {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			"Invalid JSON request",
+		)
+		return
+	}
+
+	if product.Name == "" || product.Price <= 0 {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			"Name and positive price are required",
+		)
+		return
+	}
+
+	if product.ID != 0 {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			"Product ID must not be provided",
+		)
+		return
+	}
+
+	created, err := h.store.Create(product)
+
+	if errors.Is(err, store.ErrConflict) {
+		writeError(
+			w,
+			http.StatusConflict,
+			"Product name already exists",
+		)
+		return
+	}
+
+	if errors.Is(err, store.ErrInvalid) {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			"Invalid product data",
+		)
+		return
+	}
+
+	if err != nil {
+		writeError(
+			w,
+			http.StatusInternalServerError,
+			"Failed to create product",
+		)
+		return
+	}
+
+	location := fmt.Sprintf(
+		"/api/v1/products/%d",
+		created.ID,
+	)
+
+	w.Header().Set("Location", location)
+
+	writeJSON(
+		w,
+		http.StatusCreated,
+		created,
+	)
+}
+
+func (h *ProductHandler) Replace(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	id, err := parseID(r)
+
+	if err != nil {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			err.Error(),
+		)
+		return
+	}
+
+	var product models.Product
+
+	if err := decodeJSON(w, r, &product); err != nil {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			"Invalid JSON request",
+		)
+		return
+	}
+
+	if product.ID != 0 && product.ID != id {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			"Product ID cannot be changed",
+		)
+		return
+	}
+
+	updated, err := h.store.Replace(id, product)
+
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(
+			w,
+			http.StatusNotFound,
+			"Product not found",
+		)
+		return
+	}
+
+	if errors.Is(err, store.ErrConflict) {
+		writeError(
+			w,
+			http.StatusConflict,
+			"Product name already exists",
+		)
+		return
+	}
+
+	if errors.Is(err, store.ErrInvalid) {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			"Invalid product data",
+		)
+		return
+	}
+
+	if err != nil {
+		writeError(
+			w,
+			http.StatusInternalServerError,
+			"Failed to replace product",
+		)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *ProductHandler) Patch(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	id, err := parseID(r)
+
+	if err != nil {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			err.Error(),
+		)
+		return
+	}
+
+	var updates map[string]any
+
+	if err := decodeJSON(w, r, &updates); err != nil {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			"Invalid JSON request",
+		)
+		return
+	}
+
+	updated, err := h.store.Patch(id, updates)
+
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(
+			w,
+			http.StatusNotFound,
+			"Product not found",
+		)
+		return
+	}
+
+	if errors.Is(err, store.ErrConflict) {
+		writeError(
+			w,
+			http.StatusConflict,
+			"Product name already exists",
+		)
+		return
+	}
+
+	if errors.Is(err, store.ErrInvalid) {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			"Invalid patch data",
+		)
+		return
+	}
+
+	if err != nil {
+		writeError(
+			w,
+			http.StatusInternalServerError,
+			"Failed to update product",
+		)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (h *ProductHandler) Delete(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	id, err := parseID(r)
+
+	if err != nil {
+		writeError(
+			w,
+			http.StatusBadRequest,
+			err.Error(),
+		)
+		return
+	}
+
+	err = h.store.Delete(id)
+
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(
+			w,
+			http.StatusNotFound,
+			"Product not found",
+		)
+		return
+	}
+
+	if err != nil {
+		writeError(
+			w,
+			http.StatusInternalServerError,
+			"Failed to delete product",
+		)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+```
+
+### Understanding the Handler Design
+
+The `ProductHandler` holds a pointer to the store.
+
+Each handler method uses that store to perform its operation.
+
+This avoids global variables and makes it easier to test handlers with different store instances.
+
+### Why Use a Shared JSON Decoder?
+
+The `decodeJSON` helper handles common request-body requirements.
+
+It limits the body size to 1 MB.
+
+It also rejects unknown JSON fields and ensures that the request contains only one JSON value.
+
+These checks prevent several common input-handling mistakes.
+
+### Why Use MaxBytesReader?
+
+Request bodies should have reasonable size limits.
+
+Without a limit, an API client could send an unnecessarily large body and consume excessive memory.
+
+This example uses:
+
+```go
+http.MaxBytesReader(w, r.Body, 1<<20)
+```
+
+The limit is one mebibyte.
+
+Choose limits based on the actual requirements of your application.
+
+### Why Use errors.Is?
+
+The store returns specific errors such as:
+
+```go
+store.ErrNotFound
+store.ErrConflict
+store.ErrInvalid
+```
+
+The handler uses `errors.Is` to identify them.
+
+This is more reliable than comparing error strings.
+
+It also keeps the store independent of HTTP status codes.
+
+### Why Return Location After Creation?
+
+After successfully creating a product, the handler generates its resource URL.
+
+```go
+location := fmt.Sprintf(
+	"/api/v1/products/%d",
+	created.ID,
+)
+```
+
+It sets that value in the response header.
+
+The client can then use the URL to retrieve the newly created resource.
+
+### Why Does Delete Return 204?
+
+The DELETE handler finishes with:
+
+```go
+w.WriteHeader(http.StatusNoContent)
+```
+
+This tells the client that deletion succeeded.
+
+A 204 response must not contain a response body.
+
+---
+
+## 9. Register Routes and Start the Server
+
+Now connect all handlers to the router.
+
+Go 1.22+ supports method-and-path patterns, so each CRUD operation can have its own route.
+
+**File: `main.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"log"
+	"net/http"
+	"time"
+
+	"crud-api/handlers"
+	"crud-api/store"
+)
 
 func main() {
-	fmt.Println("Hello from CRUD APIs")
+	productStore := store.NewProductStore()
+
+	productHandler := handlers.NewProductHandler(
+		productStore,
+	)
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(
+		"GET /api/v1/products",
+		productHandler.List,
+	)
+
+	mux.HandleFunc(
+		"GET /api/v1/products/{id}",
+		productHandler.Get,
+	)
+
+	mux.HandleFunc(
+		"POST /api/v1/products",
+		productHandler.Create,
+	)
+
+	mux.HandleFunc(
+		"PUT /api/v1/products/{id}",
+		productHandler.Replace,
+	)
+
+	mux.HandleFunc(
+		"PATCH /api/v1/products/{id}",
+		productHandler.Patch,
+	)
+
+	mux.HandleFunc(
+		"DELETE /api/v1/products/{id}",
+		productHandler.Delete,
+	)
+
+	server := &http.Server{
+		Addr: ":8080",
+		Handler: mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	log.Println("CRUD API running on :8080")
+
+	if err := server.ListenAndServe(); err != nil {
+		log.Fatal(err)
+	}
 }
 ```
 
-## Next Steps
+The application now has all six CRUD operations.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying crud apis to a small project.
+Notice that `main.go` does not contain product validation or storage logic.
+
+Its responsibility is to initialize dependencies, register routes, configure the HTTP server, and start listening.
+
+### Run the Application
+
+From the project root:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+CRUD API running on :8080
+```
+
+The API is now available at:
+
+```text
+http://localhost:8080
+```
+
+Keep this terminal running while testing the endpoints.
+
+---
+
+## 10. Test CREATE With POST
+
+The first operation is creating a new product.
+
+Use the collection endpoint:
+
+```http
+POST /api/v1/products
+```
+
+The request body contains the product information.
+
+**Command:**
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/products \
+-H "Content-Type: application/json" \
+-d '{
+  "name": "Mechanical Keyboard",
+  "price": 2500,
+  "description": "Wireless mechanical keyboard"
+}'
+```
+
+Expected response:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json
+Location: /api/v1/products/1
+```
+
+Response body:
+
+```json
+{
+  "id": 1,
+  "name": "Mechanical Keyboard",
+  "price": 2500,
+  "description": "Wireless mechanical keyboard"
+}
+```
+
+The server generated the ID automatically.
+
+The client did not need to provide it.
+
+### What Happens Internally?
+
+The request passes through several steps:
+
+1. ServeMux matches the POST route.
+2. The Create handler receives the request.
+3. JSON data is decoded into a Product struct.
+4. The handler validates the product.
+5. The store checks for duplicate names.
+6. The store generates an ID.
+7. The product is saved in the map.
+8. The handler returns 201 Created.
+
+The `Location` header identifies the newly created product.
+
+### Test Duplicate Creation
+
+Try creating another product with the same name.
+
+```bash
+curl -i -X POST http://localhost:8080/api/v1/products \
+-H "Content-Type: application/json" \
+-d '{
+  "name": "Mechanical Keyboard",
+  "price": 3000,
+  "description": "Another keyboard"
+}'
+```
+
+Expected status:
+
+```http
+HTTP/1.1 409 Conflict
+```
+
+Expected response body:
+
+```json
+{
+  "error": "Product name already exists"
+}
+```
+
+The store prevents duplicate product names.
+
+This is an example of a conflict response.
+
+The uniqueness check and insertion happen under the same lock, preventing simultaneous requests from bypassing the check.
+
+---
+
+## 11. Test READ With GET
+
+READ operations retrieve existing resources.
+
+Our API supports two types of reading:
+
+- Listing all products.
+- Retrieving one product.
+
+### List All Products
+
+Send:
+
+```bash
+curl -i http://localhost:8080/api/v1/products
+```
+
+Expected status:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+```
+
+Expected response:
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Mechanical Keyboard",
+    "price": 2500,
+    "description": "Wireless mechanical keyboard"
+  }
+]
+```
+
+The `List` handler retrieves all products from the store.
+
+It returns an empty JSON array when no products exist.
+
+### Get One Product
+
+Send:
+
+```bash
+curl -i http://localhost:8080/api/v1/products/1
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+```
+
+Response body:
+
+```json
+{
+  "id": 1,
+  "name": "Mechanical Keyboard",
+  "price": 2500,
+  "description": "Wireless mechanical keyboard"
+}
+```
+
+The router extracts the product ID using the `{id}` wildcard.
+
+The handler converts it into an integer and asks the store for the matching product.
+
+### Test a Missing Product
+
+Send:
+
+```bash
+curl -i http://localhost:8080/api/v1/products/999
+```
+
+Expected status:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+Expected response:
+
+```json
+{
+  "error": "Product not found"
+}
+```
+
+A 404 response is appropriate because the requested resource does not exist.
+
+### Test an Invalid ID
+
+Send:
+
+```bash
+curl -i http://localhost:8080/api/v1/products/abc
+```
+
+Expected status:
+
+```http
+HTTP/1.1 400 Bad Request
+```
+
+The ID cannot be converted into a valid integer.
+
+The handler rejects the request before accessing the store.
+
+---
+
+## 12. Test UPDATE With PUT
+
+PUT replaces an existing resource.
+
+The request should contain all editable product fields.
+
+Send:
+
+```bash
+curl -i -X PUT http://localhost:8080/api/v1/products/1 \
+-H "Content-Type: application/json" \
+-d '{
+  "name": "Gaming Keyboard",
+  "price": 3500,
+  "description": "RGB mechanical gaming keyboard"
+}'
+```
+
+Expected status:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+```
+
+Expected response:
+
+```json
+{
+  "id": 1,
+  "name": "Gaming Keyboard",
+  "price": 3500,
+  "description": "RGB mechanical gaming keyboard"
+}
+```
+
+The original ID remains unchanged.
+
+The other product fields are replaced with the values supplied by the client.
+
+### Test PUT With a Missing Product
+
+Send:
+
+```bash
+curl -i -X PUT http://localhost:8080/api/v1/products/999 \
+-H "Content-Type: application/json" \
+-d '{
+  "name": "Gaming Keyboard",
+  "price": 3500,
+  "description": "Mechanical keyboard"
+}'
+```
+
+Expected status:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+Our implementation does not create a new product when a PUT request targets a missing ID.
+
+It returns 404 instead.
+
+This is an application design choice that keeps the update operation focused on replacing existing resources.
+
+---
+
+## 13. Test PARTIAL UPDATE With PATCH
+
+PATCH changes selected fields without replacing the entire resource.
+
+Suppose the product currently contains:
+
+```json
+{
+  "id": 1,
+  "name": "Gaming Keyboard",
+  "price": 3500,
+  "description": "RGB mechanical gaming keyboard"
+}
+```
+
+You only want to change the price.
+
+Send:
+
+```bash
+curl -i -X PATCH http://localhost:8080/api/v1/products/1 \
+-H "Content-Type: application/json" \
+-d '{
+  "price": 3200
+}'
+```
+
+Expected status:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+```
+
+Expected response:
+
+```json
+{
+  "id": 1,
+  "name": "Gaming Keyboard",
+  "price": 3200,
+  "description": "RGB mechanical gaming keyboard"
+}
+```
+
+Notice that the name and description remain unchanged.
+
+Only the price was modified.
+
+### Update Multiple Fields
+
+You can update multiple fields in one PATCH request.
+
+```bash
+curl -i -X PATCH http://localhost:8080/api/v1/products/1 \
+-H "Content-Type: application/json" \
+-d '{
+  "name": "Professional Keyboard",
+  "price": 4000
+}'
+```
+
+The store applies both changes while holding the write lock.
+
+### Test an Unknown Field
+
+Send:
+
+```bash
+curl -i -X PATCH http://localhost:8080/api/v1/products/1 \
+-H "Content-Type: application/json" \
+-d '{
+  "discount": 10
+}'
+```
+
+Expected status:
+
+```http
+HTTP/1.1 400 Bad Request
+```
+
+The store only allows explicitly supported fields.
+
+Unknown fields should not silently modify your application state.
+
+---
+
+## 14. Test DELETE
+
+DELETE removes an existing resource.
+
+Send:
+
+```bash
+curl -i -X DELETE http://localhost:8080/api/v1/products/1
+```
+
+Expected status:
+
+```http
+HTTP/1.1 204 No Content
+```
+
+There should be no response body.
+
+The store removes the product from its map.
+
+### Verify the Deletion
+
+Now request the same product:
+
+```bash
+curl -i http://localhost:8080/api/v1/products/1
+```
+
+Expected status:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+The product no longer exists.
+
+### Delete a Missing Product
+
+Try:
+
+```bash
+curl -i -X DELETE http://localhost:8080/api/v1/products/999
+```
+
+Expected status:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+The API returns 404 because the requested product cannot be found.
+
+---
+
+## 15. Understanding Concurrency Safety
+
+One of the most important parts of this implementation is the mutex-protected store.
+
+Go's HTTP server can execute multiple handlers concurrently.
+
+That means two requests may attempt to access the same product store at the same time.
+
+Without synchronization, concurrent map writes can cause a runtime panic.
+
+### Example of Unsafe Map Access
+
+Consider:
+
+```go
+var products = make(map[int]string)
+```
+
+Imagine two handlers execute:
+
+```go
+products[1] = "Laptop"
+```
+
+and:
+
+```go
+for id, name := range products {
+	fmt.Println(id, name)
+}
+```
+
+at the same time.
+
+Concurrent reads and writes to a normal Go map are unsafe.
+
+This can lead to a data race or a runtime failure.
+
+### How RWMutex Protects the Store
+
+Our store uses:
+
+```go
+mu sync.RWMutex
+```
+
+Read operations use:
+
+```go
+s.mu.RLock()
+defer s.mu.RUnlock()
+```
+
+Write operations use:
+
+```go
+s.mu.Lock()
+defer s.mu.Unlock()
+```
+
+The mutex protects the map and the ID counter together.
+
+This is important because ID generation and product insertion must be one atomic operation from the perspective of other requests.
+
+### Why Return Copies of Products?
+
+The `Get` method returns a Product value rather than exposing a pointer to the internal map entry.
+
+Similarly, `List` builds a separate slice.
+
+This prevents callers from directly modifying the store's internal data after the lock has been released.
+
+For this simple product struct, returning values is convenient and safe.
+
+If your resources contain maps, slices, or pointers, remember that copying a struct does not automatically deep-copy those referenced values.
+
+### Test With the Race Detector
+
+Go includes a built-in race detector.
+
+Run:
+
+```bash
+go test -race ./...
+```
+
+If you later add automated tests that perform concurrent requests, the race detector can help identify unsafe shared-memory access.
+
+It is especially useful when developing concurrent HTTP applications.
+
+---
+
+## 16. ID Generation and Its Limitations
+
+Our store uses a simple counter:
+
+```go
+nextID int
+```
+
+Each time a product is created:
+
+```go
+product.ID = s.nextID
+s.nextID++
+```
+
+The operation happens while holding the write lock.
+
+This ensures that two simultaneous creation requests cannot receive the same ID.
+
+### Why Not Use the Number of Products?
+
+You might consider generating IDs using:
+
+```go
+id := len(products) + 1
+```
+
+This is unsafe as a general ID generation strategy.
+
+Imagine the store contains IDs 1, 2, and 3.
+
+If product 2 is deleted, the map contains only two products.
+
+Using the map length would generate ID 3 again, even though that ID is already in use.
+
+A separate counter avoids this particular problem.
+
+### What Happens After Restart?
+
+An in-memory store loses all its data when the application stops.
+
+The counter also resets when the application restarts.
+
+For this lesson, that behavior is expected.
+
+A production application should use persistent storage.
+
+A database can generate IDs or store application-generated identifiers.
+
+Common choices include:
+
+- Auto-incrementing integer IDs.
+- UUIDs.
+- ULIDs.
+- Database-generated identifiers.
+
+The appropriate choice depends on the application architecture.
+
+---
+
+## 17. Limitations of an In-Memory CRUD API
+
+Although our API supports all six CRUD operations, it is not a complete production data-storage solution.
+
+Understanding its limitations is important.
+
+### Data Disappears After Restart
+
+The map exists only in application memory.
+
+When the process exits, all products disappear.
+
+A database is needed for persistent storage.
+
+### Data Is Not Shared Between Instances
+
+Imagine running two copies of the application.
+
+Each process has its own independent product map.
+
+A product created in one instance will not automatically appear in the other.
+
+A shared database solves this problem.
+
+### The Store Is Not Transactional
+
+Our mutex protects operations within a single process.
+
+It does not provide database-level transaction guarantees.
+
+More complex business operations may require transactions to ensure that related changes succeed or fail together.
+
+### Pagination Is Missing
+
+The current List operation returns every stored product.
+
+A large application should support pagination, filtering, and sorting.
+
+For example:
+
+```text
+GET /api/v1/products?page=1&limit=20
+```
+
+This allows clients to retrieve manageable portions of a collection.
+
+### Duplicate Name Checking Is Limited
+
+The store currently checks product names using exact string comparisons.
+
+It does not handle advanced normalization or case-insensitive uniqueness.
+
+A database unique constraint is a stronger solution for persistent applications.
+
+### Validation Is Basic
+
+The implementation checks that names are nonempty and prices are positive.
+
+A real product API may need additional rules:
+
+- Maximum name length.
+- Maximum description length.
+- Currency precision.
+- Product category validation.
+- Inventory constraints.
+- Permission checks.
+
+Validation should reflect actual business requirements.
+
+---
+
+## 18. Common Mistakes
+
+### Mistake 1: Using POST for Every Operation
+
+Some beginners use POST for creating, reading, updating, and deleting resources.
+
+This makes the API less predictable.
+
+Use GET for reading, POST for creation, PUT for replacement, PATCH for partial updates, and DELETE for removal.
+
+### Mistake 2: Returning 200 for Everything
+
+An API should communicate operation results through appropriate status codes.
+
+For example:
+
+- Creation should normally return 201.
+- Successful deletion can return 204.
+- Missing resources should return 404.
+- Conflicts should return 409.
+
+Returning 200 for every successful operation hides useful HTTP semantics.
+
+### Mistake 3: Forgetting to Protect Shared Maps
+
+A normal Go map is not safe for concurrent read and write access.
+
+Use a mutex or another appropriate synchronization mechanism whenever multiple goroutines access shared mutable data.
+
+### Mistake 4: Generating IDs With len(map)
+
+The number of stored products is not necessarily the next available ID.
+
+Deleting an entry changes the map length.
+
+Use a dedicated counter, database-generated IDs, or another reliable identifier strategy.
+
+### Mistake 5: Replacing Data During PATCH
+
+PATCH should preserve fields that the client did not provide.
+
+Replacing the entire product with a partially decoded struct can accidentally erase existing values.
+
+Start with the existing resource and update only the requested fields.
+
+### Mistake 6: Accepting Client-Controlled IDs During Creation
+
+Clients should not normally choose identifiers generated by the server.
+
+Generate the ID inside the store or persistence layer.
+
+This avoids accidental collisions and reduces control over internal identifiers.
+
+### Mistake 7: Forgetting the Location Header
+
+A successful POST request should normally include a Location header identifying the newly created resource.
+
+This makes the API easier for clients to navigate.
+
+### Mistake 8: Returning a Body With 204
+
+A 204 No Content response must not include a response body.
+
+If you need to return a deleted-resource representation, use an appropriate response status such as 200 instead.
+
+### Mistake 9: Mixing Storage and HTTP Logic
+
+The store should not know about `http.ResponseWriter` or HTTP status codes.
+
+It should return data and errors.
+
+The handler should translate those results into HTTP responses.
+
+### Mistake 10: Ignoring Invalid JSON
+
+A malformed request body should not be silently accepted.
+
+Decode JSON carefully, reject invalid fields where appropriate, limit request-body size, and return a clear 400 response.
+
+### Mistake 11: Holding Locks Longer Than Necessary
+
+Do not perform unrelated work while holding a mutex.
+
+Long-running operations inside a critical section can block other requests.
+
+Keep the protected section as small as practical.
+
+### Mistake 12: Assuming In-Memory Storage Is Production Persistence
+
+An in-memory map is excellent for learning and prototyping.
+
+It is not a replacement for a persistent database when data must survive restarts or be shared between application instances.
+
+---
+
+## 19. Practice Exercises
+
+Complete these exercises to strengthen your understanding of CRUD APIs.
+
+Try implementing each exercise before looking at the solutions.
+
+### Exercise 1: Build a Task CRUD API
+
+Create a task management API.
+
+Your Task struct should contain:
+
+```go
+type Task struct {
+	ID int `json:"id"`
+	Title string `json:"title"`
+	Description string `json:"description"`
+	Completed bool `json:"completed"`
+}
+```
+
+Implement these endpoints:
+
+```text
+GET /api/v1/tasks
+GET /api/v1/tasks/{id}
+POST /api/v1/tasks
+PUT /api/v1/tasks/{id}
+PATCH /api/v1/tasks/{id}
+DELETE /api/v1/tasks/{id}
+```
+
+Requirements:
+
+1. Use `http.NewServeMux`.
+2. Use a mutex-protected map.
+3. Generate IDs automatically.
+4. Return JSON responses.
+5. Use the correct HTTP status codes.
+6. Reject invalid task IDs.
+7. Prevent duplicate task titles.
+
+### Exercise 2: Add Product Search and Pagination
+
+Extend the product API with query parameters.
+
+Implement:
+
+```text
+GET /api/v1/products?page=1&limit=10
+GET /api/v1/products?search=keyboard
+```
+
+Requirements:
+
+1. Read query parameters using `r.URL.Query()`.
+2. Implement pagination.
+3. Search products by name.
+4. Return an empty array when there are no matches.
+5. Validate page and limit values.
+6. Avoid exposing the internal map directly.
+
+Example:
+
+```go
+page := r.URL.Query().Get("page")
+limit := r.URL.Query().Get("limit")
+search := r.URL.Query().Get("search")
+```
+
+### Exercise 3: Add Concurrent CRUD Testing
+
+Write tests that verify your store is safe under concurrent access.
+
+Requirements:
+
+1. Create multiple goroutines.
+2. Perform simultaneous product creation.
+3. Retrieve products while other goroutines are creating them.
+4. Delete selected products.
+5. Run the race detector.
+6. Verify that generated IDs are unique.
+
+Run:
+
+```bash
+go test -race ./...
+```
+
+Your tests should pass without data races.
+
+### Solutions
+
+The following examples demonstrate the core implementation ideas.
+
+#### Solution 1: Task CRUD API
+
+Start with the Task model.
+
+**File: `models/task.go`**
+
+```go
+package models
+
+type Task struct {
+	ID int `json:"id"`
+	Title string `json:"title"`
+	Description string `json:"description"`
+	Completed bool `json:"completed"`
+}
+```
+
+Create a concurrency-safe store.
+
+**File: `store/task_store.go`**
+
+```go
+package store
+
+import (
+	"errors"
+	"sync"
+
+	"crud-api/models"
+)
+
+type TaskStore struct {
+	mu sync.RWMutex
+	tasks map[int]models.Task
+	nextID int
+}
+
+func NewTaskStore() *TaskStore {
+	return &TaskStore{
+		tasks: make(map[int]models.Task),
+		nextID: 1,
+	}
+}
+
+func (s *TaskStore) Create(
+	task models.Task,
+) (models.Task, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if task.Title == "" {
+		return models.Task{}, errors.New("invalid task")
+	}
+
+	for _, existing := range s.tasks {
+		if existing.Title == task.Title {
+			return models.Task{}, errors.New("duplicate task")
+		}
+	}
+
+	task.ID = s.nextID
+	s.nextID++
+
+	s.tasks[task.ID] = task
+
+	return task, nil
+}
+
+func (s *TaskStore) Get(
+	id int,
+) (models.Task, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	task, exists := s.tasks[id]
+
+	return task, exists
+}
+
+func (s *TaskStore) List() []models.Task {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	tasks := make([]models.Task, 0, len(s.tasks))
+
+	for _, task := range s.tasks {
+		tasks = append(tasks, task)
+	}
+
+	return tasks
+}
+
+func (s *TaskStore) Delete(id int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, exists := s.tasks[id]; !exists {
+		return false
+	}
+
+	delete(s.tasks, id)
+
+	return true
+}
+```
+
+This demonstrates the central store operations.
+
+To complete the exercise, add replacement and partial-update methods following the product store design.
+
+For PATCH, update only the fields supplied by the client.
+
+Be careful with boolean fields because `false` is a valid value, not necessarily a missing value.
+
+#### Solution 2: Product Search and Pagination
+
+Add the following logic to a collection handler.
+
+```go
+func (h *ProductHandler) List(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	query := r.URL.Query()
+
+	page := 1
+	limit := 10
+
+	if value := query.Get("page"); value != "" {
+		parsed, err := strconv.Atoi(value)
+
+		if err != nil || parsed < 1 {
+			writeError(
+				w,
+				http.StatusBadRequest,
+				"Invalid page",
+			)
+			return
+		}
+
+		page = parsed
+	}
+
+	if value := query.Get("limit"); value != "" {
+		parsed, err := strconv.Atoi(value)
+
+		if err != nil || parsed < 1 || parsed > 100 {
+			writeError(
+				w,
+				http.StatusBadRequest,
+				"Invalid limit",
+			)
+			return
+		}
+
+		limit = parsed
+	}
+
+	search := strings.ToLower(
+		query.Get("search"),
+	)
+
+	products := h.store.List()
+
+	filtered := make([]models.Product, 0)
+
+	for _, product := range products {
+		if strings.Contains(
+			strings.ToLower(product.Name),
+			search,
+		) {
+			filtered = append(filtered, product)
+		}
+	}
+
+	start := (page - 1) * limit
+
+	if start >= len(filtered) {
+		writeJSON(
+			w,
+			http.StatusOK,
+			[]models.Product{},
+		)
+		return
+	}
+
+	end := start + limit
+
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+
+	writeJSON(
+		w,
+		http.StatusOK,
+		filtered[start:end],
+	)
+}
+```
+
+The handler retrieves query parameters, filters products, and calculates the requested slice.
+
+For a production application, pagination should ideally be implemented at the database query level rather than retrieving every record into memory.
+
+#### Solution 3: Concurrent CRUD Testing
+
+Create a test file.
+
+**File: `store/product_store_test.go`**
+
+```go
+package store
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+
+	"crud-api/models"
+)
+
+func TestConcurrentCreate(t *testing.T) {
+	productStore := NewProductStore()
+
+	const count = 100
+
+	var wg sync.WaitGroup
+
+	ids := make(chan int, count)
+
+	for i := 0; i < count; i++ {
+		wg.Add(1)
+
+		go func(i int) {
+			defer wg.Done()
+
+			product := models.Product{
+				Name: fmt.Sprintf("Product %d", i),
+				Price: 100,
+			}
+
+			created, err := productStore.Create(product)
+
+			if err != nil {
+				t.Errorf("Create failed: %v", err)
+				return
+			}
+
+			ids <- created.ID
+		}(i)
+	}
+
+	wg.Wait()
+	close(ids)
+
+	seen := make(map[int]bool)
+
+	for id := range ids {
+		if seen[id] {
+			t.Errorf("Duplicate ID: %d", id)
+		}
+
+		seen[id] = true
+	}
+
+	if len(seen) != count {
+		t.Errorf(
+			"Expected %d unique IDs, got %d",
+			count,
+			len(seen),
+		)
+	}
+}
+```
+
+Run the test:
+
+```bash
+go test -race ./...
+```
+
+Expected result:
+
+```text
+ok crud-api/store
+```
+
+The test creates 100 products concurrently and checks that every generated ID is unique.
+
+You can extend it by adding concurrent retrieval and deletion operations.
+
+---
+
+## Summary
+
+- CRUD stands for Create, Read, Update, and Delete.
+- REST APIs commonly use POST, GET, PUT, PATCH, and DELETE for CRUD operations.
+- Go structs represent resources, while JSON struct tags define their API representation.
+- `http.NewServeMux` registers HTTP routes using method-and-path patterns.
+- A Go map provides simple in-memory storage for learning CRUD operations.
+- Normal Go maps require synchronization when accessed concurrently with writes.
+- `sync.RWMutex` allows concurrent readers while protecting modifications with exclusive locks.
+- A dedicated ID counter provides unique identifiers within the lifetime of an in-memory store.
+- POST should normally return 201 Created with a Location header.
+- GET returns 200 OK when the requested resource exists.
+- PUT replaces an existing resource, while PATCH modifies selected fields.
+- DELETE can return 204 No Content when deletion succeeds.
+- Use 400 for invalid input, 404 for missing resources, and 409 for conflicting operations.
+- Keep storage logic separate from HTTP handlers.
+- Validate request bodies, limit their size, and reject unsupported fields.
+- Use `go test -race ./...` to help identify concurrency problems.
+- In-memory storage is useful for learning but does not provide persistence or shared data across application instances.
+
+**Next lesson:** Learn how to validate incoming JSON requests, handle malformed data, and build reliable request validation for your Go REST API.

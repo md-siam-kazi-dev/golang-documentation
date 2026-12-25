@@ -1,25 +1,299 @@
 ---
 title: "Authorization"
-description: "Learn about authorization in Go."
 order: 11
 section: "Go - REST API Development"
-slug: "authorization"
+description: "Learn how to implement role-based access control, ownership checks, and secure authorization middleware in Go REST APIs."
 ---
 
-Authorization is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine entering an office building with a valid identity card. The card proves who you are, but it does not automatically allow you to enter every room. Some rooms are reserved for managers, while others are accessible only to the employees responsible for a particular project.
 
-## Overview
+Authorization works the same way in a REST API. Authentication identifies the user, while authorization decides which actions and resources that user can access. In this lesson, you will implement role-based access control, permission checks, ownership validation, and secure authorization middleware using Go's standard library.
 
-Authorization fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+---
 
-## Key Concepts
+## 1. What Is Authorization?
 
-- Understand the core idea behind authorization.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+Authorization determines whether an authenticated user has permission to perform a particular action or access a particular resource.
 
-## Example
+For example, imagine an application with three types of users:
+
+- A regular user can view and update their own profile.
+- A moderator can review reported content.
+- An administrator can manage users and application settings.
+
+All three users may successfully log in, but they do not have the same permissions.
+
+### Authentication vs Authorization
+
+Authentication and authorization solve different problems.
+
+| Authentication | Authorization |
+|---|---|
+| Verifies identity | Checks permissions |
+| Answers who you are | Answers what you can do |
+| Usually happens during login or credential validation | Happens when accessing protected resources |
+| Example: verifying a JWT | Example: checking whether a user can delete a product |
+
+Authentication should happen before authorization because the application needs to know which user is making the request.
+
+A valid JWT does not automatically make someone an administrator. It only provides authenticated identity and claims that the server must validate before making authorization decisions.
+
+### How Authorization Works in an API
+
+A typical protected request follows this process:
+
+1. The client sends a request with authentication credentials.
+2. Authentication middleware verifies the credentials.
+3. The server identifies the authenticated user.
+4. Authorization logic checks the user's role or permissions.
+5. Resource ownership is checked when necessary.
+6. The handler performs the requested operation only if every required check succeeds.
+
+For example:
+
+```http
+DELETE /api/users/42
+Authorization: Bearer valid-access-token
+```
+
+The API must determine whether the authenticated user is allowed to delete user 42. Being logged in is not sufficient.
+
+---
+
+## 2. Understanding HTTP 401 and 403
+
+HTTP provides status codes that communicate authentication and authorization failures.
+
+Two important status codes are `401 Unauthorized` and `403 Forbidden`.
+
+### HTTP 401 Unauthorized
+
+Return HTTP 401 when the request does not contain valid authentication credentials.
+
+Common situations include:
+
+- The `Authorization` header is missing.
+- The token is malformed.
+- The token has expired.
+- The token signature is invalid.
+- The authentication credentials cannot be verified.
+
+Example response:
+
+```http
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json
+
+{
+  "error": "Authentication required"
+}
+```
+
+A 401 response means the request has not established a valid authenticated identity.
+
+### HTTP 403 Forbidden
+
+Return HTTP 403 when the user is authenticated but does not have permission to perform the requested operation.
+
+For example, a regular user may successfully authenticate but still be prohibited from deleting another user's account.
+
+Example response:
+
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{
+  "error": "You do not have permission to perform this action"
+}
+```
+
+A 403 response communicates that the server understood the request but refuses to authorize it.
+
+### Quick Comparison
+
+| Situation | Status |
+|---|---|
+| Missing authentication token | 401 |
+| Invalid authentication token | 401 |
+| Expired authentication token | 401 |
+| Authenticated user lacks required role | 403 |
+| Authenticated user lacks required permission | 403 |
+| Authenticated user attempts a forbidden operation | 403 |
+
+There is an important exception: an application may return 404 instead of 403 when revealing that a resource exists would expose sensitive information. We will discuss this later.
+
+---
+
+## 3. What Is Role-Based Access Control?
+
+Role-Based Access Control, commonly called RBAC, is an authorization model where permissions are assigned to roles rather than individually assigned to every user.
+
+A role represents a category of access within an application.
+
+For example:
+
+```text
+User
+  └── Read own profile
+  └── Update own profile
+
+Moderator
+  └── Read reported content
+  └── Review reported content
+
+Admin
+  └── Read users
+  └── Manage users
+  └── Delete users
+```
+
+Instead of checking individual users everywhere, the application checks their assigned roles.
+
+### Roles and Permissions
+
+A role describes the user's responsibility. A permission describes a specific action the user is allowed to perform.
+
+For example:
+
+- `user` is a role.
+- `profile:read` is a permission.
+- `profile:update` is a permission.
+- `users:delete` is a permission.
+
+A role can contain multiple permissions.
+
+```text
+Role: admin
+
+Permissions:
+- users:read
+- users:update
+- users:delete
+- products:create
+- products:update
+- products:delete
+```
+
+This separation makes authorization easier to manage as an application grows.
+
+### Define Roles in Go
+
+Start by defining role constants.
+
+File: `roles.go`
+
+```go
+package main
+
+type Role string
+
+const (
+	RoleUser      Role = "user"
+	RoleModerator Role = "moderator"
+	RoleAdmin     Role = "admin"
+)
+```
+
+Using a custom type makes the code easier to understand and reduces accidental mixing of roles with unrelated strings.
+
+### Define Permissions
+
+File: `permissions.go`
+
+```go
+package main
+
+type Permission string
+
+const (
+	PermissionProfileRead   Permission = "profile:read"
+	PermissionProfileUpdate Permission = "profile:update"
+
+	PermissionReportsRead   Permission = "reports:read"
+	PermissionReportsReview Permission = "reports:review"
+
+	PermissionUsersRead   Permission = "users:read"
+	PermissionUsersUpdate Permission = "users:update"
+	PermissionUsersDelete Permission = "users:delete"
+)
+```
+
+Now create a mapping between roles and permissions.
+
+File: `permissions.go`
+
+```go
+package main
+
+var rolePermissions = map[Role][]Permission{
+	RoleUser: {
+		PermissionProfileRead,
+		PermissionProfileUpdate,
+	},
+
+	RoleModerator: {
+		PermissionProfileRead,
+		PermissionProfileUpdate,
+		PermissionReportsRead,
+		PermissionReportsReview,
+	},
+
+	RoleAdmin: {
+		PermissionProfileRead,
+		PermissionProfileUpdate,
+		PermissionReportsRead,
+		PermissionReportsReview,
+		PermissionUsersRead,
+		PermissionUsersUpdate,
+		PermissionUsersDelete,
+	},
+}
+```
+
+This configuration defines the permissions assigned to each role.
+
+A user with the admin role receives all permissions listed for that role. A regular user receives only the profile permissions.
+
+---
+
+## 4. Check Roles and Permissions
+
+Authorization decisions should be handled by reusable functions rather than repeated throughout the application.
+
+Create a function that checks whether a role has a specific permission.
+
+File: `authorization.go`
+
+```go
+package main
+
+func HasPermission(
+	role Role,
+	required Permission,
+) bool {
+	permissions, exists := rolePermissions[role]
+	if !exists {
+		return false
+	}
+
+	for _, permission := range permissions {
+		if permission == required {
+			return true
+		}
+	}
+
+	return false
+}
+```
+
+The function returns `false` when the role is unknown or the requested permission is not assigned.
+
+This is an example of deny-by-default behavior: an unrecognized role does not receive permissions automatically.
+
+### Test Permission Checks
+
+File: `main.go`
 
 ```go
 package main
@@ -27,12 +301,1938 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Authorization")
+	tests := []struct {
+		role       Role
+		permission Permission
+	}{
+		{
+			role:       RoleUser,
+			permission: PermissionProfileRead,
+		},
+		{
+			role:       RoleUser,
+			permission: PermissionUsersDelete,
+		},
+		{
+			role:       RoleModerator,
+			permission: PermissionReportsReview,
+		},
+		{
+			role:       RoleAdmin,
+			permission: PermissionUsersDelete,
+		},
+		{
+			role:       Role("unknown"),
+			permission: PermissionUsersDelete,
+		},
+	}
+
+	for _, test := range tests {
+		allowed := HasPermission(
+			test.role,
+			test.permission,
+		)
+
+		fmt.Printf(
+			"%s can access %s: %t\n",
+			test.role,
+			test.permission,
+			allowed,
+		)
+	}
 }
 ```
 
-## Next Steps
+Run the program:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying authorization to a small project.
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+user can access profile:read: true
+user can access users:delete: false
+moderator can access reports:review: true
+admin can access users:delete: true
+unknown can access users:delete: false
+```
+
+The same permission-checking function can now be reused by middleware and handlers.
+
+---
+
+## 5. Add Role Information to the Authenticated User
+
+Authorization requires the application to know the authenticated user's role.
+
+In the previous authentication lessons, you learned how middleware can verify a token and place the user's identity in request context.
+
+We can extend that pattern to include the role.
+
+### Define the User Model
+
+File: `user.go`
+
+```go
+package main
+
+type User struct {
+	ID    string
+	Name  string
+	Email string
+	Role  Role
+}
+```
+
+The role is part of the user's account information.
+
+In a production application, the role should come from a trusted database record or another trusted authorization source. Do not blindly trust a role supplied by the client.
+
+### Store the User in Context
+
+File: `context.go`
+
+```go
+package main
+
+import (
+	"context"
+	"net/http"
+)
+
+type contextKey string
+
+const userContextKey contextKey = "authenticatedUser"
+
+func WithUser(
+	ctx context.Context,
+	user User,
+) context.Context {
+	return context.WithValue(
+		ctx,
+		userContextKey,
+		user,
+	)
+}
+
+func UserFromContext(
+	r *http.Request,
+) (User, bool) {
+	user, ok := r.Context().Value(
+		userContextKey,
+	).(User)
+
+	return user, ok
+}
+```
+
+The context stores the authenticated user for the current request.
+
+A handler can retrieve the user without parsing credentials again.
+
+### Example Authentication Middleware
+
+For this lesson, we will use a simple token map to demonstrate the authorization flow. It is educational code, not a production authentication system.
+
+File: `auth_middleware.go`
+
+```go
+package main
+
+import (
+	"net/http"
+	"strings"
+)
+
+type TokenStore struct {
+	users map[string]User
+}
+
+func NewTokenStore() *TokenStore {
+	return &TokenStore{
+		users: map[string]User{
+			"user-token": {
+				ID:    "user-1",
+				Name:  "Siam",
+				Email: "siam@example.com",
+				Role:  RoleUser,
+			},
+			"admin-token": {
+				ID:    "admin-1",
+				Name:  "Admin",
+				Email: "admin@example.com",
+				Role:  RoleAdmin,
+			},
+		},
+	}
+}
+
+func (s *TokenStore) Find(token string) (User, bool) {
+	user, exists := s.users[token]
+	return user, exists
+}
+
+func AuthMiddleware(
+	store *TokenStore,
+) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(
+			w http.ResponseWriter,
+			r *http.Request,
+		) {
+			header := r.Header.Get("Authorization")
+
+			parts := strings.SplitN(header, " ", 2)
+
+			if len(parts) != 2 ||
+				!strings.EqualFold(parts[0], "Bearer") {
+				http.Error(
+					w,
+					"Authentication required",
+					http.StatusUnauthorized,
+				)
+				return
+			}
+
+			token := strings.TrimSpace(parts[1])
+
+			user, exists := store.Find(token)
+			if !exists {
+				http.Error(
+					w,
+					"Authentication required",
+					http.StatusUnauthorized,
+				)
+				return
+			}
+
+			ctx := WithUser(r.Context(), user)
+
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+```
+
+The middleware verifies the demonstration token and adds the corresponding user to context.
+
+In a real application, replace the map lookup with proper session or JWT validation. The role should be obtained from a trusted source and checked against current authorization data when necessary.
+
+---
+
+## 6. Create Role-Based Middleware
+
+Role middleware checks whether an authenticated user has one of the required roles before allowing access to a handler.
+
+This is useful when an entire route or group of routes requires a specific role.
+
+For example, only administrators should access an administrative dashboard.
+
+### Implement Role Middleware
+
+File: `role_middleware.go`
+
+```go
+package main
+
+import (
+	"net/http"
+)
+
+func RequireRoles(
+	allowedRoles ...Role,
+) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(
+			w http.ResponseWriter,
+			r *http.Request,
+		) {
+			user, ok := UserFromContext(r)
+			if !ok {
+				http.Error(
+					w,
+					"Authentication required",
+					http.StatusUnauthorized,
+				)
+				return
+			}
+
+			allowed := false
+
+			for _, role := range allowedRoles {
+				if user.Role == role {
+					allowed = true
+					break
+				}
+			}
+
+			if !allowed {
+				http.Error(
+					w,
+					"Forbidden",
+					http.StatusForbidden,
+				)
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+```
+
+The middleware checks the user's role against the allowed roles.
+
+If the user has no matching role, the middleware returns HTTP 403 and stops the request.
+
+### Protect an Admin Handler
+
+File: `admin_handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+func AdminHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	user, _ := UserFromContext(r)
+
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(map[string]any{
+		"message": "Welcome to the admin dashboard",
+		"user":    user.Name,
+	})
+}
+```
+
+Now connect the middleware.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func main() {
+	tokenStore := NewTokenStore()
+
+	mux := http.NewServeMux()
+
+	adminHandler := http.HandlerFunc(AdminHandler)
+
+	protectedAdmin := AuthMiddleware(tokenStore)(
+		RequireRoles(RoleAdmin)(adminHandler),
+	)
+
+	mux.Handle(
+		"GET /api/admin",
+		protectedAdmin,
+	)
+
+	log.Println("Server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run the server:
+
+```bash
+go run .
+```
+
+Expected startup output:
+
+```text
+Server running on :8080
+```
+
+Test using a regular user token:
+
+```bash
+curl -i \
+  -H "Authorization: Bearer user-token" \
+  http://localhost:8080/api/admin
+```
+
+Expected response:
+
+```http
+HTTP/1.1 403 Forbidden
+
+Forbidden
+```
+
+Now use the administrator token:
+
+```bash
+curl -i \
+  -H "Authorization: Bearer admin-token" \
+  http://localhost:8080/api/admin
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"message":"Welcome to the admin dashboard","user":"Admin"}
+```
+
+The authentication middleware runs first. The role middleware then checks the authenticated user's role before the handler executes.
+
+---
+
+## 7. Permission-Based Middleware
+
+Role-based middleware is useful, but checking only roles can become difficult when an application has many roles and permissions.
+
+Permission-based middleware provides more flexibility.
+
+Instead of asking whether someone is an administrator, it asks whether they have permission to perform a particular action.
+
+For example, both an administrator and a moderator might have permission to review reports, but only an administrator might have permission to delete users.
+
+### Implement Permission Middleware
+
+File: `permission_middleware.go`
+
+```go
+package main
+
+import (
+	"net/http"
+)
+
+func RequirePermission(
+	required Permission,
+) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(
+			w http.ResponseWriter,
+			r *http.Request,
+		) {
+			user, ok := UserFromContext(r)
+			if !ok {
+				http.Error(
+					w,
+					"Authentication required",
+					http.StatusUnauthorized,
+				)
+				return
+			}
+
+			if !HasPermission(user.Role, required) {
+				http.Error(
+					w,
+					"Forbidden",
+					http.StatusForbidden,
+				)
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+```
+
+The middleware uses the reusable `HasPermission` function.
+
+### Protect a Report Endpoint
+
+File: `report_handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+func ReportsHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(map[string]any{
+		"message": "Reports are available",
+	})
+}
+```
+
+Connect the route with permission middleware.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func main() {
+	tokenStore := NewTokenStore()
+
+	mux := http.NewServeMux()
+
+	reports := http.HandlerFunc(ReportsHandler)
+
+	protectedReports := AuthMiddleware(tokenStore)(
+		RequirePermission(PermissionReportsRead)(reports),
+	)
+
+	mux.Handle(
+		"GET /api/reports",
+		protectedReports,
+	)
+
+	log.Println("Server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Test with an administrator:
+
+```bash
+curl -i \
+  -H "Authorization: Bearer admin-token" \
+  http://localhost:8080/api/reports
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"message":"Reports are available"}
+```
+
+A role-to-permission mapping allows the application to change access rules without rewriting every handler.
+
+---
+
+## 8. Resource Ownership Checks
+
+Role-based access control is not enough for every API operation.
+
+Consider a user profile endpoint:
+
+```http
+GET /api/users/user-42
+```
+
+A regular user should normally be able to access their own profile, but not another user's private information.
+
+This is called resource ownership authorization.
+
+The application must compare the authenticated user's identity with the owner of the requested resource.
+
+### Why Ownership Checks Matter
+
+Imagine two users:
+
+```text
+User A:
+ID = user-1
+
+User B:
+ID = user-2
+```
+
+User A requests:
+
+```http
+GET /api/users/user-1
+```
+
+This should be allowed if the endpoint supports self-service profile access.
+
+But if User A requests:
+
+```http
+GET /api/users/user-2
+```
+
+The application must verify whether User A has permission to access User B's profile.
+
+A valid authentication token does not automatically grant access to every user's resources.
+
+### Create a User Store
+
+For this example, use an in-memory map.
+
+File: `user_store.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"sync"
+)
+
+var ErrUserNotFound = errors.New("user not found")
+
+type UserStore struct {
+	mu    sync.RWMutex
+	users map[string]User
+}
+
+func NewUserStore() *UserStore {
+	return &UserStore{
+		users: map[string]User{
+			"user-1": {
+				ID:    "user-1",
+				Name:  "Siam",
+				Email: "siam@example.com",
+				Role:  RoleUser,
+			},
+			"user-2": {
+				ID:    "user-2",
+				Name:  "Alex",
+				Email: "alex@example.com",
+				Role:  RoleUser,
+			},
+		},
+	}
+}
+
+func (s *UserStore) FindByID(id string) (User, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	user, exists := s.users[id]
+	if !exists {
+		return User{}, ErrUserNotFound
+	}
+
+	return user, nil
+}
+```
+
+The store provides a lookup by user ID.
+
+In production, the same operation would normally query a database.
+
+### Implement an Ownership Check in the Handler
+
+File: `profile_handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type ProfileHandler struct {
+	store *UserStore
+}
+
+func NewProfileHandler(store *UserStore) *ProfileHandler {
+	return &ProfileHandler{
+		store: store,
+	}
+}
+
+func (h *ProfileHandler) ServeHTTP(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	currentUser, ok := UserFromContext(r)
+	if !ok {
+		http.Error(
+			w,
+			"Authentication required",
+			http.StatusUnauthorized,
+		)
+		return
+	}
+
+	targetID := r.PathValue("id")
+
+	targetUser, err := h.store.FindByID(targetID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	if currentUser.ID != targetUser.ID &&
+		currentUser.Role != RoleAdmin {
+		http.Error(
+			w,
+			"Forbidden",
+			http.StatusForbidden,
+		)
+		return
+	}
+
+	response := map[string]any{
+		"id":    targetUser.ID,
+		"name":  targetUser.Name,
+		"email": targetUser.Email,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(response)
+}
+```
+
+The handler retrieves the authenticated user from context and compares their ID with the requested resource owner.
+
+A user can access their own profile. An administrator can access another user's profile because the example explicitly grants that permission.
+
+The response deliberately excludes the user's password hash and other internal fields.
+
+### Connect the Profile Route
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func main() {
+	tokenStore := NewTokenStore()
+	userStore := NewUserStore()
+
+	mux := http.NewServeMux()
+
+	profileHandler := NewProfileHandler(userStore)
+
+	protectedProfile := AuthMiddleware(tokenStore)(
+		profileHandler,
+	)
+
+	mux.Handle(
+		"GET /api/users/{id}",
+		protectedProfile,
+	)
+
+	log.Println("Server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Test access to the authenticated user's own profile:
+
+```bash
+curl -i \
+  -H "Authorization: Bearer user-token" \
+  http://localhost:8080/api/users/user-1
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"email":"siam@example.com","id":"user-1","name":"Siam"}
+```
+
+Now request another user's profile:
+
+```bash
+curl -i \
+  -H "Authorization: Bearer user-token" \
+  http://localhost:8080/api/users/user-2
+```
+
+Expected response:
+
+```http
+HTTP/1.1 403 Forbidden
+
+Forbidden
+```
+
+The handler-level ownership check prevents User A from accessing User B's private profile.
+
+---
+
+## 9. Prevent IDOR Vulnerabilities
+
+IDOR stands for Insecure Direct Object Reference.
+
+It occurs when an application allows users to access or modify resources by changing an identifier without properly checking whether they are authorized to access that resource.
+
+For example, an application might expose:
+
+```http
+GET /api/orders/1001
+```
+
+A user can change the identifier to:
+
+```http
+GET /api/orders/1002
+```
+
+If the API retrieves order 1002 without checking its owner, the user may access someone else's private order.
+
+### An Unsafe Handler
+
+Consider this simplified example:
+
+File: `unsafe_handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type Order struct {
+	ID      string
+	UserID  string
+	Product string
+}
+
+var orders = map[string]Order{
+	"1001": {
+		ID:      "1001",
+		UserID:  "user-1",
+		Product: "Laptop",
+	},
+	"1002": {
+		ID:      "1002",
+		UserID:  "user-2",
+		Product: "Phone",
+	},
+}
+
+func UnsafeOrderHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	orderID := r.PathValue("id")
+
+	order, exists := orders[orderID]
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(order)
+}
+```
+
+This handler retrieves an order using only its ID. It does not check who owns the order.
+
+Even if authentication middleware protects the route, every authenticated user could potentially access every order.
+
+### A Safer Handler
+
+The handler must compare the authenticated user's ID with the order owner's ID.
+
+File: `order_handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type OrderHandler struct {
+	orders map[string]Order
+}
+
+func NewOrderHandler() *OrderHandler {
+	return &OrderHandler{
+		orders: map[string]Order{
+			"1001": {
+				ID:      "1001",
+				UserID:  "user-1",
+				Product: "Laptop",
+			},
+			"1002": {
+				ID:      "1002",
+				UserID:  "user-2",
+				Product: "Phone",
+			},
+		},
+	}
+}
+
+func (h *OrderHandler) ServeHTTP(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	user, ok := UserFromContext(r)
+	if !ok {
+		http.Error(
+			w,
+			"Authentication required",
+			http.StatusUnauthorized,
+		)
+		return
+	}
+
+	orderID := r.PathValue("id")
+
+	order, exists := h.orders[orderID]
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+
+	if order.UserID != user.ID &&
+		user.Role != RoleAdmin {
+		http.Error(
+			w,
+			"Forbidden",
+			http.StatusForbidden,
+		)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(order)
+}
+```
+
+The handler checks whether the order belongs to the authenticated user. An administrator can access other users' orders because this example explicitly permits that behavior.
+
+In a production application, ownership should be checked against trusted database data. Do not rely on an owner ID submitted by the client.
+
+### Prefer Ownership-Aware Database Queries
+
+For many resources, you can enforce ownership directly in the database query.
+
+For example, instead of loading an order using only its ID, query using both the order ID and authenticated user ID.
+
+```sql
+SELECT id, user_id, product
+FROM orders
+WHERE id = $1 AND user_id = $2;
+```
+
+This reduces the chance of accidentally retrieving a resource without applying the ownership condition.
+
+If administrators require broader access, handle that as an explicit authorization branch rather than silently removing the ownership condition for every request.
+
+---
+
+## 10. When to Return 404 Instead of 403
+
+Sometimes returning HTTP 403 reveals information that an application should keep private.
+
+Suppose a user requests an order that belongs to someone else.
+
+A 403 response tells the user that the resource exists but they cannot access it. In some applications, even confirming that the resource exists may reveal sensitive information.
+
+In this situation, the API can return HTTP 404 instead.
+
+### Difference Between 403 and 404
+
+| Status | Meaning |
+|---|---|
+| 403 Forbidden | The resource or operation is known, but access is denied |
+| 404 Not Found | The requested resource is not available or is intentionally hidden |
+
+For example, a private messaging application might return 404 when a user requests another person's private conversation.
+
+This prevents users from checking whether a particular conversation exists.
+
+### Implement a Concealed Ownership Response
+
+The following example returns 404 when an order does not belong to the authenticated user.
+
+File: `order_handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+func ConcealedOrderHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	user, ok := UserFromContext(r)
+	if !ok {
+		http.Error(
+			w,
+			"Authentication required",
+			http.StatusUnauthorized,
+		)
+		return
+	}
+
+	orderID := r.PathValue("id")
+
+	order, exists := orders[orderID]
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+
+	if order.UserID != user.ID {
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(order)
+}
+```
+
+The handler returns the same status for a nonexistent order and an order owned by someone else.
+
+This makes it harder to discover another user's resource identifiers.
+
+### When Should You Use 404?
+
+Use 404 concealment when revealing resource existence would expose sensitive information or create an enumeration risk.
+
+Use 403 when the resource's existence is not sensitive and the application benefits from clearly communicating that access is denied.
+
+Do not use 404 as a substitute for implementing ownership checks. The important security requirement is still to verify authorization before returning resource data or performing an operation.
+
+---
+
+## 11. Deny-by-Default Authorization
+
+Deny-by-default means that access is denied unless the application explicitly grants permission.
+
+This is an important security principle because unknown users, roles, permissions, and resources should not receive access automatically.
+
+Consider this unsafe approach:
+
+```go
+if user.Role != RoleUser {
+	// Allow access
+}
+```
+
+This logic allows every role except `user`, including unexpected or invalid roles.
+
+A safer approach explicitly allows known roles:
+
+```go
+if user.Role != RoleAdmin {
+	http.Error(
+		w,
+		"Forbidden",
+		http.StatusForbidden,
+	)
+	return
+}
+```
+
+The application should begin with no permission and grant access only when a defined rule succeeds.
+
+### Deny Unknown Roles
+
+The earlier permission function already follows this principle:
+
+```go
+func HasPermission(
+	role Role,
+	required Permission,
+) bool {
+	permissions, exists := rolePermissions[role]
+	if !exists {
+		return false
+	}
+
+	for _, permission := range permissions {
+		if permission == required {
+			return true
+		}
+	}
+
+	return false
+}
+```
+
+Unknown roles receive no permissions because the function returns `false`.
+
+### Protect New Routes by Default
+
+When creating a new endpoint, decide its authorization requirements before exposing it.
+
+For example:
+
+- Public registration may not require authentication.
+- Profile endpoints require authentication and ownership checks.
+- Administrative endpoints require an administrator role.
+- Report review endpoints require a specific permission.
+
+Avoid assuming that a route is safe just because it is not linked from the frontend. Attackers can send requests directly to API endpoints.
+
+---
+
+## 12. Combining Middleware and Handler-Level Checks
+
+Middleware and handlers have different responsibilities.
+
+Middleware is useful for checks that apply broadly to an entire route or group of routes. Handler-level checks are useful when authorization depends on the specific resource being accessed.
+
+### Middleware Responsibilities
+
+Use middleware for:
+
+- Verifying authentication.
+- Checking required roles.
+- Checking general permissions.
+- Applying authorization rules shared by multiple endpoints.
+
+For example, an administrative route can require an administrator role before the handler runs.
+
+### Handler Responsibilities
+
+Use handler-level checks for:
+
+- Resource ownership.
+- Resource-specific permissions.
+- Relationships between users and resources.
+- Business rules that depend on the requested operation.
+
+For example, a user may update their own profile but not another user's profile.
+
+### A Combined Example
+
+Imagine an API endpoint for updating an order.
+
+The middleware ensures the request comes from an authenticated user. The handler checks whether the order belongs to that user or whether the user has an explicit administrative permission.
+
+File: `combined_handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type UpdateOrderRequest struct {
+	Product string `json:"product"`
+}
+
+func UpdateOrderHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	user, ok := UserFromContext(r)
+	if !ok {
+		http.Error(
+			w,
+			"Authentication required",
+			http.StatusUnauthorized,
+		)
+		return
+	}
+
+	orderID := r.PathValue("id")
+
+	order, exists := orders[orderID]
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+
+	isOwner := order.UserID == user.ID
+	isAdmin := user.Role == RoleAdmin
+
+	if !isOwner && !isAdmin {
+		http.Error(
+			w,
+			"Forbidden",
+			http.StatusForbidden,
+		)
+		return
+	}
+
+	var input UpdateOrderRequest
+
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		http.Error(
+			w,
+			"Invalid request body",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	if input.Product == "" {
+		http.Error(
+			w,
+			"Product is required",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	order.Product = input.Product
+	orders[orderID] = order
+
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(map[string]any{
+		"message": "Order updated",
+		"order":   order,
+	})
+}
+```
+
+Connect the handler with authentication middleware.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func main() {
+	tokenStore := NewTokenStore()
+
+	mux := http.NewServeMux()
+
+	updateOrder := http.HandlerFunc(UpdateOrderHandler)
+
+	protected := AuthMiddleware(tokenStore)(
+		updateOrder,
+	)
+
+	mux.Handle(
+		"PUT /api/orders/{id}",
+		protected,
+	)
+
+	log.Println("Server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected startup output:
+
+```text
+Server running on :8080
+```
+
+An authenticated user can update their own order. Another regular user receives HTTP 403, while an administrator can update the order because the handler explicitly grants that permission.
+
+This combination keeps general authentication in middleware and resource-specific authorization in the handler.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Confusing Authentication With Authorization
+
+A valid login does not mean the user can access every resource.
+
+**Better approach:** Authenticate the user first, then check roles, permissions, and ownership before performing protected operations.
+
+### 2. Trusting Roles Sent by the Client
+
+A client could modify a request body or query parameter to claim it is an administrator.
+
+**Better approach:** Load roles from a trusted database or validate them from a trusted authentication system.
+
+### 3. Protecting Only the Frontend
+
+Hiding an administrator button does not prevent someone from calling the API directly.
+
+**Better approach:** Enforce authorization on the server for every protected endpoint.
+
+### 4. Forgetting Ownership Checks
+
+A user might change an order ID or profile ID and access someone else's data.
+
+**Better approach:** Compare the authenticated user's ID with the resource owner's ID before returning or modifying the resource.
+
+### 5. Returning 200 for Unauthorized Operations
+
+Returning success when an operation was not permitted can hide security problems and mislead clients.
+
+**Better approach:** Use appropriate status codes such as 401, 403, or 404.
+
+### 6. Using 401 for Every Authorization Failure
+
+An authenticated user who lacks a permission should not normally receive an authentication failure.
+
+**Better approach:** Return 401 for missing or invalid authentication and 403 for authenticated users who lack permission.
+
+### 7. Allowing Unknown Roles
+
+Logic that allows every role except a known restricted role can accidentally grant access to unexpected roles.
+
+**Better approach:** Use deny-by-default checks that explicitly allow the required roles or permissions.
+
+### 8. Checking Ownership Only in the Frontend
+
+A frontend may display only the current user's resources, but an attacker can still change resource IDs in API requests.
+
+**Better approach:** Perform ownership checks in the backend or include ownership conditions in database queries.
+
+### 9. Using Middleware for Every Authorization Rule
+
+Middleware does not always know which database resource the user is requesting.
+
+**Better approach:** Use middleware for general rules and handlers for resource-specific ownership and business rules.
+
+### 10. Revealing Sensitive Resource Existence
+
+Returning 403 for every private resource can allow users to discover which identifiers exist.
+
+**Better approach:** Return 404 when concealing resource existence is part of the application's security policy.
+
+---
+
+## 14. Practice Exercises
+
+Use these exercises to practise implementing authorization in a Go REST API.
+
+### Exercise 1: Build an RBAC Permission System
+
+Create an authorization system with three roles:
+
+- `user`
+- `moderator`
+- `admin`
+
+Define these permissions:
+
+- `posts:read`
+- `posts:create`
+- `posts:delete`
+- `users:read`
+- `users:delete`
+
+Your implementation should:
+
+- Map permissions to roles.
+- Create a reusable `HasPermission` function.
+- Reject unknown roles.
+- Test at least five role and permission combinations.
+
+### Exercise 2: Implement Resource Ownership
+
+Create an API endpoint that returns a user's private document.
+
+Your implementation should:
+
+- Store documents with an owner ID.
+- Retrieve the authenticated user from request context.
+- Allow users to access their own documents.
+- Prevent regular users from accessing documents owned by other users.
+- Allow administrators to access all documents.
+- Return 404 for nonexistent documents.
+
+### Exercise 3: Build an Admin-Only API
+
+Create an endpoint that allows administrators to delete users.
+
+Your implementation should:
+
+- Authenticate requests before authorization.
+- Require the admin role.
+- Return 401 for unauthenticated requests.
+- Return 403 for authenticated regular users.
+- Delete the requested user only after authorization succeeds.
+- Return an appropriate response when the user does not exist.
+
+---
+
+### Solutions
+
+### Solution 1: Build an RBAC Permission System
+
+Define the roles and permissions.
+
+File: `authorization.go`
+
+```go
+package main
+
+type Role string
+
+const (
+	RoleUser      Role = "user"
+	RoleModerator Role = "moderator"
+	RoleAdmin     Role = "admin"
+)
+
+type Permission string
+
+const (
+	PermissionPostsRead   Permission = "posts:read"
+	PermissionPostsCreate Permission = "posts:create"
+	PermissionPostsDelete Permission = "posts:delete"
+
+	PermissionUsersRead   Permission = "users:read"
+	PermissionUsersDelete Permission = "users:delete"
+)
+
+var rolePermissions = map[Role][]Permission{
+	RoleUser: {
+		PermissionPostsRead,
+		PermissionPostsCreate,
+	},
+
+	RoleModerator: {
+		PermissionPostsRead,
+		PermissionPostsCreate,
+		PermissionPostsDelete,
+	},
+
+	RoleAdmin: {
+		PermissionPostsRead,
+		PermissionPostsCreate,
+		PermissionPostsDelete,
+		PermissionUsersRead,
+		PermissionUsersDelete,
+	},
+}
+
+func HasPermission(
+	role Role,
+	required Permission,
+) bool {
+	permissions, exists := rolePermissions[role]
+	if !exists {
+		return false
+	}
+
+	for _, permission := range permissions {
+		if permission == required {
+			return true
+		}
+	}
+
+	return false
+}
+```
+
+Test the permissions.
+
+File: `main.go`
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+	tests := []struct {
+		role       Role
+		permission Permission
+	}{
+		{RoleUser, PermissionPostsRead},
+		{RoleUser, PermissionUsersDelete},
+		{RoleModerator, PermissionPostsDelete},
+		{RoleModerator, PermissionUsersRead},
+		{RoleAdmin, PermissionUsersDelete},
+		{Role("unknown"), PermissionPostsRead},
+	}
+
+	for _, test := range tests {
+		fmt.Printf(
+			"%s -> %s: %t\n",
+			test.role,
+			test.permission,
+			HasPermission(test.role, test.permission),
+		)
+	}
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+user -> posts:read: true
+user -> users:delete: false
+moderator -> posts:delete: true
+moderator -> users:read: false
+admin -> users:delete: true
+unknown -> posts:read: false
+```
+
+Unknown roles are denied because they do not exist in the permission mapping.
+
+### Solution 2: Implement Resource Ownership
+
+Create a document model and store.
+
+File: `documents.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"sync"
+)
+
+var ErrDocumentNotFound = errors.New("document not found")
+
+type Document struct {
+	ID      string
+	OwnerID string
+	Title   string
+	Content string
+}
+
+type DocumentStore struct {
+	mu        sync.RWMutex
+	documents map[string]Document
+}
+
+func NewDocumentStore() *DocumentStore {
+	return &DocumentStore{
+		documents: map[string]Document{
+			"doc-1": {
+				ID:      "doc-1",
+				OwnerID: "user-1",
+				Title:   "Private notes",
+				Content: "My personal notes",
+			},
+			"doc-2": {
+				ID:      "doc-2",
+				OwnerID: "user-2",
+				Title:   "Project plan",
+				Content: "Project information",
+			},
+		},
+	}
+}
+
+func (s *DocumentStore) FindByID(
+	id string,
+) (Document, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	document, exists := s.documents[id]
+	if !exists {
+		return Document{}, ErrDocumentNotFound
+	}
+
+	return document, nil
+}
+```
+
+Create the ownership-aware handler.
+
+File: `document_handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type DocumentHandler struct {
+	store *DocumentStore
+}
+
+func NewDocumentHandler(
+	store *DocumentStore,
+) *DocumentHandler {
+	return &DocumentHandler{
+		store: store,
+	}
+}
+
+func (h *DocumentHandler) ServeHTTP(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	user, ok := UserFromContext(r)
+	if !ok {
+		http.Error(
+			w,
+			"Authentication required",
+			http.StatusUnauthorized,
+		)
+		return
+	}
+
+	documentID := r.PathValue("id")
+
+	document, err := h.store.FindByID(documentID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	if document.OwnerID != user.ID &&
+		user.Role != RoleAdmin {
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	json.NewEncoder(w).Encode(document)
+}
+```
+
+Connect the route.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func main() {
+	tokenStore := NewTokenStore()
+	documentStore := NewDocumentStore()
+
+	mux := http.NewServeMux()
+
+	handler := NewDocumentHandler(documentStore)
+
+	protected := AuthMiddleware(tokenStore)(handler)
+
+	mux.Handle(
+		"GET /api/documents/{id}",
+		protected,
+	)
+
+	log.Println("Server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected startup output:
+
+```text
+Server running on :8080
+```
+
+Test a user's own document:
+
+```bash
+curl -i \
+  -H "Authorization: Bearer user-token" \
+  http://localhost:8080/api/documents/doc-1
+```
+
+Expected status:
+
+```text
+HTTP/1.1 200 OK
+```
+
+Test another user's document:
+
+```bash
+curl -i \
+  -H "Authorization: Bearer user-token" \
+  http://localhost:8080/api/documents/doc-2
+```
+
+Expected status:
+
+```text
+HTTP/1.1 404 Not Found
+```
+
+The handler conceals the existence of documents that belong to other users.
+
+### Solution 3: Build an Admin-Only API
+
+First, create a user store.
+
+File: `admin_store.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"sync"
+)
+
+var ErrAdminUserNotFound = errors.New("user not found")
+
+type AdminUserStore struct {
+	mu    sync.RWMutex
+	users map[string]User
+}
+
+func NewAdminUserStore() *AdminUserStore {
+	return &AdminUserStore{
+		users: map[string]User{
+			"user-1": {
+				ID:   "user-1",
+				Name: "Siam",
+				Role: RoleUser,
+			},
+			"user-2": {
+				ID:   "user-2",
+				Name: "Alex",
+				Role: RoleUser,
+			},
+		},
+	}
+}
+
+func (s *AdminUserStore) Delete(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, exists := s.users[id]; !exists {
+		return ErrAdminUserNotFound
+	}
+
+	delete(s.users, id)
+
+	return nil
+}
+```
+
+Create the delete handler.
+
+File: `admin_handler.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+)
+
+type AdminHandler struct {
+	store *AdminUserStore
+}
+
+func NewAdminHandler(
+	store *AdminUserStore,
+) *AdminHandler {
+	return &AdminHandler{
+		store: store,
+	}
+}
+
+func (h *AdminHandler) DeleteUser(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	userID := r.PathValue("id")
+
+	err := h.store.Delete(userID)
+	if errors.Is(err, ErrAdminUserNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+
+	if err != nil {
+		http.Error(
+			w,
+			"Internal server error",
+			http.StatusInternalServerError,
+		)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+
+	json.NewEncoder(w).Encode(map[string]any{
+		"message": "User deleted successfully",
+		"user_id": userID,
+	})
+}
+```
+
+Connect authentication and authorization middleware.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func main() {
+	tokenStore := NewTokenStore()
+	userStore := NewAdminUserStore()
+
+	mux := http.NewServeMux()
+
+	handler := NewAdminHandler(userStore)
+
+	deleteUser := http.HandlerFunc(handler.DeleteUser)
+
+	protected := AuthMiddleware(tokenStore)(
+		RequireRoles(RoleAdmin)(deleteUser),
+	)
+
+	mux.Handle(
+		"DELETE /api/admin/users/{id}",
+		protected,
+	)
+
+	log.Println("Server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected startup output:
+
+```text
+Server running on :8080
+```
+
+Test without authentication:
+
+```bash
+curl -i -X DELETE \
+  http://localhost:8080/api/admin/users/user-1
+```
+
+Expected status:
+
+```text
+HTTP/1.1 401 Unauthorized
+```
+
+Test with a regular user:
+
+```bash
+curl -i -X DELETE \
+  -H "Authorization: Bearer user-token" \
+  http://localhost:8080/api/admin/users/user-1
+```
+
+Expected status:
+
+```text
+HTTP/1.1 403 Forbidden
+```
+
+Test with an administrator:
+
+```bash
+curl -i -X DELETE \
+  -H "Authorization: Bearer admin-token" \
+  http://localhost:8080/api/admin/users/user-1
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"message":"User deleted successfully","user_id":"user-1"}
+```
+
+The middleware prevents non-administrators from reaching the delete handler. The handler performs the actual deletion only after authorization succeeds.
+
+---
+
+## Summary
+
+- Authentication verifies who a user is, while authorization determines what the user can access or perform.
+- HTTP 401 indicates missing or invalid authentication, while HTTP 403 indicates insufficient permission.
+- Role-Based Access Control assigns permissions to roles such as `user`, `moderator`, and `admin`.
+- Permissions describe specific actions, such as `users:delete` or `reports:review`.
+- Role and permission checks should be reusable functions that deny unknown roles by default.
+- Authentication middleware can identify the user and place trusted user information in request context.
+- Role middleware protects routes that require specific roles.
+- Permission middleware provides more flexible access control than checking roles alone.
+- Ownership checks ensure users can access only resources they are authorized to use.
+- IDOR vulnerabilities occur when APIs access resources by identifier without verifying ownership or permission.
+- Return 404 instead of 403 when revealing a resource's existence would expose sensitive information.
+- Follow deny-by-default: grant access only when an explicit authorization rule succeeds.
+- Combine middleware for general authentication and role checks with handler-level checks for ownership and resource-specific business rules.

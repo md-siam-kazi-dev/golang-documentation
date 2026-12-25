@@ -1,36 +1,1755 @@
 ---
 title: "API Documentation"
-description: "Learn about api documentation in Go."
 order: 14
 section: "Go - REST API Development"
-slug: "api-documentation"
+description: "Learn how to document Go REST APIs using OpenAPI, practical endpoint examples, and documentation served directly from a Go HTTP server."
 ---
 
-## Overview
+Imagine buying a new electronic device without receiving a user manual. The device might work perfectly, but you would not know how to connect it, configure its settings, or troubleshoot common problems.
 
-API Documentation fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+An API has the same challenge. Your code explains how the server works internally, but API consumers need to understand how to use it. They need to know which endpoints exist, what requests to send, what responses to expect, and how authentication works.
 
-## Key Concepts
+API documentation is part of the API contract. It communicates how developers are expected to interact with your application, making your API easier to integrate, test, maintain, and improve.
 
-- Understand the core idea behind api documentation.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+In this lesson, you will learn how to document REST endpoints, understand OpenAPI, write a YAML specification, serve documentation from a Go server, and keep documentation synchronized with your code.
 
-## Example
+---
+
+## 1. Why API Documentation Matters
+
+API documentation explains how developers can communicate with your API.
+
+Suppose you build an authentication API with this endpoint:
+
+```text
+POST /api/v1/login
+```
+
+A developer needs more information than just the endpoint URL.
+
+They need to know:
+
+- Which HTTP method to use.
+- Which request fields are required.
+- What the request body should look like.
+- Whether authentication is required.
+- What a successful response looks like.
+- Which errors can occur.
+- What each status code means.
+
+Without this information, developers must inspect your source code or guess how the API works.
+
+### Documentation Is Part of the API Contract
+
+An API contract describes the expected behavior between a server and its clients.
+
+For example, suppose your documentation promises this response:
+
+```json
+{
+  "id": 10,
+  "email": "user@example.com"
+}
+```
+
+A client may write code that expects both fields.
+
+If your server suddenly removes the email field without updating the contract, existing integrations may break.
+
+Documentation helps establish expectations and makes changes easier to review.
+
+### Benefits of Good Documentation
+
+#### 1. Easier integration
+
+Developers can understand your API without reading the server's internal implementation.
+
+#### 2. Faster development
+
+Clear request and response examples reduce unnecessary trial and error.
+
+#### 3. Better testing
+
+Developers can use documented examples to test endpoints with tools such as curl or Postman.
+
+#### 4. Easier maintenance
+
+When an endpoint changes, developers can review its documented contract and identify affected clients.
+
+#### 5. Better collaboration
+
+Frontend developers, backend developers, testers, and external API consumers can work from the same reference.
+
+Good documentation should be accurate, understandable, and maintained alongside the application.
+
+---
+
+## 2. What to Document for Every Endpoint
+
+Every API endpoint should have enough information for another developer to use it correctly.
+
+A useful endpoint reference contains several sections.
+
+### 2.1 HTTP Method and Path
+
+Document the HTTP method and endpoint path.
+
+For example:
+
+```text
+GET /api/v1/products
+POST /api/v1/products
+GET /api/v1/products/{id}
+PUT /api/v1/products/{id}
+DELETE /api/v1/products/{id}
+```
+
+The method communicates the type of operation, while the path identifies the resource.
+
+### 2.2 Description
+
+Explain what the endpoint does.
+
+For example:
+
+```text
+GET /api/v1/products
+
+Returns a list of products available in the store.
+```
+
+Avoid descriptions that simply repeat the endpoint name. Explain its actual purpose and any important behavior.
+
+### 2.3 Parameters
+
+Document every parameter and explain whether it is required.
+
+Common parameter types include:
+
+- Path parameters.
+- Query parameters.
+- Header parameters.
+- Cookie parameters.
+
+For example:
+
+```text
+GET /api/v1/products/{id}
+```
+
+Path parameter:
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| id | integer | Yes | Product identifier |
+
+A query parameter example:
+
+```text
+GET /api/v1/products?limit=10&page=2
+```
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| limit | integer | No | Maximum number of products |
+| page | integer | No | Page number |
+
+Explain defaults, allowed ranges, and validation rules where applicable.
+
+### 2.4 Request Body
+
+For endpoints that accept data, document the request format.
+
+Example:
+
+```http
+POST /api/v1/products
+Content-Type: application/json
+```
+
+Request body:
+
+```json
+{
+  "name": "Mechanical Keyboard",
+  "price": 2500
+}
+```
+
+Also explain:
+
+- Required fields.
+- Optional fields.
+- Data types.
+- Validation rules.
+- Maximum lengths or allowed values.
+
+### 2.5 Response Examples
+
+Show the response for successful requests.
+
+Example:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json
+```
+
+Response body:
+
+```json
+{
+  "id": 101,
+  "name": "Mechanical Keyboard",
+  "price": 2500
+}
+```
+
+A response example should match the actual server implementation. Do not document fields that your API does not return.
+
+### 2.6 Status Codes
+
+Document the status codes an endpoint can return.
+
+For example:
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Request successful |
+| 201 | Resource created |
+| 400 | Invalid request |
+| 401 | Authentication required |
+| 403 | Access denied |
+| 404 | Resource not found |
+| 409 | Resource conflict |
+| 429 | Too many requests |
+| 500 | Internal server error |
+
+An endpoint does not need to document every possible HTTP status code. Include the statuses that clients can reasonably expect.
+
+### 2.7 Error Response Shape
+
+Use a consistent error structure across your API.
+
+For example:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "The product name is required"
+  }
+}
+```
+
+Document the meaning of each field.
+
+- `code`: A stable machine-readable error identifier.
+- `message`: A human-readable explanation.
+
+A consistent error format makes it easier for frontend applications to handle failures.
+
+### 2.8 Authentication and Authorization
+
+Explain whether an endpoint requires authentication and what permissions are needed.
+
+For example:
+
+```http
+Authorization: Bearer YOUR_ACCESS_TOKEN
+```
+
+Document:
+
+- Authentication method.
+- Required headers or cookies.
+- Required roles or permissions.
+- Token expiration behavior.
+- Expected responses when authentication fails.
+
+Never include real passwords, private API keys, or production access tokens in documentation examples.
+
+---
+
+## 3. Introduction to OpenAPI
+
+Writing endpoint documentation manually is useful, but maintaining a large API reference can become difficult.
+
+OpenAPI is a standard format for describing HTTP APIs in a machine-readable document.
+
+An OpenAPI document describes your API's structure, including its endpoints, parameters, request bodies, responses, authentication schemes, and data models.
+
+It is commonly written in YAML or JSON.
+
+OpenAPI documents can be used by tools to:
+
+- Generate interactive API documentation.
+- Generate client libraries.
+- Validate API requests and responses.
+- Create API testing collections.
+- Generate server-side code.
+- Share API contracts between teams.
+
+OpenAPI describes an API. It does not automatically implement your Go handlers or guarantee that your server follows the specification.
+
+Your implementation and specification must still be kept consistent.
+
+### 3.1 Main OpenAPI Concepts
+
+An OpenAPI document contains several important sections.
+
+- `openapi`
+
+Specifies the OpenAPI specification version used by the document.
+
+- `info`
+
+Contains general API information, such as the title, description, and API document version.
+
+- `servers`
+
+Lists the base URLs where the API is available.
+
+- `paths`
+
+Defines available endpoints and their HTTP operations.
+
+- `components`
+
+Contains reusable definitions, such as schemas, parameters, and security schemes.
+
+- `schemas`
+
+Describes the structure of request and response data.
+
+- `responses`
+
+Describes the possible responses from an operation.
+
+### 3.2 A Simple OpenAPI Document
+
+Let's create a small OpenAPI document for a product API.
+
+File: `openapi.yaml`
+
+```yaml
+openapi: 3.0.3
+
+info:
+  title: Store API
+  description: API for managing store products
+  version: 1.0.0
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+
+paths:
+  /api/v1/products:
+    get:
+      summary: Get all products
+      description: Returns a list of available products
+      responses:
+        "200":
+          description: Products retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Product"
+              example:
+                - id: 1
+                  name: Laptop
+                  price: 75000
+
+    post:
+      summary: Create a product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProduct"
+
+      responses:
+        "201":
+          description: Product created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+
+        "400":
+          description: Invalid request
+
+  /api/v1/products/{id}:
+    get:
+      summary: Get a product by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Product identifier
+          schema:
+            type: integer
+
+      responses:
+        "200":
+          description: Product found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+
+        "404":
+          description: Product not found
+
+components:
+  schemas:
+    Product:
+      type: object
+      required:
+        - id
+        - name
+        - price
+      properties:
+        id:
+          type: integer
+          example: 1
+        name:
+          type: string
+          example: Laptop
+        price:
+          type: integer
+          example: 75000
+
+    CreateProduct:
+      type: object
+      required:
+        - name
+        - price
+      properties:
+        name:
+          type: string
+          example: Laptop
+        price:
+          type: integer
+          example: 75000
+```
+
+This document describes three operations:
+
+- Get all products.
+- Create a product.
+- Get one product by ID.
+
+It also defines reusable schemas for product data.
+
+### 3.3 Understanding the OpenAPI Structure
+
+Let's examine the important sections.
+
+#### The info Section
+
+```yaml
+info:
+  title: Store API
+  description: API for managing store products
+  version: 1.0.0
+```
+
+This section identifies the API and describes the version of the API document.
+
+The `info.version` value is not automatically the same thing as your URL version, such as `/api/v1`. They represent different concepts and should be managed intentionally.
+
+#### The paths Section
+
+```yaml
+paths:
+  /api/v1/products:
+    get:
+      summary: Get all products
+```
+
+The `paths` section contains your API endpoints.
+
+Each path can contain HTTP operations such as:
+
+- `get`
+- `post`
+- `put`
+- `patch`
+- `delete`
+
+Each operation describes how a client can interact with that endpoint.
+
+#### The components Section
+
+```yaml
+components:
+  schemas:
+    Product:
+      type: object
+```
+
+Components allow you to define reusable structures.
+
+Instead of repeating the product response definition in every endpoint, you can reference it:
+
+```yaml
+schema:
+  $ref: "#/components/schemas/Product"
+```
+
+This keeps large OpenAPI documents easier to maintain.
+
+#### Request and Response Definitions
+
+A `requestBody` describes data sent by the client.
+
+A `responses` section describes what the server can return.
+
+For example:
+
+```yaml
+responses:
+  "201":
+    description: Product created successfully
+```
+
+The status code is written as a string in YAML.
+
+The response can also contain a content type and schema describing its response body.
+
+### 3.4 OpenAPI Authentication
+
+OpenAPI can describe authentication requirements through reusable security schemes.
+
+For example, a bearer-token authentication scheme:
+
+```yaml
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+```
+
+You can apply it globally:
+
+```yaml
+security:
+  - BearerAuth: []
+```
+
+Or apply it to a specific operation:
+
+```yaml
+paths:
+  /api/v1/profile:
+    get:
+      security:
+        - BearerAuth: []
+      responses:
+        "200":
+          description: Profile retrieved
+```
+
+This tells documentation tools that the endpoint requires bearer authentication.
+
+It does not implement JWT validation in your Go server. Your authentication middleware must still enforce the requirement.
+
+---
+
+## 4. Serving an OpenAPI Specification From Go
+
+An OpenAPI document is useful only when developers can access it.
+
+You can serve the YAML file directly from a Go HTTP server using the standard library.
+
+Go's `net/http` package provides `http.ServeFile`, which can serve a file as an HTTP response.
+
+### Project Structure
+
+```text
+api-docs/
+├── main.go
+└── openapi.yaml
+```
+
+File: `main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+    "fmt"
+    "net/http"
+)
 
 func main() {
-	fmt.Println("Hello from API Documentation")
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /openapi.yaml", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        w.Header().Set(
+            "Content-Type",
+            "application/yaml",
+        )
+
+        http.ServeFile(
+            w,
+            r,
+            "openapi.yaml",
+        )
+    })
+
+    mux.HandleFunc("GET /health", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        fmt.Fprintln(w, "API is running")
+    })
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    if err := http.ListenAndServe(":8080", mux); err != nil {
+        panic(err)
+    }
 }
 ```
 
-## Next Steps
+### Run the Server
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying api documentation to a small project.
+From the project directory:
+
+```bash
+go run main.go
+```
+
+Expected terminal output:
+
+```text
+Server running at http://localhost:8080
+```
+
+Request the OpenAPI document:
+
+```bash
+curl http://localhost:8080/openapi.yaml
+```
+
+You should receive the contents of your YAML specification.
+
+You can also check its response headers:
+
+```bash
+curl -I http://localhost:8080/openapi.yaml
+```
+
+The response should include a YAML content type.
+
+### Why Use a Separate Endpoint?
+
+Keeping the specification at a predictable URL makes it easier for developers and documentation tools to discover it.
+
+Common conventions include:
+
+```text
+/openapi.yaml
+/openapi.json
+/api-docs/openapi.yaml
+```
+
+Choose a consistent location and publish it in your API README.
+
+### Important Security Consideration
+
+Public API documentation should not expose internal credentials, private infrastructure details, or sensitive implementation information.
+
+If your specification describes private endpoints, protect access to the documentation or publish a separate public specification.
+
+---
+
+## 5. Serving a Documentation Page
+
+Serving the raw OpenAPI file is useful, but most developers prefer a readable documentation interface.
+
+A documentation page can display:
+
+- Available endpoints.
+- Request parameters.
+- Request body schemas.
+- Response examples.
+- Authentication requirements.
+- Interactive API testing controls.
+
+Tools such as Swagger UI and Redoc can render OpenAPI documents into readable documentation.
+
+These are external documentation tools, not part of Go's standard library.
+
+You can still serve a basic documentation page using only the standard library.
+
+For this lesson, we will create a simple HTML page with links to the specification and API endpoints.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+const docsHTML = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Store API Documentation</title>
+</head>
+<body>
+    <h1>Store API</h1>
+
+    <p>Welcome to the Store API documentation.</p>
+
+    <h2>Available Endpoints</h2>
+
+    <ul>
+        <li>GET /api/v1/products</li>
+        <li>POST /api/v1/products</li>
+        <li>GET /api/v1/products/{id}</li>
+    </ul>
+
+    <h2>API Specification</h2>
+
+    <p>
+        <a href="/openapi.yaml">
+            Download OpenAPI Specification
+        </a>
+    </p>
+
+    <h2>Example Request</h2>
+
+    <pre>
+curl http://localhost:8080/api/v1/products
+    </pre>
+</body>
+</html>
+`
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /docs", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        w.Header().Set(
+            "Content-Type",
+            "text/html; charset=utf-8",
+        )
+
+        fmt.Fprint(w, docsHTML)
+    })
+
+    mux.HandleFunc("GET /openapi.yaml", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        w.Header().Set(
+            "Content-Type",
+            "application/yaml",
+        )
+
+        http.ServeFile(
+            w,
+            r,
+            "openapi.yaml",
+        )
+    })
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    if err := http.ListenAndServe(":8080", mux); err != nil {
+        panic(err)
+    }
+}
+```
+
+### Run the Server
+
+```bash
+go run main.go
+```
+
+Open:
+
+```text
+http://localhost:8080/docs
+```
+
+You should see a simple documentation page containing the endpoint list and a link to the OpenAPI specification.
+
+The page is intentionally basic. It demonstrates that a Go server can serve documentation without a frontend framework.
+
+For a production API, an interactive OpenAPI interface can provide a much better developer experience.
+
+### Serving Static Documentation Files
+
+For larger documentation sites, keep HTML, CSS, JavaScript, and image files in a separate directory.
+
+For example:
+
+```text
+api-docs/
+├── main.go
+├── openapi.yaml
+└── docs/
+    ├── index.html
+    ├── style.css
+    └── examples/
+        └── login.json
+```
+
+You can serve the directory using:
+
+```go
+mux.Handle(
+    "GET /docs/",
+    http.StripPrefix(
+        "/docs/",
+        http.FileServer(http.Dir("./docs")),
+    ),
+)
+```
+
+This is useful when your documentation contains multiple pages and static assets.
+
+---
+
+## 6. Documenting Endpoints With curl Examples
+
+Developers often want to test an endpoint before writing application code.
+
+curl is a command-line tool that can send HTTP requests and display responses.
+
+Including working curl examples in your documentation makes it easier for developers to understand how to use your API.
+
+### GET Request
+
+Suppose your API provides:
+
+```text
+GET /api/v1/products
+```
+
+Document the request:
+
+```bash
+curl -i http://localhost:8080/api/v1/products
+```
+
+Explain that:
+
+- `curl` sends the HTTP request.
+- `-i` includes response headers.
+- The URL identifies the endpoint.
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+```
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Laptop",
+    "price": 75000
+  }
+]
+```
+
+### POST Request
+
+For an endpoint that creates a product:
+
+```text
+POST /api/v1/products
+```
+
+Document the request:
+
+```bash
+curl -i \
+  -X POST \
+  http://localhost:8080/api/v1/products \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Keyboard",
+    "price": 2500
+  }'
+```
+
+Explain the important options:
+
+- `-X POST` selects the HTTP method.
+- `-H` sends a request header.
+- `-d` provides the request body.
+
+Expected response:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json
+```
+
+```json
+{
+  "id": 2,
+  "name": "Keyboard",
+  "price": 2500
+}
+```
+
+### Authenticated Request
+
+For a protected endpoint:
+
+```text
+GET /api/v1/profile
+```
+
+Document the authentication header:
+
+```bash
+curl -i \
+  http://localhost:8080/api/v1/profile \
+  -H "Authorization: Bearer YOUR_ACCESS_TOKEN"
+```
+
+Use an obvious example value rather than publishing a real access token.
+
+### What Makes a Good curl Example?
+
+A useful curl example should:
+
+- Include the complete endpoint URL.
+- Use the correct HTTP method.
+- Include required headers.
+- Include a realistic request body when needed.
+- Show an expected response.
+- Explain any required authentication.
+
+Do not copy examples from your documentation without testing them against the running API.
+
+---
+
+## 7. Writing an API README
+
+A README is often the first documentation file developers see when they open your repository.
+
+It should explain what the API does and how someone can start using it.
+
+A useful API README normally contains:
+
+- Project overview.
+- Main features.
+- Technology stack.
+- Prerequisites.
+- Installation instructions.
+- Environment configuration.
+- How to run the server.
+- API documentation links.
+- Authentication instructions.
+- Example requests.
+- Testing instructions.
+- Versioning and deprecation policy.
+
+### Example README
+
+File: `README.md`
+
+```markdown
+# Store API
+
+A REST API for managing products in an online store.
+
+## Features
+
+- Product management
+- User authentication
+- Product search
+- JSON responses
+- Versioned API endpoints
+
+## Requirements
+
+- Go 1.22 or later
+
+## Installation
+
+Clone the repository:
+
+git clone https://github.com/example/store-api.git
+
+Enter the project directory:
+
+cd store-api
+
+## Run the Server
+
+go run main.go
+
+The server runs at:
+
+http://localhost:8080
+
+## API Documentation
+
+Documentation page:
+
+http://localhost:8080/docs
+
+OpenAPI specification:
+
+http://localhost:8080/openapi.yaml
+
+## Example Request
+
+curl http://localhost:8080/api/v1/products
+
+## API Versions
+
+Current API version:
+
+v1
+
+## License
+
+MIT
+```
+
+This is a starting point, not a complete production README.
+
+Replace example repository details with your actual project information and document the configuration your application really requires.
+
+### Documenting Environment Variables
+
+If your application requires configuration, explain the environment variables without including real secrets.
+
+For example:
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| PORT | No | HTTP server port |
+| DATABASE_URL | Yes | Database connection string |
+| JWT_SECRET | Yes | Secret used for signing tokens |
+
+You can show safe example values:
+
+```env
+PORT=8080
+DATABASE_URL=postgres://user:password@localhost:5432/store
+JWT_SECRET=replace-this-with-a-secure-secret
+```
+
+Make it clear that these are development examples. Never commit actual production credentials to your repository.
+
+---
+
+## 8. Keeping Documentation in Sync With Code
+
+One of the biggest documentation problems is outdated information.
+
+Imagine your handler changes from:
+
+```json
+{
+  "name": "Laptop"
+}
+```
+
+to:
+
+```json
+{
+  "title": "Laptop"
+}
+```
+
+But your OpenAPI specification still documents the old name field.
+
+Now developers are reading an incorrect contract.
+
+Documentation must be treated as part of the development process, not as an optional task performed after implementation.
+
+### 8.1 Update Documentation With Every API Change
+
+Whenever you modify an endpoint, review its documentation.
+
+For example:
+
+- Adding a request field requires updating the request schema.
+- Changing a response field requires updating the response schema.
+- Adding authentication requires updating the security requirements.
+- Changing validation rules requires updating parameter or request descriptions.
+- Adding a new status code requires documenting the response.
+
+### 8.2 Use a Review Checklist
+
+Before merging an API change, review the following checklist.
+
+- Is the HTTP method documented correctly?
+- Is the endpoint path correct?
+- Are all path and query parameters documented?
+- Are required and optional fields identified?
+- Do request examples match the implementation?
+- Do response schemas match the actual JSON output?
+- Are all expected status codes documented?
+- Is the error response format correct?
+- Are authentication and authorization requirements clear?
+- Are rate limits documented where relevant?
+- Are versioning and deprecation notices accurate?
+- Have all curl examples been tested?
+
+This checklist can be part of your pull request template.
+
+### 8.3 Test Documentation Examples
+
+Documentation examples should work against a running application.
+
+For example, if your documentation contains:
+
+```bash
+curl http://localhost:8080/api/v1/products
+```
+
+Run that command and confirm that it returns the documented response.
+
+Do the same for POST, PUT, DELETE, and authenticated endpoints.
+
+A code example that looks correct but cannot run is not useful documentation.
+
+### 8.4 Keep Request and Response Types Explicit
+
+Go structures help make your API contract easier to understand.
+
+For example:
+
+```go
+type CreateProductRequest struct {
+    Name  string `json:"name"`
+    Price int    `json:"price"`
+}
+
+type ProductResponse struct {
+    ID    int    `json:"id"`
+    Name  string `json:"name"`
+    Price int    `json:"price"`
+}
+```
+
+These types provide a clear starting point for writing request and response schemas.
+
+However, Go structures do not automatically create or validate an OpenAPI specification. You must update your specification manually or use a tool that generates it from your code.
+
+### 8.5 Review Documentation in Pull Requests
+
+A pull request that changes an endpoint should also include its documentation changes.
+
+For example:
+
+```text
+Changes:
+- Added product search endpoint.
+- Added optional category query parameter.
+- Updated OpenAPI specification.
+- Added curl example.
+- Updated README endpoint reference.
+```
+
+Reviewers can then verify that implementation and documentation describe the same behavior.
+
+---
+
+## 9. Documenting API Versioning and Deprecation
+
+API documentation becomes especially important when multiple versions exist.
+
+Suppose your application supports:
+
+```text
+/api/v1/products
+/api/v2/products
+```
+
+The documentation should explain which version is recommended and how their behavior differs.
+
+### 9.1 Document Version Differences
+
+For example:
+
+| Feature | Version 1 | Version 2 |
+| --- | --- | --- |
+| Product name field | name | title |
+| Price format | Integer | Object with amount and currency |
+| Status | Supported | Recommended |
+
+Explain the migration steps instead of expecting developers to compare the entire API specification themselves.
+
+### 9.2 Document Deprecated Endpoints
+
+If version 1 is deprecated, make that information visible.
+
+For example:
+
+```markdown
+## API Version 1
+
+Status: Deprecated
+
+Version 1 remains available during the migration period.
+
+Recommended replacement:
+
+/api/v2/products
+
+The old version is scheduled for retirement on
+31 December 2027.
+
+See the migration guide for response format changes.
+```
+
+Use actual published dates and avoid promising a retirement timeline that your team cannot meet.
+
+### 9.3 Include Deprecation Headers
+
+Your Go server can also communicate deprecation through HTTP response headers.
+
+For example:
+
+```http
+Deprecation: @1798761600
+Sunset: Fri, 31 Dec 2027 23:59:59 GMT
+Link: <https://example.com/docs/migration>; rel="deprecation"
+```
+
+These headers help clients discover that an endpoint is being retired.
+
+However, headers should complement your documentation and announcements, not replace them.
+
+### 9.4 Maintain Migration Guides
+
+A migration guide should explain:
+
+- Which old endpoints are affected.
+- Which new endpoints replace them.
+- Which request fields changed.
+- Which response fields changed.
+- Whether authentication requirements changed.
+- How clients should update their code.
+- When the old version will stop working.
+
+A clear migration guide reduces confusion and helps existing integrations move safely.
+
+---
+
+## 10. Validating an OpenAPI Specification
+
+An OpenAPI document must follow the specification's structure.
+
+A YAML file can be syntactically valid but still contain an invalid OpenAPI definition.
+
+For example, an endpoint might reference a schema that does not exist.
+
+You should validate the document before publishing it.
+
+### Common Validation Problems
+
+- Incorrect indentation.
+- Missing required OpenAPI fields.
+- Invalid HTTP operation names.
+- Incorrect parameter definitions.
+- References to nonexistent schemas.
+- Invalid response definitions.
+- Incorrect security scheme references.
+
+### Validation Workflow
+
+A practical workflow is:
+
+1. Edit `openapi.yaml`.
+2. Validate its YAML syntax.
+3. Validate its OpenAPI structure.
+4. Check that all referenced schemas exist.
+5. Compare the specification with actual handlers.
+6. Test documented requests against the running API.
+
+You can use an OpenAPI validator or documentation tool during development and CI.
+
+These tools are external to Go's standard library, but they can save time when your API grows.
+
+### Example CI Checklist
+
+```text
+API documentation checks:
+
+[ ] YAML syntax is valid
+[ ] OpenAPI document is valid
+[ ] All schema references resolve
+[ ] Endpoint methods match the implementation
+[ ] Request examples are tested
+[ ] Response examples are tested
+[ ] Authentication requirements are correct
+[ ] Deprecated versions have migration information
+```
+
+For a small project, manual validation may be sufficient initially. As the API grows, automate as many checks as possible.
+
+---
+
+## 11. Common Mistakes
+
+### Mistake 1: Documenting Only Endpoint URLs
+
+A list of URLs does not explain how to use an API.
+
+Better approach: Document methods, parameters, request bodies, responses, status codes, authentication, and error formats.
+
+### Mistake 2: Using Examples That Do Not Match the Server
+
+An outdated example can cause developers to send invalid requests or expect fields that no longer exist.
+
+Better approach: Test curl examples against the running application and review examples whenever handlers change.
+
+### Mistake 3: Treating OpenAPI as the API Implementation
+
+An OpenAPI file describes an API contract, but it does not automatically enforce that contract in your Go handlers.
+
+Better approach: Keep server validation, response structures, and OpenAPI definitions consistent.
+
+### Mistake 4: Forgetting Error Responses
+
+Documenting only successful responses leaves developers unprepared for invalid requests, authentication failures, and missing resources.
+
+Better approach: Document realistic error status codes and use a consistent error response structure.
+
+### Mistake 5: Publishing Real Credentials
+
+A README or curl example containing a real API key can expose your application.
+
+Better approach: Use clearly fake example credentials and explain how developers should obtain their own credentials.
+
+### Mistake 6: Ignoring Authentication Requirements
+
+If an endpoint requires a bearer token but the documentation does not explain it, developers may not understand why their requests fail.
+
+Better approach: Clearly document authentication schemes, required headers, roles, and expected authentication errors.
+
+### Mistake 7: Forgetting to Update Deprecated API Documentation
+
+A new version may be available while the old documentation still recommends the deprecated endpoint.
+
+Better approach: Keep migration guides, version status, deprecation headers, and retirement dates synchronized.
+
+### Mistake 8: Writing Documentation Only at the End
+
+If documentation is postponed until the entire project is finished, important details may be forgotten.
+
+Better approach: Update documentation alongside endpoint implementation and include it in code review.
+
+---
+
+## 12. Practice Exercises
+
+Use these exercises to practice documenting a Go REST API.
+
+### Exercise 1: Write an OpenAPI Specification
+
+Create an OpenAPI document for a simple user API.
+
+Your API should support:
+
+```text
+GET /api/v1/users
+GET /api/v1/users/{id}
+POST /api/v1/users
+```
+
+Your task:
+
+- Create separate Go response structures.
+- Add the OpenAPI version and API information.
+- Define all three endpoints.
+- Document the `id` path parameter.
+- Define a reusable `User` schema.
+- Define a `CreateUser` request schema.
+- Document successful and error responses.
+- Add realistic JSON examples.
+
+### Exercise 2: Serve Documentation From Go
+
+Create a Go HTTP server that serves:
+
+```text
+/docs
+/openapi.yaml
+```
+
+Your task:
+
+- Create a simple HTML documentation page.
+- Serve it from `/docs`.
+- Serve your OpenAPI YAML file from `/openapi.yaml`.
+- Set the correct content types.
+- Test both URLs using curl.
+- Verify that the YAML response contains the specification.
+
+### Exercise 3: Create a Documentation Review Process
+
+Imagine you are adding a new product search endpoint:
+
+```text
+GET /api/v1/products/search?q=keyboard
+```
+
+Your task:
+
+- Document the endpoint's method and path.
+- Document the required query parameter.
+- Add a successful response example.
+- Document validation and error responses.
+- Add a curl example.
+- Update the OpenAPI specification.
+- Create a checklist that reviewers can use to verify the documentation.
+
+### Solutions
+
+The following solutions demonstrate one possible implementation for each exercise.
+
+#### Solution 1: Write an OpenAPI Specification
+
+File: `openapi.yaml`
+
+```yaml
+openapi: 3.0.3
+
+info:
+  title: User API
+  description: API for managing users
+  version: 1.0.0
+
+servers:
+  - url: http://localhost:8080
+
+paths:
+  /api/v1/users:
+    get:
+      summary: Get all users
+      responses:
+        "200":
+          description: Users retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/User"
+
+    post:
+      summary: Create a user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUser"
+
+      responses:
+        "201":
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+
+        "400":
+          description: Invalid request
+
+  /api/v1/users/{id}:
+    get:
+      summary: Get a user by ID
+
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: User identifier
+          schema:
+            type: integer
+
+      responses:
+        "200":
+          description: User found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+
+        "404":
+          description: User not found
+
+components:
+  schemas:
+    User:
+      type: object
+      required:
+        - id
+        - name
+        - email
+      properties:
+        id:
+          type: integer
+          example: 1
+        name:
+          type: string
+          example: Siam
+        email:
+          type: string
+          format: email
+          example: user@example.com
+
+    CreateUser:
+      type: object
+      required:
+        - name
+        - email
+      properties:
+        name:
+          type: string
+          example: Siam
+        email:
+          type: string
+          format: email
+          example: user@example.com
+```
+
+The reusable schemas prevent you from repeating the same user structure across multiple endpoints.
+
+#### Solution 2: Serve Documentation From Go
+
+Project structure:
+
+```text
+api-docs/
+├── main.go
+├── openapi.yaml
+└── docs/
+    └── index.html
+```
+
+File: `main.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+)
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.Handle(
+        "GET /docs/",
+        http.StripPrefix(
+            "/docs/",
+            http.FileServer(http.Dir("./docs")),
+        ),
+    )
+
+    mux.HandleFunc("GET /openapi.yaml", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        w.Header().Set(
+            "Content-Type",
+            "application/yaml",
+        )
+
+        http.ServeFile(
+            w,
+            r,
+            "openapi.yaml",
+        )
+    })
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    if err := http.ListenAndServe(":8080", mux); err != nil {
+        panic(err)
+    }
+}
+```
+
+File: `docs/index.html`
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>User API Documentation</title>
+</head>
+<body>
+    <h1>User API</h1>
+
+    <p>Documentation for the User REST API.</p>
+
+    <h2>Endpoints</h2>
+
+    <ul>
+        <li>GET /api/v1/users</li>
+        <li>GET /api/v1/users/{id}</li>
+        <li>POST /api/v1/users</li>
+    </ul>
+
+    <a href="/openapi.yaml">
+        OpenAPI Specification
+    </a>
+</body>
+</html>
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test the documentation page:
+
+```bash
+curl http://localhost:8080/docs/
+```
+
+Test the specification:
+
+```bash
+curl http://localhost:8080/openapi.yaml
+```
+
+Expected result: the first request returns HTML, and the second returns your OpenAPI YAML document.
+
+#### Solution 3: Document a Product Search Endpoint
+
+OpenAPI example:
+
+```yaml
+paths:
+  /api/v1/products/search:
+    get:
+      summary: Search products
+      description: Searches products by their names.
+
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Search term
+          schema:
+            type: string
+            minLength: 1
+          example: keyboard
+
+      responses:
+        "200":
+          description: Search completed successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Product"
+
+        "400":
+          description: Missing or invalid search term
+
+components:
+  schemas:
+    Product:
+      type: object
+      required:
+        - id
+        - name
+      properties:
+        id:
+          type: integer
+          example: 1
+        name:
+          type: string
+          example: Mechanical Keyboard
+```
+
+curl example:
+
+```bash
+curl -i \
+  "http://localhost:8080/api/v1/products/search?q=keyboard"
+```
+
+Expected response:
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Mechanical Keyboard"
+  }
+]
+```
+
+Review checklist:
+
+```text
+[ ] Endpoint path matches the Go route
+[ ] HTTP method is GET
+[ ] Query parameter q is documented
+[ ] Missing query values are handled
+[ ] Response schema matches actual JSON
+[ ] Successful status code is documented
+[ ] Error responses are documented
+[ ] curl example works against the server
+[ ] OpenAPI specification validates
+```
+
+The response example assumes that a matching product exists in the application's data. Your actual documentation should use examples that reflect the behavior of your running API.
+
+---
+
+## Summary
+
+- API documentation explains how developers should interact with your REST API.
+- Documentation is part of the API contract because clients depend on its request formats, response structures, and behavior.
+- Document each endpoint's HTTP method, path, parameters, request body, responses, status codes, errors, and authentication requirements.
+- OpenAPI is a machine-readable format for describing HTTP APIs.
+- Important OpenAPI sections include `info`, `servers`, `paths`, `components`, `schemas`, `requestBody`, and `responses`.
+- Reusable schemas help keep large API specifications organized.
+- Go's standard library can serve OpenAPI files and HTML documentation using `net/http`, `http.ServeFile`, and `http.FileServer`.
+- README files should explain installation, configuration, running the server, API versions, and example requests.
+- curl examples help developers test endpoints without writing application code.
+- Keep documentation synchronized with implementation changes through code reviews and checklists.
+- Validate OpenAPI documents and test examples before publishing them.
+- Document API version differences, deprecated endpoints, migration instructions, and retirement timelines.
+- Treat documentation as part of development rather than an afterthought.

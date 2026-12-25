@@ -1,36 +1,2105 @@
 ---
 title: "API Routing"
-description: "Learn about api routing in Go."
 order: 2
 section: "Go - REST API Development"
-slug: "api-routing"
+description: "Learn how to build organized REST API routes in Go using Go 1.22+ ServeMux, method-and-path patterns, path parameters, route grouping, and standard library routing behavior."
 ---
 
-## Overview
+Imagine you are building a large online store with hundreds of API endpoints. Customers need to access products, users, orders, payments, and categories.
 
-API Routing fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Think of an API router as a receptionist in a large office. When someone arrives, the receptionist checks where they want to go and directs them to the correct department.
 
-## Key Concepts
+In a Go application, the router performs a similar job. It examines an incoming HTTP request, matches its method and URL against registered routes, and sends the request to the appropriate handler.
 
-- Understand the core idea behind api routing.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+Go 1.22 introduced major improvements to the standard library's `http.ServeMux`, including method-aware patterns and named path parameters. These improvements make it possible to build many REST APIs without installing third-party routing libraries.
 
-## Example
+In this lesson, you will learn how routing works, how to organize API endpoints, and how to build a maintainable routing structure using only Go's standard library.
+
+---
+
+## 1. What Is API Routing?
+
+API routing is the process of matching incoming HTTP requests to the correct handler functions.
+
+Every HTTP request contains information such as:
+
+- HTTP method.
+- URL path.
+- Headers.
+- Query parameters.
+- Request body.
+
+The router uses the relevant request information to determine which handler should process the request.
+
+For example, an online store might have these endpoints:
+
+| Method | Path | Handler |
+|---|---|---|
+| GET | `/products` | `listProducts` |
+| GET | `/products/10` | `getProduct` |
+| POST | `/products` | `createProduct` |
+| PUT | `/products/10` | `replaceProduct` |
+| DELETE | `/products/10` | `deleteProduct` |
+
+Each route connects a particular request pattern to a handler.
+
+### What Is a Handler?
+
+A handler is a function that processes an HTTP request and writes an HTTP response.
+
+Go defines the `http.Handler` interface:
+
+```go
+type Handler interface {
+	ServeHTTP(ResponseWriter, *Request)
+}
+```
+
+Any type implementing this interface can act as an HTTP handler.
+
+Go also provides `http.HandlerFunc`, which allows ordinary functions to become handlers.
+
+For example:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"net/http"
+)
+
+func helloHandler(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Hello from Go API")
+}
 
 func main() {
-	fmt.Println("Hello from API Routing")
+	http.HandleFunc("/hello", helloHandler)
+
+	http.ListenAndServe(":8080", nil)
 }
 ```
 
-## Next Steps
+Run the application:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying api routing to a small project.
+```bash
+go run main.go
+```
+
+Send a request:
+
+```bash
+curl http://localhost:8080/hello
+```
+
+Expected output:
+
+```text
+Hello from Go API
+```
+
+The `http.HandleFunc` function registers the handler with the default HTTP multiplexer.
+
+When a matching request arrives, Go executes `helloHandler`.
+
+### What Is a ServeMux?
+
+`http.ServeMux` is Go's built-in HTTP request multiplexer.
+
+A multiplexer is responsible for selecting the appropriate handler based on the incoming request.
+
+You can create your own ServeMux:
+
+```go
+mux := http.NewServeMux()
+```
+
+Then register routes:
+
+```go
+mux.HandleFunc("/hello", helloHandler)
+```
+
+Finally, pass the multiplexer to an HTTP server:
+
+```go
+http.ListenAndServe(":8080", mux)
+```
+
+Using your own ServeMux is generally preferable for application development because it gives you control over route registration.
+
+---
+
+## 2. Go 1.22+ Method-and-Path Patterns
+
+Before Go 1.22, the standard ServeMux primarily matched URL paths.
+
+If you wanted to handle different HTTP methods for the same path, you generally needed to inspect `r.Method` inside the handler.
+
+Go 1.22 introduced method-aware routing patterns.
+
+You can now specify both the HTTP method and URL path when registering a route.
+
+### Basic Syntax
+
+The pattern follows this structure:
+
+```text
+METHOD /PATH
+```
+
+For example:
+
+```go
+mux.HandleFunc("GET /products", listProducts)
+mux.HandleFunc("POST /products", createProduct)
+mux.HandleFunc("DELETE /products/{id}", deleteProduct)
+```
+
+Each route is responsible for a particular HTTP method and path.
+
+This makes routing code easier to read and maintain.
+
+### Example: Method-Based Routing
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func listProducts(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Listing products")
+}
+
+func createProduct(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Creating product")
+}
+
+func deleteProduct(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Deleting product")
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /products", listProducts)
+	mux.HandleFunc("POST /products", createProduct)
+	mux.HandleFunc("DELETE /products/{id}", deleteProduct)
+
+	server := &http.Server{
+		Addr: ":8080",
+		Handler: mux,
+	}
+
+	fmt.Println("Server running on :8080")
+
+	if err := server.ListenAndServe(); err != nil {
+		fmt.Println("Server error:", err)
+	}
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected terminal output:
+
+```text
+Server running on :8080
+```
+
+Test the GET route:
+
+```bash
+curl http://localhost:8080/products
+```
+
+Expected output:
+
+```text
+Listing products
+```
+
+Test the POST route:
+
+```bash
+curl -X POST http://localhost:8080/products
+```
+
+Expected output:
+
+```text
+Creating product
+```
+
+Test the DELETE route:
+
+```bash
+curl -X DELETE http://localhost:8080/products/10
+```
+
+Expected output:
+
+```text
+Deleting product
+```
+
+Notice that the same `/products` path can have different handlers for different HTTP methods.
+
+This is one of the most useful improvements introduced in Go 1.22.
+
+### Why Method-Aware Routing Matters
+
+Consider a larger application.
+
+Without method-aware routing, you might write one handler that checks the HTTP method manually.
+
+```go
+func productsHandler(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		listProducts(w, r)
+
+	case http.MethodPost:
+		createProduct(w, r)
+
+	default:
+		http.Error(
+			w,
+			"Method not allowed",
+			http.StatusMethodNotAllowed,
+		)
+	}
+}
+```
+
+This works, but the handler becomes responsible for both routing decisions and business operations.
+
+With Go 1.22+, you can separate these responsibilities through route registration.
+
+```go
+mux.HandleFunc("GET /products", listProducts)
+mux.HandleFunc("POST /products", createProduct)
+```
+
+The router handles method matching, while each handler focuses on its own operation.
+
+---
+
+## 3. Path Parameters
+
+Path parameters allow routes to capture dynamic values from URLs.
+
+For example, an API might expose:
+
+```text
+/products/1
+/products/2
+/products/100
+```
+
+Creating a separate handler for every product ID would be impractical.
+
+Instead, use a named wildcard.
+
+### Basic Path Parameter Syntax
+
+Go 1.22+ supports named wildcards inside route patterns.
+
+```go
+mux.HandleFunc("GET /products/{id}", getProduct)
+```
+
+The `{id}` section represents a dynamic path parameter.
+
+Inside the handler, retrieve its value using:
+
+```go
+id := r.PathValue("id")
+```
+
+The returned value is a string.
+
+You can convert it into an integer when necessary.
+
+### Example: Retrieving a Product ID
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+)
+
+func getProduct(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	productID, err := strconv.Atoi(id)
+
+	if err != nil {
+		http.Error(
+			w,
+			"Invalid product ID",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	fmt.Fprintf(w, "Product ID: %d", productID)
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /products/{id}", getProduct)
+
+	fmt.Println("Server running on :8080")
+
+	http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/products/25
+```
+
+Expected output:
+
+```text
+Product ID: 25
+```
+
+Test an invalid ID:
+
+```bash
+curl -i http://localhost:8080/products/abc
+```
+
+Expected status:
+
+```http
+HTTP/1.1 400 Bad Request
+```
+
+The router captures the path value, but it does not automatically validate its type.
+
+That responsibility belongs to your handler or validation layer.
+
+### Multiple Path Parameters
+
+A route can contain multiple named parameters.
+
+For example:
+
+```go
+mux.HandleFunc(
+	"GET /users/{userID}/orders/{orderID}",
+	getUserOrder,
+)
+```
+
+Retrieve both values:
+
+```go
+func getUserOrder(w http.ResponseWriter, r *http.Request) {
+	userID := r.PathValue("userID")
+	orderID := r.PathValue("orderID")
+
+	fmt.Fprintf(
+		w,
+		"User: %s, Order: %s",
+		userID,
+		orderID,
+	)
+}
+```
+
+Request:
+
+```bash
+curl http://localhost:8080/users/5/orders/20
+```
+
+Expected output:
+
+```text
+User: 5, Order: 20
+```
+
+Each wildcard has a name, making the handler easy to understand.
+
+### Wildcard That Matches the Remaining Path
+
+Go also supports a trailing multi-segment wildcard using `{name...}`.
+
+For example:
+
+```go
+mux.HandleFunc("GET /files/{path...}", getFile)
+```
+
+This pattern can match paths containing multiple remaining segments.
+
+```text
+/files/documents/report.pdf
+/files/images/products/laptop.png
+```
+
+Retrieve the captured value:
+
+```go
+func getFile(w http.ResponseWriter, r *http.Request) {
+	path := r.PathValue("path")
+
+	fmt.Fprintln(w, path)
+}
+```
+
+For the first request, the captured value is:
+
+```text
+documents/report.pdf
+```
+
+A multi-segment wildcard must appear at the end of the pattern.
+
+Use it carefully, especially when implementing file-related endpoints. Validate paths and never allow user-controlled paths to escape an intended storage directory.
+
+---
+
+## 4. Grouping Routes Under /api/v1
+
+As an application grows, you should organize endpoints into predictable URL groups.
+
+A common convention is to include an API version in the URL.
+
+For example:
+
+```text
+/api/v1/products
+/api/v1/users
+/api/v1/orders
+```
+
+The `v1` segment identifies the first version of your API.
+
+This makes it easier to introduce a new API version without immediately breaking existing clients.
+
+### Why API Versioning Matters
+
+Imagine your application initially returns products like this:
+
+```json
+{
+  "id": 1,
+  "name": "Laptop"
+}
+```
+
+Later, you decide to introduce a different response structure.
+
+Some existing clients might depend on the original format.
+
+Instead of changing the existing API unexpectedly, you can introduce:
+
+```text
+/api/v1/products
+/api/v2/products
+```
+
+Both versions can coexist while clients migrate.
+
+Versioning does not require you to duplicate your entire backend. You can share services and business logic between versions while maintaining different HTTP representations or handlers.
+
+### Registering Versioned Routes
+
+Go's ServeMux does not provide an Express-style router group method.
+
+You can simply include the common prefix in each pattern.
+
+```go
+mux.HandleFunc("GET /api/v1/products", listProducts)
+mux.HandleFunc("POST /api/v1/products", createProduct)
+
+mux.HandleFunc("GET /api/v1/users", listUsers)
+mux.HandleFunc("GET /api/v1/orders", listOrders)
+```
+
+This is perfectly reasonable for a small API.
+
+However, a growing application benefits from grouping route registration into functions.
+
+### Example: API Route Group
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func listProducts(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "API v1 products")
+}
+
+func listUsers(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "API v1 users")
+}
+
+func registerV1Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/products", listProducts)
+	mux.HandleFunc("GET /api/v1/users", listUsers)
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	registerV1Routes(mux)
+
+	fmt.Println("Server running on :8080")
+
+	http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/api/v1/products
+```
+
+Expected output:
+
+```text
+API v1 products
+```
+
+The `registerV1Routes` function keeps route registration separate from application startup.
+
+### Grouping Multiple API Versions
+
+You can create separate registration functions for different versions.
+
+```go
+func registerV1Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/products", listProducts)
+}
+
+func registerV2Routes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v2/products", listProductsV2)
+}
+```
+
+Then register both:
+
+```go
+func main() {
+	mux := http.NewServeMux()
+
+	registerV1Routes(mux)
+	registerV2Routes(mux)
+
+	http.ListenAndServe(":8080", mux)
+}
+```
+
+This structure makes API versioning easier to maintain.
+
+---
+
+## 5. Trailing Slashes and Exact-Match Behavior
+
+Understanding trailing slashes is important because Go's ServeMux distinguishes between different routing patterns.
+
+Consider these paths:
+
+```text
+/products
+/products/
+/products/10
+```
+
+They may look similar, but their matching behavior depends on the registered pattern.
+
+### Exact Path Matching
+
+A pattern without a trailing slash matches the exact path.
+
+For example:
+
+```go
+mux.HandleFunc("GET /products", productsHandler)
+```
+
+This pattern matches:
+
+```text
+/products
+```
+
+It does not match:
+
+```text
+/products/
+/products/10
+```
+
+The router treats these as different paths.
+
+### Trailing Slash Patterns
+
+A pattern ending with a slash represents a subtree.
+
+For example:
+
+```go
+mux.HandleFunc("GET /products/", productsHandler)
+```
+
+This pattern matches:
+
+```text
+/products/
+/products/10
+/products/categories/electronics
+```
+
+It also matches the subtree root `/products/`.
+
+It does not match `/products` without the trailing slash.
+
+### Example: Exact Match vs Subtree Match
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func exactProducts(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Exact products endpoint")
+}
+
+func productsSubtree(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Products subtree endpoint")
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /products", exactProducts)
+	mux.HandleFunc("GET /products/", productsSubtree)
+
+	fmt.Println("Server running on :8080")
+
+	http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Request:
+
+```bash
+curl http://localhost:8080/products
+```
+
+Expected output:
+
+```text
+Exact products endpoint
+```
+
+Request:
+
+```bash
+curl http://localhost:8080/products/10
+```
+
+Expected output:
+
+```text
+Products subtree endpoint
+```
+
+Request:
+
+```bash
+curl http://localhost:8080/products/
+```
+
+Expected output:
+
+```text
+Products subtree endpoint
+```
+
+This distinction is especially important when building collection and individual-resource endpoints.
+
+### Redirect Behavior
+
+ServeMux has special behavior for subtree patterns.
+
+If you register:
+
+```go
+mux.HandleFunc("GET /products/", productsHandler)
+```
+
+A request to:
+
+```text
+/products
+```
+
+can be redirected to:
+
+```text
+/products/
+```
+
+This is part of the standard library's trailing-slash behavior.
+
+The redirect normally uses a permanent redirect status.
+
+If you need both paths to be handled differently, register explicit patterns for both.
+
+For example:
+
+```go
+mux.HandleFunc("GET /products", listProducts)
+mux.HandleFunc("GET /products/", productsRoot)
+```
+
+Be intentional about trailing slashes rather than assuming the router treats them as interchangeable.
+
+---
+
+## 6. Automatic 404 and 405 Responses
+
+One useful feature of Go's modern ServeMux is automatic handling of unmatched routes and unsupported HTTP methods.
+
+Two important status codes are:
+
+- 404 Not Found.
+- 405 Method Not Allowed.
+
+### Automatic 404 Response
+
+A 404 response is returned when no registered route matches the request.
+
+For example, suppose you register:
+
+```go
+mux.HandleFunc("GET /products", listProducts)
+```
+
+Now request:
+
+```bash
+curl -i http://localhost:8080/categories
+```
+
+If no matching route exists, ServeMux returns:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+You do not need to manually implement a handler for every nonexistent URL.
+
+### Automatic 405 Response
+
+A 405 response occurs when the path matches a registered route, but the HTTP method is not supported by that route.
+
+Suppose you register:
+
+```go
+mux.HandleFunc("GET /products", listProducts)
+```
+
+Now send:
+
+```bash
+curl -i -X POST http://localhost:8080/products
+```
+
+Because the path exists but POST is not registered, Go's ServeMux can return:
+
+```http
+HTTP/1.1 405 Method Not Allowed
+Allow: GET, HEAD
+```
+
+The Allow header indicates the supported methods.
+
+HEAD is included because a GET pattern also matches HEAD requests.
+
+This is useful because the router handles common HTTP method errors automatically.
+
+### Example: Testing 404 and 405
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func listProducts(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Products available")
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /products", listProducts)
+
+	fmt.Println("Server running on :8080")
+
+	http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test a valid request:
+
+```bash
+curl -i http://localhost:8080/products
+```
+
+Expected status:
+
+```http
+HTTP/1.1 200 OK
+```
+
+Test an unsupported method:
+
+```bash
+curl -i -X POST http://localhost:8080/products
+```
+
+Expected status:
+
+```http
+HTTP/1.1 405 Method Not Allowed
+Allow: GET, HEAD
+```
+
+Test an unknown path:
+
+```bash
+curl -i http://localhost:8080/unknown
+```
+
+Expected status:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+The exact response body is generated by the standard library and is not intended to be your application's custom JSON error format.
+
+If you want consistent JSON errors across your API, you can introduce custom fallback or error-handling logic.
+
+---
+
+## 7. Route Precedence
+
+A router may have multiple patterns that can match the same request.
+
+Go's ServeMux resolves this using specificity rules.
+
+The most specific matching pattern takes precedence.
+
+Understanding this behavior helps prevent unexpected route matching.
+
+### Specific Routes vs General Routes
+
+Consider these patterns:
+
+```go
+mux.HandleFunc("GET /products/{id}", getProduct)
+mux.HandleFunc("GET /products/search", searchProducts)
+```
+
+The path `/products/search` could appear to match the product ID pattern because `search` is a valid path segment.
+
+However, the literal path is more specific than the wildcard.
+
+Therefore:
+
+```text
+/products/search
+```
+
+matches `searchProducts`.
+
+Meanwhile:
+
+```text
+/products/10
+```
+
+matches `getProduct`.
+
+### Example: Route Precedence
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func getProduct(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Product ID:", r.PathValue("id"))
+}
+
+func searchProducts(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Searching products")
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /products/{id}", getProduct)
+	mux.HandleFunc("GET /products/search", searchProducts)
+
+	fmt.Println("Server running on :8080")
+
+	http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Request:
+
+```bash
+curl http://localhost:8080/products/search
+```
+
+Expected output:
+
+```text
+Searching products
+```
+
+Request:
+
+```bash
+curl http://localhost:8080/products/10
+```
+
+Expected output:
+
+```text
+Product ID: 10
+```
+
+The literal `search` route takes precedence over the wildcard route.
+
+### How Specificity Works
+
+Go's routing patterns are compared based on the sets of requests they match.
+
+A pattern is more specific when it matches a strict subset of the requests matched by another pattern.
+
+For example:
+
+```go
+mux.HandleFunc("GET /products/{id}", getProduct)
+mux.HandleFunc("GET /products/{id}/reviews", getReviews)
+```
+
+The second pattern is more specific for paths containing a product ID followed by `reviews`.
+
+Another example:
+
+```go
+mux.HandleFunc("GET /products/{id}", getProduct)
+mux.HandleFunc("GET /products/{id}/reviews/{reviewID}", getReview)
+```
+
+Both routes can coexist because they match different request sets.
+
+### Conflicting Patterns
+
+Some patterns overlap without either being more specific.
+
+For example:
+
+```go
+mux.HandleFunc("GET /users/{id}", getUser)
+mux.HandleFunc("GET /{resource}/settings", getSettings)
+```
+
+A request such as `/users/settings` can match both patterns.
+
+Neither pattern is necessarily more specific than the other.
+
+Go may panic during route registration when patterns conflict.
+
+This is intentional because ambiguous routing behavior would make an API unpredictable.
+
+When designing routes, avoid patterns that overlap without a clear specificity relationship.
+
+### End-of-Path Wildcards
+
+A normal wildcard matches one path segment.
+
+```go
+mux.HandleFunc("GET /files/{name}", getFile)
+```
+
+It can match:
+
+```text
+/files/report.pdf
+```
+
+But it does not match:
+
+```text
+/files/documents/report.pdf
+```
+
+For multiple remaining segments, use:
+
+```go
+mux.HandleFunc("GET /files/{name...}", getFile)
+```
+
+The trailing multi-segment wildcard is useful for hierarchical resources.
+
+Remember that wildcard matching and route precedence should be considered together when designing complex routing structures.
+
+---
+
+## 8. Organizing Routes and Handlers Across Files
+
+Putting every route and handler into `main.go` is acceptable for a small demonstration.
+
+However, a real API can contain dozens or hundreds of endpoints.
+
+Keeping everything in one file makes the application harder to understand, test, and maintain.
+
+A better approach is to separate route registration from handler implementation.
+
+### A Simple Project Structure
+
+Consider this structure:
+
+```text
+products-api/
+├── go.mod
+├── main.go
+├── handlers/
+│   └── product.go
+└── routes/
+    └── routes.go
+```
+
+Each file has a clear responsibility.
+
+- `main.go` starts the application.
+- `handlers/product.go` contains product HTTP handlers.
+- `routes/routes.go` registers API routes.
+
+This separation is useful even before introducing a database or service layer.
+
+### Step 1: Create the Project
+
+```bash
+mkdir products-api
+cd products-api
+
+go mod init products-api
+
+mkdir handlers routes
+
+touch main.go
+touch handlers/product.go
+touch routes/routes.go
+```
+
+### Step 2: Create Product Handlers
+
+**File: `handlers/product.go`**
+
+```go
+package handlers
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type Product struct {
+	ID int `json:"id"`
+	Name string `json:"name"`
+	Price float64 `json:"price"`
+}
+
+func ListProducts(w http.ResponseWriter, r *http.Request) {
+	products := []Product{
+		{
+			ID: 1,
+			Name: "Laptop",
+			Price: 75000,
+		},
+		{
+			ID: 2,
+			Name: "Keyboard",
+			Price: 2500,
+		},
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	if err := json.NewEncoder(w).Encode(products); err != nil {
+		http.Error(
+			w,
+			"Failed to encode response",
+			http.StatusInternalServerError,
+		)
+		return
+	}
+}
+
+func GetProduct(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	product := Product{
+		ID: 1,
+		Name: "Laptop",
+		Price: 75000,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	response := map[string]any{
+		"requested_id": id,
+		"product": product,
+	}
+
+	json.NewEncoder(w).Encode(response)
+}
+```
+
+Notice that the functions start with capital letters.
+
+In Go, exported identifiers can be accessed from other packages.
+
+### Step 3: Register Routes
+
+**File: `routes/routes.go`**
+
+```go
+package routes
+
+import (
+	"net/http"
+
+	"products-api/handlers"
+)
+
+func Register(mux *http.ServeMux) {
+	mux.HandleFunc(
+		"GET /api/v1/products",
+		handlers.ListProducts,
+	)
+
+	mux.HandleFunc(
+		"GET /api/v1/products/{id}",
+		handlers.GetProduct,
+	)
+}
+```
+
+The routes package imports the handlers package and registers its functions.
+
+The router does not need to know how product data is created or retrieved.
+
+It only needs to know which handler should process each request.
+
+### Step 4: Start the Application
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+
+	"products-api/routes"
+)
+
+func main() {
+	mux := http.NewServeMux()
+
+	routes.Register(mux)
+
+	server := &http.Server{
+		Addr: ":8080",
+		Handler: mux,
+	}
+
+	log.Println("Server running on :8080")
+
+	log.Fatal(server.ListenAndServe())
+}
+```
+
+Run the application from the project root:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Server running on :8080
+```
+
+Test the product collection:
+
+```bash
+curl http://localhost:8080/api/v1/products
+```
+
+Expected response:
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Laptop",
+    "price": 75000
+  },
+  {
+    "id": 2,
+    "name": "Keyboard",
+    "price": 2500
+  }
+]
+```
+
+Test an individual product:
+
+```bash
+curl http://localhost:8080/api/v1/products/1
+```
+
+The response contains the requested ID and product representation.
+
+### Step 5: Organize Multiple Resource Groups
+
+As your API grows, you can create separate registration functions for different resources.
+
+For example:
+
+```text
+products-api/
+├── main.go
+├── handlers/
+│   ├── product.go
+│   ├── user.go
+│   └── order.go
+└── routes/
+    ├── routes.go
+    ├── product.go
+    ├── user.go
+    └── order.go
+```
+
+Your route files can look like this.
+
+**File: `routes/product.go`**
+
+```go
+package routes
+
+import (
+	"net/http"
+
+	"products-api/handlers"
+)
+
+func registerProductRoutes(mux *http.ServeMux) {
+	mux.HandleFunc(
+		"GET /api/v1/products",
+		handlers.ListProducts,
+	)
+
+	mux.HandleFunc(
+		"GET /api/v1/products/{id}",
+		handlers.GetProduct,
+	)
+}
+```
+
+**File: `routes/routes.go`**
+
+```go
+package routes
+
+import "net/http"
+
+func Register(mux *http.ServeMux) {
+	registerProductRoutes(mux)
+	registerUserRoutes(mux)
+	registerOrderRoutes(mux)
+}
+```
+
+The functions `registerUserRoutes` and `registerOrderRoutes` would be implemented in their corresponding files.
+
+Because all files inside the `routes` directory belong to the same Go package, they can call one another's unexported functions.
+
+This is an important Go package concept.
+
+You do not need to export every function just because it is used from another file.
+
+Export identifiers only when they need to be accessed outside their package.
+
+---
+
+## 9. Route Organization with Nested ServeMux
+
+Sometimes you want to separate an entire API section into its own multiplexer.
+
+For example, your application might contain:
+
+```text
+/api/v1/products
+/api/v1/users
+/api/v1/orders
+```
+
+You can create a separate ServeMux for the versioned API and mount it under a parent multiplexer.
+
+This is useful for larger applications that have different route groups.
+
+### Example: Mounting a Versioned Router
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func listProducts(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Products from API v1")
+}
+
+func listUsers(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Users from API v1")
+}
+
+func newV1Router() *http.ServeMux {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /products", listProducts)
+	mux.HandleFunc("GET /users", listUsers)
+
+	return mux
+}
+
+func main() {
+	root := http.NewServeMux()
+
+	v1 := newV1Router()
+
+	root.Handle("/api/v1/", http.StripPrefix("/api/v1", v1))
+
+	fmt.Println("Server running on :8080")
+
+	http.ListenAndServe(":8080", root)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/api/v1/products
+```
+
+Expected output:
+
+```text
+Products from API v1
+```
+
+### Understanding StripPrefix
+
+The `http.StripPrefix` function removes a specified prefix from the request URL before passing the request to the next handler.
+
+In this example:
+
+```text
+/api/v1/products
+```
+
+becomes:
+
+```text
+/products
+```
+
+The nested router then matches its local route.
+
+This allows the versioned router to remain unaware of the external URL prefix.
+
+### When Should You Use Nested Routers?
+
+Nested ServeMux instances are useful when:
+
+- An application has multiple API versions.
+- Different modules manage different route groups.
+- You want to apply middleware to an entire route group.
+- You want to keep route registration isolated.
+
+However, nested routers are not mandatory.
+
+For a small application, registering complete paths on one ServeMux is often simpler.
+
+Avoid adding unnecessary routing layers when they do not improve the architecture.
+
+---
+
+## 10. When Should You Consider a Third-Party Router?
+
+Go's standard library is powerful enough to build many production REST APIs.
+
+With Go 1.22+, ServeMux supports:
+
+- HTTP method matching.
+- Named path parameters.
+- Multi-segment wildcards.
+- Route specificity.
+- Automatic 404 responses.
+- Automatic 405 responses.
+- Standard HTTP handler integration.
+
+For many applications, these features are sufficient.
+
+However, some projects benefit from third-party routing libraries.
+
+### Why Use a Third-Party Router?
+
+A third-party router may provide additional conveniences such as:
+
+- Advanced route grouping APIs.
+- Built-in middleware management.
+- Convenient URL parameter handling.
+- Route naming and URL generation.
+- Additional request validation integrations.
+- Specialized routing features.
+
+These conveniences can reduce repetitive code in larger applications.
+
+### Popular Go Routing Libraries
+
+**1. Chi**
+
+Chi is a lightweight, composable HTTP router.
+
+It provides convenient route grouping and middleware support while integrating with standard HTTP handlers.
+
+**2. Gorilla Mux**
+
+Gorilla Mux historically provided advanced routing features such as path matching, host matching, and route variables.
+
+It is an older option, and its project status and maintenance should be checked before choosing it for a new application.
+
+**3. Gin**
+
+Gin is a web framework rather than only a router.
+
+It includes routing, middleware, JSON helpers, binding, and other application development features.
+
+It can be useful when you want a more opinionated framework.
+
+### Standard Library vs Third-Party Router
+
+| Feature | Standard ServeMux | Third-Party Router |
+|---|---|---|
+| Method routing | Yes | Usually |
+| Path parameters | Yes | Usually |
+| Middleware | Standard handler composition | Often additional helpers |
+| Route grouping | Manual or nested mux | Often built in |
+| Dependencies | None | External packages |
+| Customization | Standard HTTP interfaces | Depends on library |
+| Learning | Requires understanding HTTP | Depends on abstraction |
+
+### When Should You Stay With the Standard Library?
+
+Prefer `net/http` when:
+
+- Your routing requirements are straightforward.
+- You want minimal dependencies.
+- You are learning Go HTTP development.
+- You want to understand the underlying HTTP architecture.
+- You need full compatibility with standard HTTP handlers.
+
+### When Should You Consider a Third-Party Router?
+
+Consider one when:
+
+- Your route structure becomes difficult to manage.
+- You need specialized matching capabilities.
+- Your team already uses a particular routing library.
+- Its additional features meaningfully simplify development.
+- The dependency is actively maintained and appropriate for your project.
+
+Do not install a routing library simply because other developers use one.
+
+Understanding Go's standard library first will help you evaluate third-party tools more effectively.
+
+For this course, we will continue using `net/http` unless an additional dependency provides a clear advantage.
+
+---
+
+## 11. Common Mistakes
+
+Routing problems can be difficult to debug because an endpoint may compile successfully but still match requests unexpectedly.
+
+Here are common mistakes to avoid.
+
+### Mistake 1: Forgetting the HTTP Method
+
+Incorrect:
+
+```go
+mux.HandleFunc("/products", listProducts)
+```
+
+This is a path-based pattern without a method restriction.
+
+It can match multiple HTTP methods.
+
+Better:
+
+```go
+mux.HandleFunc("GET /products", listProducts)
+```
+
+Use method-aware patterns when your endpoint has a specific HTTP method.
+
+### Mistake 2: Using PathValue Without a Named Wildcard
+
+Incorrect:
+
+```go
+mux.HandleFunc("GET /products", getProduct)
+```
+
+Then:
+
+```go
+id := r.PathValue("id")
+```
+
+There is no `id` wildcard in the registered pattern.
+
+Correct:
+
+```go
+mux.HandleFunc("GET /products/{id}", getProduct)
+```
+
+Now `r.PathValue("id")` can retrieve the captured value.
+
+### Mistake 3: Forgetting That Path Parameters Are Strings
+
+`r.PathValue` returns a string.
+
+If your application expects an integer, convert it explicitly.
+
+```go
+id, err := strconv.Atoi(r.PathValue("id"))
+
+if err != nil {
+	http.Error(w, "Invalid ID", http.StatusBadRequest)
+	return
+}
+```
+
+Never assume that a path parameter contains valid numeric input.
+
+### Mistake 4: Confusing Exact Paths With Subtree Patterns
+
+These patterns behave differently:
+
+```go
+mux.HandleFunc("GET /products", listProducts)
+mux.HandleFunc("GET /products/", productSubtree)
+```
+
+The first matches the exact collection path.
+
+The second matches the subtree.
+
+Understand trailing-slash behavior before registering routes.
+
+### Mistake 5: Creating Conflicting Patterns
+
+Avoid overlapping patterns that have no clear specificity relationship.
+
+For example:
+
+```go
+mux.HandleFunc("GET /users/{id}", getUser)
+mux.HandleFunc("GET /{resource}/settings", getSettings)
+```
+
+These patterns can conflict.
+
+Design routes so that each request has a predictable matching handler.
+
+### Mistake 6: Putting Every Handler in main.go
+
+A single file may work for a small demonstration, but large files become difficult to maintain.
+
+Separate route registration, HTTP handlers, and application startup when the project grows.
+
+### Mistake 7: Using a Global Default ServeMux Everywhere
+
+The default ServeMux is convenient for simple applications.
+
+However, creating an explicit multiplexer gives you better control over which handlers are registered and avoids unintended interactions with global routing state.
+
+Prefer:
+
+```go
+mux := http.NewServeMux()
+```
+
+For application-level routing.
+
+### Mistake 8: Assuming the Router Validates Input
+
+Routing determines which handler receives a request.
+
+It does not automatically validate product IDs, user permissions, JSON fields, or business rules.
+
+Perform validation inside the appropriate application layer.
+
+### Mistake 9: Ignoring HTTP Method Errors
+
+A route may exist while the requested method is unsupported.
+
+Go's ServeMux can automatically return 405 for method-aware patterns.
+
+Do not incorrectly report every unmatched request as 404.
+
+### Mistake 10: Using a Third-Party Router Without a Reason
+
+Every external dependency introduces additional maintenance and compatibility considerations.
+
+Use the standard library when it already solves your problem.
+
+Choose additional routing libraries based on actual requirements rather than popularity.
+
+---
+
+## 12. Practice Exercises
+
+Now apply what you have learned.
+
+Build the following examples using Go 1.22 or newer.
+
+### Exercise 1: Build a Users Router
+
+Create a small API with these endpoints:
+
+```text
+GET /api/v1/users
+GET /api/v1/users/{id}
+POST /api/v1/users
+DELETE /api/v1/users/{id}
+```
+
+Requirements:
+
+1. Create a separate handler for each operation.
+2. Register all routes using `http.NewServeMux`.
+3. Retrieve the user ID using `r.PathValue`.
+4. Validate the ID as an integer.
+5. Return JSON responses.
+6. Use appropriate HTTP status codes.
+
+Run the server and test all four endpoints with curl.
+
+### Exercise 2: Implement Nested API Routing
+
+Create an API with separate routers for products and users.
+
+Use this structure:
+
+```text
+/api/v1/products
+/api/v1/products/{id}
+
+/api/v1/users
+/api/v1/users/{id}
+```
+
+Requirements:
+
+1. Create a product router using `http.NewServeMux`.
+2. Create a user router using `http.NewServeMux`.
+3. Mount both routers under `/api/v1`.
+4. Use `http.StripPrefix` where appropriate.
+5. Keep the main application responsible only for mounting routers and starting the server.
+
+Verify that all four endpoints work.
+
+### Exercise 3: Explore Route Precedence
+
+Register these routes:
+
+```go
+mux.HandleFunc("GET /products/{id}", getProduct)
+mux.HandleFunc("GET /products/search", searchProducts)
+mux.HandleFunc("GET /products/{id}/reviews", getReviews)
+mux.HandleFunc("GET /files/{path...}", getFile)
+```
+
+Requirements:
+
+1. Test `/products/search`.
+2. Test `/products/15`.
+3. Test `/products/15/reviews`.
+4. Test `/files/images/laptop.png`.
+5. Identify which handler receives each request.
+6. Add another route that creates a conflict and observe what happens during registration.
+
+Explain why each matching pattern wins.
+
+### Solutions
+
+Try each exercise independently before checking these examples.
+
+#### Solution 1: Users Router
+
+Create a simple user handler.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+)
+
+type User struct {
+	ID int `json:"id"`
+	Name string `json:"name"`
+}
+
+func listUsers(w http.ResponseWriter, r *http.Request) {
+	users := []User{
+		{ID: 1, Name: "Siam"},
+		{ID: 2, Name: "Rahim"},
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(users)
+}
+
+func getUser(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		http.Error(w, "Invalid user ID", http.StatusBadRequest)
+		return
+	}
+
+	user := User{
+		ID: id,
+		Name: "Siam",
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(user)
+}
+
+func createUser(w http.ResponseWriter, r *http.Request) {
+	var user User
+
+	if err := json.NewDecoder(r.Body).Decode(&user); err != nil {
+		http.Error(w, "Invalid JSON", http.StatusBadRequest)
+		return
+	}
+
+	user.ID = 3
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+
+	json.NewEncoder(w).Encode(user)
+}
+
+func deleteUser(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		http.Error(w, "Invalid user ID", http.StatusBadRequest)
+		return
+	}
+
+	fmt.Fprintf(w, "User %d deleted", id)
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /api/v1/users", listUsers)
+	mux.HandleFunc("GET /api/v1/users/{id}", getUser)
+	mux.HandleFunc("POST /api/v1/users", createUser)
+	mux.HandleFunc("DELETE /api/v1/users/{id}", deleteUser)
+
+	http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/api/v1/users
+```
+
+Expected response:
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Siam"
+  },
+  {
+    "id": 2,
+    "name": "Rahim"
+  }
+]
+```
+
+This is a basic routing solution. A real implementation should use persistent storage and verify that a requested user exists before reporting successful deletion.
+
+#### Solution 2: Nested API Routing
+
+Create separate router functions.
+
+```go
+func productRouter() *http.ServeMux {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /products", listProducts)
+	mux.HandleFunc("GET /products/{id}", getProduct)
+
+	return mux
+}
+
+func userRouter() *http.ServeMux {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /users", listUsers)
+	mux.HandleFunc("GET /users/{id}", getUser)
+
+	return mux
+}
+```
+
+Mount them in the main application.
+
+```go
+func main() {
+	root := http.NewServeMux()
+
+	root.Handle(
+		"/api/v1/",
+		http.StripPrefix(
+			"/api/v1",
+			combinedRouter(),
+		),
+	)
+
+	http.ListenAndServe(":8080", root)
+}
+```
+
+Create the combined router:
+
+```go
+func combinedRouter() *http.ServeMux {
+	mux := http.NewServeMux()
+
+	mux.Handle("/products", productRouter())
+	mux.Handle("/products/", productRouter())
+
+	mux.Handle("/users", userRouter())
+	mux.Handle("/users/", userRouter())
+
+	return mux
+}
+```
+
+The nested routers above need careful consideration: mounting the same subrouter at both the collection and subtree paths works for these patterns, but a simpler approach for this small example is to register all local routes on one versioned multiplexer.
+
+For example:
+
+```go
+func newV1Router() *http.ServeMux {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /products", listProducts)
+	mux.HandleFunc("GET /products/{id}", getProduct)
+
+	mux.HandleFunc("GET /users", listUsers)
+	mux.HandleFunc("GET /users/{id}", getUser)
+
+	return mux
+}
+```
+
+Then mount it:
+
+```go
+root.Handle(
+	"/api/v1/",
+	http.StripPrefix("/api/v1", newV1Router()),
+)
+```
+
+This is simpler and avoids unnecessary router duplication.
+
+#### Solution 3: Route Precedence
+
+The expected matching behavior is:
+
+| Request | Matching handler |
+|---|---|
+| `/products/search` | `searchProducts` |
+| `/products/15` | `getProduct` |
+| `/products/15/reviews` | `getReviews` |
+| `/files/images/laptop.png` | `getFile` |
+
+The literal `search` path takes precedence over the single-segment wildcard.
+
+The reviews route matches an additional path segment after the product ID.
+
+The files route uses a trailing multi-segment wildcard to capture the remaining path.
+
+To observe a conflict, add:
+
+```go
+mux.HandleFunc("GET /users/{id}", getUser)
+mux.HandleFunc("GET /{resource}/settings", getSettings)
+```
+
+These patterns overlap for certain requests without either being more specific.
+
+ServeMux detects the conflict and panics during registration.
+
+This behavior helps prevent ambiguous API routing.
+
+---
+
+## Summary
+
+- API routing connects incoming HTTP requests to the appropriate handler functions.
+- Go provides the built-in `http.ServeMux` for HTTP request routing.
+- Go 1.22 introduced method-and-path patterns, allowing routes such as `GET /products` and `POST /products`.
+- Named wildcards such as `{id}` capture dynamic path parameters.
+- Use `r.PathValue("id")` to retrieve a named path parameter.
+- Use `{path...}` for a trailing wildcard that captures multiple remaining path segments.
+- API versioning with paths such as `/api/v1` helps maintain compatibility when APIs evolve.
+- ServeMux distinguishes exact paths from subtree patterns ending in a slash.
+- Go automatically handles unmatched routes with 404 responses and unsupported methods with 405 responses when using method-aware patterns.
+- Route precedence is determined by pattern specificity. More specific patterns take precedence over broader patterns.
+- Conflicting patterns can cause a panic during route registration.
+- Organize larger applications by separating route registration, handlers, and application startup into different files and packages.
+- Nested ServeMux instances and `http.StripPrefix` can help organize versioned APIs and route groups.
+- Third-party routers can provide additional conveniences, but Go's standard library is sufficient for many REST API projects.
+- Good routing architecture makes an API easier to understand, test, extend, and maintain.
+
+**Next lesson:** Learn how to build HTTP middleware in Go and apply logging, authentication, recovery, and other reusable request-processing logic to your API.

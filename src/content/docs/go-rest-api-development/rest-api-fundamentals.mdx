@@ -1,38 +1,2345 @@
 ---
 title: "REST API Fundamentals"
-description: "Learn about rest api fundamentals in Go."
 order: 1
 section: "Go - REST API Development"
-slug: "rest-api-fundamentals"
+description: "Learn REST API fundamentals in Go, including resource-oriented design, HTTP methods, statelessness, JSON representations, status codes, and building a complete products API with net/http."
 ---
 
-REST API Fundamentals is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are building an online store. Customers need to see products, view individual product details, add new products, update existing information, and remove products.
 
-## Overview
+How does the frontend communicate with the backend to perform these operations? One common solution is a REST API.
 
-REST API Fundamentals fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Think of a REST API as a restaurant menu and ordering system. Customers do not need to know how the kitchen works. They simply request something using an agreed-upon process, and the kitchen returns the result in a predictable format.
 
-## Key Concepts
+In web development, the frontend acts as the customer, the API acts as the ordering system, and the backend handles the actual work.
 
-- Understand the core idea behind rest api fundamentals.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+Go provides everything you need to build HTTP-based APIs using its standard library. In this lesson, you will understand REST fundamentals and build a small products API using only Go's `net/http` and `encoding/json` packages.
 
-## Example
+---
+
+## 1. What Is REST?
+
+REST stands for Representational State Transfer. It is an architectural style for designing network-based applications, especially web APIs.
+
+REST was introduced by Roy Fielding in his doctoral dissertation. It describes principles for building scalable, maintainable, and predictable distributed systems.
+
+A REST API allows clients to interact with server-side resources through standard HTTP requests.
+
+For example, an online store might expose these endpoints:
+
+| Endpoint | Purpose |
+|---|---|
+| `/products` | Access the product collection |
+| `/products/1` | Access a specific product |
+| `/products/2` | Access another product |
+| `/users` | Access the user collection |
+| `/orders` | Access the order collection |
+
+The client communicates with these endpoints using HTTP methods such as GET, POST, PUT, PATCH, and DELETE.
+
+### How a REST API Works
+
+A typical REST API interaction follows this process:
+
+1. A client sends an HTTP request.
+2. The server receives the request.
+3. The server identifies the requested resource.
+4. The server performs the required operation.
+5. The server sends an HTTP response.
+6. The client processes the response.
+
+For example, when a frontend requests the products collection, the backend might return JSON containing available products.
+
+**Example request:**
+
+```http
+GET /products HTTP/1.1
+Host: localhost:8080
+Accept: application/json
+```
+
+**Example response:**
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+[
+  {
+    "id": 1,
+    "name": "Laptop",
+    "price": 75000
+  },
+  {
+    "id": 2,
+    "name": "Keyboard",
+    "price": 2500
+  }
+]
+```
+
+The client does not need to understand the database structure or backend implementation. It only needs to understand the API contract.
+
+### Important REST Concepts
+
+REST commonly involves these architectural constraints:
+
+- Client-server architecture: The frontend and backend have separate responsibilities.
+- Statelessness: Each request contains the information necessary for the server to process it.
+- Cacheability: Responses indicate whether they can be cached.
+- Uniform interface: Resources are accessed through consistent interaction rules.
+- Layered system: Clients do not need to know whether they communicate directly with the application server or through intermediaries.
+- Code on demand: An optional constraint that allows servers to provide executable code to clients.
+
+You do not need to implement every constraint explicitly when building a small API. However, understanding them helps you design better services.
+
+---
+
+## 2. Resources and Resource-Oriented URLs
+
+The most important design principle of a REST API is thinking in terms of resources.
+
+A resource represents something your application manages or exposes.
+
+Examples include:
+
+- Products
+- Users
+- Orders
+- Categories
+- Payments
+- Comments
+- Blog posts
+
+A resource usually represents a noun rather than an action.
+
+### Use Nouns Instead of Verbs
+
+Consider these two API designs.
+
+**Action-oriented design:**
+
+```http
+GET /getProducts
+POST /createProduct
+POST /deleteProduct/1
+POST /updateProduct/1
+```
+
+**Resource-oriented design:**
+
+```http
+GET /products
+POST /products
+DELETE /products/1
+PUT /products/1
+```
+
+The second design is generally preferable because the resource is identified by its URL, while the HTTP method describes the operation.
+
+You do not need a different URL for every action.
+
+### Collections and Individual Resources
+
+A collection represents multiple resources. An individual resource represents one specific item.
+
+For a products API:
+
+```text
+/products -> Product collection
+/products/1 -> Product with ID 1
+/products/2 -> Product with ID 2
+```
+
+This pattern makes API endpoints predictable.
+
+You can also represent relationships through nested resources.
+
+For example:
+
+```text
+/users/5/orders
+/users/5/orders/12
+/categories/3/products
+```
+
+These endpoints represent orders belonging to a user and products belonging to a category.
+
+However, avoid unnecessarily deep URL nesting. Long resource paths can make APIs harder to understand and maintain.
+
+### URL Naming Conventions
+
+Follow consistent naming conventions when designing endpoints.
+
+**Recommended practices:**
+
+- Use meaningful resource names.
+- Prefer plural nouns for collections.
+- Use lowercase letters.
+- Separate multiple words with hyphens when appropriate.
+- Use path parameters to identify individual resources.
+- Use query parameters for filtering, searching, sorting, and pagination.
+
+Examples:
+
+```http
+GET /products
+GET /products/10
+GET /products?category=electronics
+GET /products?sort=price
+GET /products?page=2&limit=10
+```
+
+A URL should identify the resource or collection being requested, not describe the internal function that handles it.
+
+### Path Parameters vs Query Parameters
+
+Path parameters identify a particular resource.
+
+```http
+GET /products/15
+```
+
+Here, `15` identifies the product.
+
+Query parameters modify how a collection is retrieved.
+
+```http
+GET /products?category=electronics&limit=10
+```
+
+Here, the server returns products matching the requested filters.
+
+In Go, you can retrieve these values using `r.PathValue` and `r.URL.Query`.
+
+For example:
+
+```go
+func getProduct(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	category := r.URL.Query().Get("category")
+
+	fmt.Println("Product ID:", id)
+	fmt.Println("Category:", category)
+}
+```
+
+The route must declare the path parameter for `PathValue` to retrieve it.
+
+---
+
+## 3. Statelessness in REST APIs
+
+Statelessness is one of the fundamental constraints of REST.
+
+It means that the server should not depend on hidden conversational state from previous requests to understand the current request.
+
+Each request must contain the information necessary to process it.
+
+Imagine a customer requests a protected endpoint:
+
+```http
+GET /profile HTTP/1.1
+Authorization: Bearer example-token
+```
+
+The server receives the request, validates the token, identifies the user, and returns the profile.
+
+If the customer sends another request, the necessary authentication information must be provided again.
+
+The server does not rely on remembering which user made the previous request.
+
+### Stateful vs Stateless Communication
+
+Consider a stateful design.
+
+1. A client logs in.
+2. The server remembers the client's session.
+3. The client sends another request without identifying itself.
+4. The server relies on previously stored session information.
+
+Now consider a stateless design.
+
+1. A client logs in and receives an access token.
+2. The client sends a request with its token.
+3. The server validates the token.
+4. The server processes the request.
+
+The second approach makes each request independently understandable.
+
+### Does Statelessness Mean No Database or Session Storage?
+
+No.
+
+Statelessness does not mean your application cannot store information.
+
+Your backend can still use:
+
+- PostgreSQL
+- MySQL
+- MongoDB
+- Redis
+- External services
+- Persistent application data
+
+The important distinction is between application data and hidden client interaction state.
+
+For example, storing a user's shopping cart in a database does not automatically violate REST statelessness.
+
+Similarly, an API can use server-side session storage, but relying on a session to carry conversational state between requests is not strictly stateless REST behavior.
+
+### Authentication and Statelessness
+
+A common approach is token-based authentication.
+
+The client sends an access token with every protected request.
+
+```http
+GET /orders HTTP/1.1
+Authorization: Bearer eyJhbGciOi...
+```
+
+The server validates the token and determines which user is making the request.
+
+Important security considerations include:
+
+- Always use HTTPS in production.
+- Validate tokens on protected endpoints.
+- Apply appropriate token expiration.
+- Never expose secret signing keys.
+- Avoid placing sensitive information inside publicly readable tokens.
+
+Stateless authentication can simplify horizontal scaling because multiple application servers can process requests without sharing an in-memory login session.
+
+---
+
+## 4. HTTP Methods and Their Semantics
+
+HTTP methods describe what the client wants to do with a resource.
+
+REST APIs commonly use five methods:
+
+| Method | Purpose |
+|---|---|
+| GET | Retrieve a resource |
+| POST | Create a resource or trigger processing |
+| PUT | Replace a resource |
+| PATCH | Partially modify a resource |
+| DELETE | Remove a resource |
+
+Choosing the correct method makes your API predictable.
+
+### GET: Retrieve Resources
+
+GET retrieves information without requesting a change to the resource.
+
+Example:
+
+```http
+GET /products
+GET /products/10
+```
+
+A successful request might return:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{
+  "id": 10,
+  "name": "Monitor",
+  "price": 15000
+}
+```
+
+GET should not produce intentional changes to the server's application state.
+
+Reading a product should not decrease inventory or create an order.
+
+### POST: Create Resources
+
+POST submits information for processing.
+
+A common use is creating a new resource.
+
+Example:
+
+```http
+POST /products
+Content-Type: application/json
+
+{
+  "name": "Mouse",
+  "price": 1200
+}
+```
+
+The server validates the input, creates the product, and returns the created resource.
+
+A successful resource creation commonly returns:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json
+```
+
+POST is generally not idempotent.
+
+Sending the same creation request multiple times may create multiple resources.
+
+### PUT: Replace a Resource
+
+PUT is used to create or replace the state of a resource at a known target URI, depending on the API's design.
+
+Example:
+
+```http
+PUT /products/10
+Content-Type: application/json
+
+{
+  "name": "Gaming Monitor",
+  "price": 25000
+}
+```
+
+The server replaces the relevant resource representation with the supplied information.
+
+If the existing resource contains additional fields, those fields may be removed or reset when they are not included in the replacement representation.
+
+A properly designed PUT operation is idempotent.
+
+### PATCH: Partially Update a Resource
+
+PATCH modifies part of an existing resource.
+
+For example, you may want to change only the product price.
+
+```http
+PATCH /products/10
+Content-Type: application/json
+
+{
+  "price": 22000
+}
+```
+
+The product name remains unchanged.
+
+PATCH is not automatically idempotent. Its idempotency depends on the patch operation and API implementation.
+
+For example, setting a price to a fixed value is idempotent. Incrementing a price by a specified amount is not.
+
+### DELETE: Remove a Resource
+
+DELETE requests removal of a resource.
+
+Example:
+
+```http
+DELETE /products/10
+```
+
+A successful operation may return:
+
+```http
+HTTP/1.1 204 No Content
+```
+
+DELETE is defined as idempotent. Repeating the request should have the same intended effect on the resource state.
+
+However, the response does not have to be identical for every repeated request. The first request might return 204, while a later request might return 404.
+
+---
+
+## 5. Safe and Idempotent HTTP Methods
+
+Understanding safe and idempotent methods is essential for designing reliable APIs.
+
+These concepts are related but different.
+
+### What Does Safe Mean?
+
+A safe HTTP method is intended for read-only operations.
+
+It should not request a change to the server's resource state.
+
+The most familiar safe method is GET.
+
+HEAD and OPTIONS are also safe methods.
+
+For example:
+
+```http
+GET /products
+```
+
+This request retrieves products without asking the server to create, update, or delete anything.
+
+A server may still record access logs, update metrics, or perform other incidental internal operations.
+
+Safe does not mean that absolutely nothing happens inside the server. It means the client is not requesting a resource modification.
+
+### What Does Idempotent Mean?
+
+An operation is idempotent when performing it multiple times has the same intended effect on server state as performing it once.
+
+Consider this request:
+
+```http
+PUT /products/10
+Content-Type: application/json
+
+{
+  "name": "Laptop",
+  "price": 80000
+}
+```
+
+Sending it once sets the product to the specified representation.
+
+Sending it five times should leave the product in the same intended state.
+
+That is idempotency.
+
+### Safe and Idempotent Comparison
+
+| Method | Safe | Idempotent |
+|---|---|---|
+| GET | Yes | Yes |
+| HEAD | Yes | Yes |
+| OPTIONS | Yes | Yes |
+| POST | No | No, generally |
+| PUT | No | Yes |
+| PATCH | No | Depends |
+| DELETE | No | Yes |
+
+These properties matter for clients, proxies, retries, and distributed systems.
+
+For example, a client may retry an idempotent request after a temporary network failure without intentionally causing additional resource changes.
+
+However, retrying POST requests requires additional care. An idempotency key is one common technique for preventing duplicate operations such as payments or order creation.
+
+### Practical Example
+
+Suppose an online store receives the following requests.
+
+```http
+GET /products/10
+```
+
+The product is retrieved without changing its state.
+
+```http
+PUT /products/10
+```
+
+The product is replaced with the requested representation.
+
+```http
+DELETE /products/10
+```
+
+The product is removed.
+
+The first operation is safe and idempotent. The other two are not safe, but they are idempotent when correctly implemented.
+
+---
+
+## 6. Representations and JSON
+
+In REST, a resource and its representation are different concepts.
+
+A resource is the underlying information or entity managed by the server.
+
+A representation is the format used to communicate that resource to a client.
+
+JSON is one of the most commonly used representation formats in modern REST APIs.
+
+Other possible formats include XML and plain text.
+
+### Example Product Resource
+
+Imagine the server stores a product internally:
+
+```go
+type Product struct {
+	ID int
+	Name string
+	Price float64
+}
+```
+
+The server can represent that product as JSON:
+
+```json
+{
+  "id": 1,
+  "name": "Laptop",
+  "price": 75000
+}
+```
+
+The JSON representation is what the client receives.
+
+The internal database structure does not need to match the JSON structure exactly.
+
+This separation allows the backend to change its storage implementation without necessarily breaking existing clients.
+
+### Content-Type Header
+
+The `Content-Type` header describes the media type of the response or request body.
+
+For JSON, use:
+
+```http
+Content-Type: application/json
+```
+
+When a client sends JSON, the server can inspect the header to determine the submitted format.
+
+### Accept Header
+
+The `Accept` header tells the server which response formats the client can process.
+
+Example:
+
+```http
+GET /products
+Accept: application/json
+```
+
+For a simple API that supports only JSON, you can document JSON as the expected representation.
+
+### Encoding JSON in Go
+
+Go provides the `encoding/json` package.
+
+You can use `json.Marshal` to convert Go values into JSON bytes.
+
+You can also use `json.NewEncoder` to write JSON directly to an HTTP response.
+
+Example:
+
+**File: `main.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+)
+
+type Product struct {
+	ID int `json:"id"`
+	Name string `json:"name"`
+	Price float64 `json:"price"`
+}
+
+func getProduct(w http.ResponseWriter, r *http.Request) {
+	product := Product{
+		ID: 1,
+		Name: "Laptop",
+		Price: 75000,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+
+	if err := json.NewEncoder(w).Encode(product); err != nil {
+		log.Println("JSON encoding error:", err)
+		return
+	}
+}
 
 func main() {
-	fmt.Println("Hello from REST API Fundamentals")
+	http.HandleFunc("GET /products/1", getProduct)
+
+	log.Println("Server running on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", nil))
 }
 ```
 
-## Next Steps
+Run the application:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying rest api fundamentals to a small project.
+```bash
+go run main.go
+```
+
+Send a request from another terminal:
+
+```bash
+curl -i http://localhost:8080/products/1
+```
+
+Expected response body:
+
+```json
+{
+  "id": 1,
+  "name": "Laptop",
+  "price": 75000
+}
+```
+
+The exact formatting and decimal representation may vary.
+
+The JSON struct tags control the field names in the representation.
+
+Without these tags, Go uses exported Go field names such as `ID`, `Name`, and `Price`.
+
+---
+
+## 7. HTTP Status Codes
+
+HTTP status codes communicate the result of a request.
+
+A REST API should use meaningful status codes rather than returning 200 for every situation.
+
+Status codes are divided into five categories.
+
+| Range | Category | Meaning |
+|---|---|---|
+| 1xx | Informational | Request processing information |
+| 2xx | Success | Request succeeded |
+| 3xx | Redirection | Further action or redirection |
+| 4xx | Client error | Problem with the request |
+| 5xx | Server error | Server failed to process the request |
+
+You do not need to memorize every HTTP status code immediately. Focus on the commonly used ones.
+
+### Common Success Status Codes
+
+**200 OK**
+
+The request succeeded.
+
+Commonly used for GET, PUT, and PATCH responses that include a response representation.
+
+```http
+HTTP/1.1 200 OK
+```
+
+**201 Created**
+
+A new resource was successfully created.
+
+Commonly used after POST.
+
+```http
+HTTP/1.1 201 Created
+Location: /products/15
+```
+
+The Location header can identify the newly created resource.
+
+**202 Accepted**
+
+The server accepted the request for processing, but processing has not necessarily completed.
+
+Useful for asynchronous operations.
+
+**204 No Content**
+
+The request succeeded, but there is no response body.
+
+Commonly used for successful DELETE operations.
+
+### Common Client Error Status Codes
+
+**400 Bad Request**
+
+The request contains invalid input or cannot be processed because of a client-side problem.
+
+Example: malformed JSON.
+
+**401 Unauthorized**
+
+The request lacks valid authentication credentials.
+
+Despite its name, this status generally means the client is not properly authenticated.
+
+**403 Forbidden**
+
+The client is authenticated or otherwise identified, but does not have permission to perform the requested operation.
+
+**404 Not Found**
+
+The requested resource does not exist.
+
+**405 Method Not Allowed**
+
+The resource does not support the requested HTTP method.
+
+For example, requesting DELETE on an endpoint that supports only GET.
+
+**409 Conflict**
+
+The request conflicts with the current resource state.
+
+For example, attempting to create a username that must be unique.
+
+**422 Unprocessable Content**
+
+The server understands the content type and syntax, but cannot process the submitted instructions because of semantic validation errors.
+
+### Common Server Error Status Codes
+
+**500 Internal Server Error**
+
+An unexpected server-side problem occurred.
+
+**502 Bad Gateway**
+
+A gateway or proxy received an invalid response from an upstream server.
+
+**503 Service Unavailable**
+
+The server is temporarily unable to handle requests.
+
+This can happen during maintenance or when the service is overloaded.
+
+### Setting Status Codes in Go
+
+Go provides `http.Error` for sending simple error responses.
+
+You can also use `WriteHeader` to set a status code.
+
+```go
+func exampleHandler(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusCreated)
+	w.Write([]byte("Product created"))
+}
+```
+
+For JSON APIs, you can build a reusable response helper.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+func writeJSON(
+	w http.ResponseWriter,
+	status int,
+	data any,
+) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		return
+	}
+}
+
+func main() {
+	http.HandleFunc("GET /health", func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"status": "healthy",
+		})
+	})
+
+	http.ListenAndServe(":8080", nil)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Request:
+
+```bash
+curl -i http://localhost:8080/health
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"status":"healthy"}
+```
+
+The helper keeps response handling consistent across endpoints.
+
+---
+
+## 8. REST vs RPC-Style APIs
+
+REST and RPC are two different approaches to designing APIs.
+
+RPC stands for Remote Procedure Call.
+
+An RPC-style API exposes operations or functions that clients can invoke remotely.
+
+A REST API organizes interactions around resources and their representations.
+
+### REST Example
+
+Consider an API for managing products.
+
+```http
+GET /products
+GET /products/10
+POST /products
+PUT /products/10
+DELETE /products/10
+```
+
+The URL identifies the resource, and the HTTP method describes the operation.
+
+### RPC Example
+
+An RPC-style API might expose endpoints such as:
+
+```http
+POST /getProducts
+POST /createProduct
+POST /updateProduct
+POST /deleteProduct
+```
+
+Here, the endpoint names describe operations.
+
+This style can be useful when an application has complex business operations that do not naturally fit simple resource CRUD operations.
+
+### Main Differences
+
+| Feature | REST | RPC |
+|---|---|---|
+| Primary concept | Resources | Operations |
+| URL design | Resource-oriented | Action-oriented |
+| Communication | Usually HTTP | HTTP or other protocols |
+| Methods | Uses HTTP semantics | Often invokes named operations |
+| Data | Resource representations | Operation inputs and outputs |
+| Typical use | Web APIs | Service-to-service operations |
+
+Neither approach is universally better.
+
+REST is a strong choice for resource-oriented applications such as online stores, blogs, and user management systems.
+
+RPC can be useful for complex commands and specialized service communication.
+
+You can also combine both approaches.
+
+For example, most operations in an online store might use REST endpoints, while a complex checkout operation might use a dedicated action endpoint.
+
+```http
+POST /orders/checkout
+```
+
+The important thing is consistency and a clear API contract.
+
+---
+
+## 9. Designing a Products API
+
+Now you understand the fundamental concepts. It is time to design a small REST API from beginning to end.
+
+We will build a products API for an online store using Go's standard library.
+
+The API will support:
+
+- Listing all products.
+- Retrieving one product.
+- Creating a product.
+- Replacing a product.
+- Partially updating a product.
+- Deleting a product.
+
+We will use an in-memory slice instead of a database to focus on HTTP and REST fundamentals.
+
+### Step 1: Define the API Contract
+
+Before writing code, decide what endpoints your application needs.
+
+Our API will use these routes:
+
+| Method | Endpoint | Description | Success |
+|---|---|---|---|
+| GET | `/products` | List products | 200 |
+| GET | `/products/{id}` | Get one product | 200 |
+| POST | `/products` | Create product | 201 |
+| PUT | `/products/{id}` | Replace product | 200 |
+| PATCH | `/products/{id}` | Update product fields | 200 |
+| DELETE | `/products/{id}` | Delete product | 204 |
+
+For errors, we will use appropriate status codes such as 400, 404, 405, and 500.
+
+This contract defines how clients interact with our API.
+
+### Step 2: Create the Project
+
+Create a directory:
+
+```bash
+mkdir products-api
+cd products-api
+```
+
+Initialize a Go module:
+
+```bash
+go mod init products-api
+```
+
+Create the main file:
+
+```bash
+touch main.go
+```
+
+Our project structure will initially look like this:
+
+```text
+products-api/
+├── go.mod
+└── main.go
+```
+
+No external dependencies are required.
+
+### Step 3: Define the Product Model
+
+Every product needs an ID, name, and price.
+
+We can represent a product using a Go struct.
+
+**File: `main.go`**
+
+```go
+package main
+
+type Product struct {
+	ID int `json:"id"`
+	Name string `json:"name"`
+	Price float64 `json:"price"`
+}
+```
+
+The JSON tags define how fields appear in API responses.
+
+For example, `ID` becomes `id`.
+
+In a real application, you might also include description, category, inventory, timestamps, and other fields.
+
+### Step 4: Create an In-Memory Product Collection
+
+We need somewhere to store products while the application is running.
+
+For this lesson, use a slice.
+
+```go
+var products = []Product{
+	{
+		ID: 1,
+		Name: "Laptop",
+		Price: 75000,
+	},
+	{
+		ID: 2,
+		Name: "Keyboard",
+		Price: 2500,
+	},
+	{
+		ID: 3,
+		Name: "Mouse",
+		Price: 1200,
+	},
+}
+
+var nextID = 4
+```
+
+The slice contains three initial products.
+
+The `nextID` variable provides the next available product ID.
+
+Remember that in-memory data disappears when the server stops. We will use a database in a later lesson.
+
+### Step 5: Create a JSON Response Helper
+
+Instead of writing JSON response logic in every handler, create a reusable helper.
+
+```go
+func writeJSON(
+	w http.ResponseWriter,
+	status int,
+	data any,
+) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		log.Println("JSON encoding error:", err)
+	}
+}
+```
+
+This helper performs three operations:
+
+1. Sets the response content type.
+2. Sets the HTTP status code.
+3. Encodes the provided Go value as JSON.
+
+It accepts `any`, which allows us to return structs, slices, maps, and other JSON-compatible values.
+
+One important detail: once response headers or body data have been written, you cannot reliably change the response into a different error response. In production, prepare data before committing the response whenever practical.
+
+### Step 6: Implement GET /products
+
+The first endpoint retrieves all products.
+
+```go
+func listProducts(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, products)
+}
+```
+
+The handler returns the entire product slice.
+
+Example request:
+
+```bash
+curl -i http://localhost:8080/products
+```
+
+Expected response body:
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Laptop",
+    "price": 75000
+  },
+  {
+    "id": 2,
+    "name": "Keyboard",
+    "price": 2500
+  },
+  {
+    "id": 3,
+    "name": "Mouse",
+    "price": 1200
+  }
+]
+```
+
+The actual response contains the products currently stored in memory.
+
+### Step 7: Find a Product by ID
+
+We need a reusable function to find a product.
+
+```go
+func findProduct(id int) (int, bool) {
+	for i, product := range products {
+		if product.ID == id {
+			return i, true
+		}
+	}
+
+	return -1, false
+}
+```
+
+The function returns the slice index and a boolean indicating whether the product exists.
+
+This allows other handlers to retrieve or modify the correct product.
+
+### Step 8: Implement GET /products/`{id}`
+
+Go's `net/http` package supports method-aware routing and path parameters.
+
+We can register a route like this:
+
+```go
+http.HandleFunc("GET /products/{id}", getProduct)
+```
+
+Inside the handler, retrieve the path parameter using `r.PathValue`.
+
+```go
+func getProduct(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid product ID",
+		})
+		return
+	}
+
+	index, found := findProduct(id)
+
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "Product not found",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, products[index])
+}
+```
+
+The handler first converts the URL parameter into an integer.
+
+If the ID is invalid, it returns 400.
+
+If the ID is valid but the product does not exist, it returns 404.
+
+Otherwise, it returns the requested product.
+
+Test it:
+
+```bash
+curl -i http://localhost:8080/products/1
+```
+
+Expected response:
+
+```json
+{
+  "id": 1,
+  "name": "Laptop",
+  "price": 75000
+}
+```
+
+### Step 9: Implement POST /products
+
+The next operation creates a product.
+
+The client sends a JSON representation containing the product information.
+
+Example request:
+
+```http
+POST /products
+Content-Type: application/json
+
+{
+  "name": "Headphones",
+  "price": 3500
+}
+```
+
+We need to decode the request body.
+
+```go
+func createProduct(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Name string `json:"name"`
+		Price float64 `json:"price"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid JSON body",
+		})
+		return
+	}
+
+	if strings.TrimSpace(input.Name) == "" || input.Price <= 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": "Name and positive price are required",
+		})
+		return
+	}
+
+	product := Product{
+		ID: nextID,
+		Name: strings.TrimSpace(input.Name),
+		Price: input.Price,
+	}
+
+	nextID++
+
+	products = append(products, product)
+
+	writeJSON(w, http.StatusCreated, product)
+}
+```
+
+The handler performs several steps:
+
+1. Defines the expected input.
+2. Decodes JSON into the input struct.
+3. Validates the submitted values.
+4. Generates a new product ID.
+5. Adds the product to the collection.
+6. Returns the created resource with status 201.
+
+Notice that the client does not control the generated ID.
+
+That responsibility belongs to the server.
+
+Test the endpoint:
+
+```bash
+curl -i -X POST http://localhost:8080/products \
+-H "Content-Type: application/json" \
+-d '{"name":"Headphones","price":3500}'
+```
+
+Expected response body:
+
+```json
+{
+  "id": 4,
+  "name": "Headphones",
+  "price": 3500
+}
+```
+
+### Step 10: Implement PUT /products/`{id}`
+
+PUT replaces an existing product.
+
+The client should submit the complete editable product representation.
+
+```go
+func replaceProduct(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid product ID",
+		})
+		return
+	}
+
+	index, found := findProduct(id)
+
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "Product not found",
+		})
+		return
+	}
+
+	var input struct {
+		Name string `json:"name"`
+		Price float64 `json:"price"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid JSON body",
+		})
+		return
+	}
+
+	input.Name = strings.TrimSpace(input.Name)
+
+	if input.Name == "" || input.Price <= 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": "Name and positive price are required",
+		})
+		return
+	}
+
+	products[index] = Product{
+		ID: id,
+		Name: input.Name,
+		Price: input.Price,
+	}
+
+	writeJSON(w, http.StatusOK, products[index])
+}
+```
+
+The product ID comes from the URL rather than the request body.
+
+This prevents the client from accidentally changing the identity of the resource.
+
+Test:
+
+```bash
+curl -i -X PUT http://localhost:8080/products/1 \
+-H "Content-Type: application/json" \
+-d '{"name":"Business Laptop","price":95000}'
+```
+
+Expected response:
+
+```json
+{
+  "id": 1,
+  "name": "Business Laptop",
+  "price": 95000
+}
+```
+
+The entire editable representation is replaced.
+
+### Step 11: Implement PATCH /products/`{id}`
+
+PATCH updates only the fields supplied by the client.
+
+This requires distinguishing an omitted field from a field containing its zero value.
+
+For example, an omitted price should remain unchanged, while a submitted price of zero should be rejected by validation.
+
+One simple approach is to use pointers.
+
+```go
+func updateProduct(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid product ID",
+		})
+		return
+	}
+
+	index, found := findProduct(id)
+
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "Product not found",
+		})
+		return
+	}
+
+	var input struct {
+		Name *string `json:"name"`
+		Price *float64 `json:"price"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid JSON body",
+		})
+		return
+	}
+
+	if input.Name == nil && input.Price == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "At least one field is required",
+		})
+		return
+	}
+
+	if input.Name != nil {
+		name := strings.TrimSpace(*input.Name)
+
+		if name == "" {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+				"error": "Name cannot be empty",
+			})
+			return
+		}
+
+		products[index].Name = name
+	}
+
+	if input.Price != nil {
+		if *input.Price <= 0 {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+				"error": "Price must be positive",
+			})
+			return
+		}
+
+		products[index].Price = *input.Price
+	}
+
+	writeJSON(w, http.StatusOK, products[index])
+}
+```
+
+The pointer fields allow us to detect whether a JSON property was supplied.
+
+For example:
+
+```json
+{
+  "price": 4000
+}
+```
+
+Only the price changes.
+
+The product name remains unchanged.
+
+Test:
+
+```bash
+curl -i -X PATCH http://localhost:8080/products/1 \
+-H "Content-Type: application/json" \
+-d '{"price":85000}'
+```
+
+Expected response:
+
+```json
+{
+  "id": 1,
+  "name": "Business Laptop",
+  "price": 85000
+}
+```
+
+### Step 12: Implement DELETE /products/`{id}`
+
+The final CRUD operation removes a product.
+
+```go
+func deleteProduct(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid product ID",
+		})
+		return
+	}
+
+	index, found := findProduct(id)
+
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "Product not found",
+		})
+		return
+	}
+
+	products = append(
+		products[:index],
+		products[index+1:]...,
+	)
+
+	w.WriteHeader(http.StatusNoContent)
+}
+```
+
+The handler locates the product and removes it from the slice.
+
+The response uses 204 because no response body is necessary.
+
+Test:
+
+```bash
+curl -i -X DELETE http://localhost:8080/products/1
+```
+
+Expected status:
+
+```http
+HTTP/1.1 204 No Content
+```
+
+### Step 13: Register Routes and Start the Server
+
+We now have all six handlers.
+
+The final step is registering the routes and starting the HTTP server.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+type Product struct {
+	ID int `json:"id"`
+	Name string `json:"name"`
+	Price float64 `json:"price"`
+}
+
+var products = []Product{
+	{ID: 1, Name: "Laptop", Price: 75000},
+	{ID: 2, Name: "Keyboard", Price: 2500},
+	{ID: 3, Name: "Mouse", Price: 1200},
+}
+
+var nextID = 4
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		log.Println("JSON encoding error:", err)
+	}
+}
+
+func findProduct(id int) (int, bool) {
+	for i, product := range products {
+		if product.ID == id {
+			return i, true
+		}
+	}
+
+	return -1, false
+}
+
+func listProducts(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, products)
+}
+
+func getProduct(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid product ID",
+		})
+		return
+	}
+
+	index, found := findProduct(id)
+
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "Product not found",
+		})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, products[index])
+}
+
+func createProduct(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Name string `json:"name"`
+		Price float64 `json:"price"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid JSON body",
+		})
+		return
+	}
+
+	input.Name = strings.TrimSpace(input.Name)
+
+	if input.Name == "" || input.Price <= 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": "Name and positive price are required",
+		})
+		return
+	}
+
+	product := Product{
+		ID: nextID,
+		Name: input.Name,
+		Price: input.Price,
+	}
+
+	nextID++
+	products = append(products, product)
+
+	writeJSON(w, http.StatusCreated, product)
+}
+
+func replaceProduct(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid product ID",
+		})
+		return
+	}
+
+	index, found := findProduct(id)
+
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "Product not found",
+		})
+		return
+	}
+
+	var input struct {
+		Name string `json:"name"`
+		Price float64 `json:"price"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid JSON body",
+		})
+		return
+	}
+
+	input.Name = strings.TrimSpace(input.Name)
+
+	if input.Name == "" || input.Price <= 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": "Name and positive price are required",
+		})
+		return
+	}
+
+	products[index] = Product{
+		ID: id,
+		Name: input.Name,
+		Price: input.Price,
+	}
+
+	writeJSON(w, http.StatusOK, products[index])
+}
+
+func updateProduct(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid product ID",
+		})
+		return
+	}
+
+	index, found := findProduct(id)
+
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "Product not found",
+		})
+		return
+	}
+
+	var input struct {
+		Name *string `json:"name"`
+		Price *float64 `json:"price"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid JSON body",
+		})
+		return
+	}
+
+	if input.Name == nil && input.Price == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "At least one field is required",
+		})
+		return
+	}
+
+	if input.Name != nil {
+		name := strings.TrimSpace(*input.Name)
+
+		if name == "" {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+				"error": "Name cannot be empty",
+			})
+			return
+		}
+
+		products[index].Name = name
+	}
+
+	if input.Price != nil {
+		if *input.Price <= 0 {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+				"error": "Price must be positive",
+			})
+			return
+		}
+
+		products[index].Price = *input.Price
+	}
+
+	writeJSON(w, http.StatusOK, products[index])
+}
+
+func deleteProduct(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	if err != nil || id <= 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid product ID",
+		})
+		return
+	}
+
+	index, found := findProduct(id)
+
+	if !found {
+		writeJSON(w, http.StatusNotFound, map[string]string{
+			"error": "Product not found",
+		})
+		return
+	}
+
+	products = append(products[:index], products[index+1:]...)
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /products", listProducts)
+	mux.HandleFunc("GET /products/{id}", getProduct)
+	mux.HandleFunc("POST /products", createProduct)
+	mux.HandleFunc("PUT /products/{id}", replaceProduct)
+	mux.HandleFunc("PATCH /products/{id}", updateProduct)
+	mux.HandleFunc("DELETE /products/{id}", deleteProduct)
+
+	log.Println("Products API running on http://localhost:8080")
+
+	server := &http.Server{
+		Addr: ":8080",
+		Handler: mux,
+	}
+
+	log.Fatal(server.ListenAndServe())
+}
+```
+
+Run the application:
+
+```bash
+go run main.go
+```
+
+Expected terminal output:
+
+```text
+Products API running on http://localhost:8080
+```
+
+The server is now listening on port 8080.
+
+### Step 14: Test All Endpoints
+
+You can test the API using curl.
+
+**1. List products**
+
+```bash
+curl http://localhost:8080/products
+```
+
+**2. Get a specific product**
+
+```bash
+curl http://localhost:8080/products/1
+```
+
+**3. Create a product**
+
+```bash
+curl -X POST http://localhost:8080/products \
+-H "Content-Type: application/json" \
+-d '{"name":"Monitor","price":15000}'
+```
+
+**4. Replace a product**
+
+```bash
+curl -X PUT http://localhost:8080/products/1 \
+-H "Content-Type: application/json" \
+-d '{"name":"Updated Laptop","price":90000}'
+```
+
+**5. Update a product**
+
+```bash
+curl -X PATCH http://localhost:8080/products/1 \
+-H "Content-Type: application/json" \
+-d '{"price":95000}'
+```
+
+**6. Delete a product**
+
+```bash
+curl -i -X DELETE http://localhost:8080/products/1
+```
+
+**7. Request a nonexistent product**
+
+```bash
+curl -i http://localhost:8080/products/999
+```
+
+Expected status:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+You now have a working resource-oriented CRUD API using Go's standard library.
+
+### Important Production Limitations
+
+This example is intentionally small. It demonstrates REST fundamentals, not a production-ready backend.
+
+Before deploying an API, consider the following improvements:
+
+- Use PostgreSQL or another persistent database.
+- Add synchronization around shared in-memory data if multiple goroutines access it.
+- Validate request sizes and reject unexpected JSON fields where appropriate.
+- Handle malformed and multiple JSON values carefully.
+- Add authentication and authorization.
+- Implement structured logging.
+- Add request timeouts and graceful shutdown.
+- Add pagination, filtering, and sorting.
+- Write unit and integration tests.
+- Add rate limiting and appropriate security headers.
+- Use proper error handling for response encoding and database operations.
+
+In particular, the in-memory slice in this example is not protected against concurrent access. Go's HTTP server handles requests concurrently, so shared mutable data must be synchronized or replaced with a concurrency-safe storage layer.
+
+---
+
+## 10. Common Mistakes
+
+Beginners often understand how to write HTTP handlers but make mistakes when designing the API itself.
+
+Here are some problems to avoid.
+
+### Mistake 1: Using Verbs in Every URL
+
+Poor design:
+
+```http
+GET /getAllProducts
+POST /createNewProduct
+POST /deleteProduct/10
+```
+
+Better design:
+
+```http
+GET /products
+POST /products
+DELETE /products/10
+```
+
+Use resource-oriented URLs and let HTTP methods describe the operation.
+
+### Mistake 2: Returning 200 for Every Response
+
+Returning 200 for missing resources, invalid input, and server errors makes it difficult for clients to understand what happened.
+
+Use appropriate status codes.
+
+For example:
+
+- 200 for successful retrieval.
+- 201 for resource creation.
+- 204 for successful deletion without a response body.
+- 400 for malformed requests.
+- 404 for missing resources.
+- 500 for unexpected server failures.
+
+### Mistake 3: Using GET to Modify Data
+
+Never design a GET endpoint that intentionally creates, updates, or deletes resources.
+
+For example:
+
+```http
+GET /products/delete/10
+```
+
+This violates GET's safe semantics.
+
+It can also cause problems with caching, browser prefetching, and automated HTTP clients.
+
+Use DELETE instead.
+
+### Mistake 4: Returning Database Models Directly
+
+Your internal database model does not always need to be your public API representation.
+
+Exposing database models directly can accidentally reveal sensitive fields or couple your API contract to your database structure.
+
+Use dedicated response structs when necessary.
+
+### Mistake 5: Ignoring Request Validation
+
+Never assume that clients will send valid information.
+
+A client can submit:
+
+```json
+{
+  "name": "",
+  "price": -500
+}
+```
+
+Validate user input before storing or processing it.
+
+Validation should cover required fields, data types, acceptable ranges, and business rules.
+
+### Mistake 6: Confusing PUT and PATCH
+
+PUT generally replaces a resource representation.
+
+PATCH applies partial modifications.
+
+Using them interchangeably can create unexpected behavior for clients.
+
+Document exactly how each method works.
+
+### Mistake 7: Forgetting Statelessness
+
+Do not assume that the server automatically remembers which user made the previous request.
+
+Send the required authentication information with each protected request.
+
+### Mistake 8: Ignoring Content-Type
+
+When returning JSON, set:
+
+```http
+Content-Type: application/json
+```
+
+When accepting JSON, validate that the incoming content type is supported.
+
+This makes communication between clients and servers more predictable.
+
+### Mistake 9: Assuming PATCH Is Always Idempotent
+
+PATCH does not automatically guarantee idempotency.
+
+A patch that sets a price to a fixed value may be idempotent.
+
+A patch that increases a price by a fixed amount may not be.
+
+Consider the operation's actual behavior before deciding whether clients can safely retry it.
+
+### Mistake 10: Forgetting Concurrency
+
+Go's HTTP server can process multiple requests simultaneously.
+
+If several handlers modify a shared slice or map, concurrent access can cause data races.
+
+Use synchronization or a suitable storage abstraction.
+
+---
+
+## 11. Practice Exercises
+
+The best way to understand REST API design is to build something yourself.
+
+Complete these exercises without immediately looking at the solutions.
+
+### Exercise 1: Design a Users API
+
+Design a REST API for managing users.
+
+Your user resource should contain:
+
+- ID
+- Name
+- Email
+- Age
+
+Create endpoints for:
+
+- Listing all users.
+- Retrieving one user.
+- Creating a user.
+- Updating a user.
+- Deleting a user.
+
+**Requirements:**
+
+1. Use resource-oriented URLs.
+2. Choose appropriate HTTP methods.
+3. Identify suitable success status codes.
+4. Identify suitable error status codes.
+5. Explain whether each method is safe or idempotent.
+
+### Exercise 2: Add Product Search
+
+Extend the products API with search and filtering.
+
+Support these requests:
+
+```http
+GET /products?search=laptop
+GET /products?minPrice=1000
+GET /products?maxPrice=5000
+GET /products?search=mouse&minPrice=500
+```
+
+**Requirements:**
+
+1. Retrieve query parameters using `r.URL.Query()`.
+2. Filter products based on the submitted values.
+3. Handle invalid numeric prices.
+4. Return matching products as JSON.
+5. Return an empty JSON array when no products match.
+
+Do not change the existing GET endpoint's resource identity.
+
+### Exercise 3: Improve API Error Responses
+
+Create a consistent error response format.
+
+Instead of returning different error structures, use a common representation.
+
+For example:
+
+```json
+{
+  "error": {
+    "code": "PRODUCT_NOT_FOUND",
+    "message": "The requested product does not exist"
+  }
+}
+```
+
+**Requirements:**
+
+1. Create an error response struct.
+2. Write a reusable JSON error helper.
+3. Handle invalid IDs.
+4. Handle missing products.
+5. Handle malformed JSON.
+6. Return appropriate HTTP status codes.
+
+### Solutions
+
+Try solving the exercises yourself before reading these examples.
+
+#### Solution 1: Users API Design
+
+A reasonable REST API design would be:
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/users` | List users |
+| GET | `/users/{id}` | Retrieve one user |
+| POST | `/users` | Create user |
+| PUT | `/users/{id}` | Replace user |
+| PATCH | `/users/{id}` | Partially update user |
+| DELETE | `/users/{id}` | Delete user |
+
+A user model could look like this:
+
+```go
+type User struct {
+	ID int `json:"id"`
+	Name string `json:"name"`
+	Email string `json:"email"`
+	Age int `json:"age"`
+}
+```
+
+The methods have these properties:
+
+- GET: Safe and idempotent.
+- POST: Not safe and generally not idempotent.
+- PUT: Not safe but idempotent.
+- PATCH: Not safe and potentially idempotent.
+- DELETE: Not safe but idempotent.
+
+A successful creation should return 201. A successful retrieval or replacement can return 200, while deletion can return 204.
+
+#### Solution 2: Product Search
+
+First, retrieve the query parameters.
+
+```go
+query := r.URL.Query()
+
+search := strings.ToLower(query.Get("search"))
+minPrice := query.Get("minPrice")
+maxPrice := query.Get("maxPrice")
+```
+
+Convert the numeric filters.
+
+```go
+var min, max float64
+
+if minPrice != "" {
+	value, err := strconv.ParseFloat(minPrice, 64)
+
+	if err != nil || value < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid minimum price",
+		})
+		return
+	}
+
+	min = value
+}
+
+if maxPrice != "" {
+	value, err := strconv.ParseFloat(maxPrice, 64)
+
+	if err != nil || value < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "Invalid maximum price",
+		})
+		return
+	}
+
+	max = value
+}
+
+if minPrice != "" && maxPrice != "" && min > max {
+	writeJSON(w, http.StatusBadRequest, map[string]string{
+		"error": "Minimum price cannot exceed maximum price",
+	})
+	return
+}
+```
+
+Filter the products.
+
+```go
+func searchProducts(
+	search string,
+	min float64,
+	max float64,
+	hasMin bool,
+	hasMax bool,
+) []Product {
+	result := make([]Product, 0)
+
+	for _, product := range products {
+		if search != "" &&
+			!strings.Contains(
+				strings.ToLower(product.Name),
+				search,
+			) {
+			continue
+		}
+
+		if hasMin && product.Price < min {
+			continue
+		}
+
+		if hasMax && product.Price > max {
+			continue
+		}
+
+		result = append(result, product)
+	}
+
+	return result
+}
+```
+
+Return the matching products:
+
+```go
+writeJSON(w, http.StatusOK, result)
+```
+
+The result is an empty JSON array when no products match because the result slice is initialized with `make`.
+
+#### Solution 3: Consistent Error Responses
+
+Define a reusable error structure.
+
+```go
+type APIError struct {
+	Error ErrorDetail `json:"error"`
+}
+
+type ErrorDetail struct {
+	Code string `json:"code"`
+	Message string `json:"message"`
+}
+```
+
+Create a helper.
+
+```go
+func writeError(
+	w http.ResponseWriter,
+	status int,
+	code string,
+	message string,
+) {
+	response := APIError{
+		Error: ErrorDetail{
+			Code: code,
+			Message: message,
+		},
+	}
+
+	writeJSON(w, status, response)
+}
+```
+
+Use it inside your handlers.
+
+For example:
+
+```go
+writeError(
+	w,
+	http.StatusNotFound,
+	"PRODUCT_NOT_FOUND",
+	"The requested product does not exist",
+)
+```
+
+Expected response:
+
+```json
+{
+  "error": {
+    "code": "PRODUCT_NOT_FOUND",
+    "message": "The requested product does not exist"
+  }
+}
+```
+
+This approach gives your frontend a consistent structure for handling API errors.
+
+---
+
+## Summary
+
+- REST stands for Representational State Transfer and is an architectural style for designing network-based applications.
+- REST APIs organize application functionality around resources rather than individual action names.
+- Resource-oriented URLs use nouns such as `/products`, `/users`, and `/orders`.
+- Path parameters identify individual resources, while query parameters support filtering, searching, sorting, and pagination.
+- Statelessness means each request contains the information necessary for the server to process it independently.
+- GET retrieves resources, POST submits information for processing, PUT replaces resources, PATCH applies partial modifications, and DELETE removes resources.
+- Safe methods do not request resource modifications, while idempotent methods produce the same intended server state when repeated.
+- JSON is a common representation format for exchanging resource information between clients and servers.
+- HTTP status codes communicate whether requests succeeded, failed, or require further action.
+- REST organizes interactions around resources, while RPC organizes them around remotely invoked operations.
+- Go's `net/http` package provides the tools needed to build REST APIs without external dependencies.
+- The `encoding/json` package handles JSON encoding and decoding.
+- A well-designed REST API should have predictable URLs, correct HTTP semantics, input validation, consistent responses, and meaningful status codes.
+- In-memory storage is useful for learning, but real applications need persistent storage and safe concurrent access.
+- Building a REST API requires more than writing handlers. You must also consider API contracts, validation, security, error handling, and maintainability.
+
+**Next lesson:** Learn how to structure a Go REST API project using handlers, services, repositories, and reusable packages.

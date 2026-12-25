@@ -1,36 +1,1644 @@
 ---
 title: "HTTP Status Codes"
-description: "Learn about http status codes in Go."
 order: 6
 section: "Go - REST API Development"
-slug: "http-status-codes"
+description: "Learn how to choose and return appropriate HTTP status codes in Go REST APIs using the net/http package."
 ---
 
-## Overview
+Imagine ordering food at a restaurant. The waiter might tell you that your order was accepted, that it is still being prepared, or that the restaurant cannot fulfill it. Each response communicates a different outcome.
 
-HTTP Status Codes fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+HTTP status codes work the same way. When a client sends a request to your Go REST API, the server returns a status code to explain what happened. Choosing the right code helps clients understand whether a request succeeded, needs another action, contains invalid data, or failed because of a server problem.
 
-## Key Concepts
+In Go, the `net/http` package provides named constants for common HTTP status codes. You can use these constants with `http.ResponseWriter` to communicate the result of an API request.
 
-- Understand the core idea behind http status codes.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Understanding HTTP Status Code Families
+
+An HTTP response contains a status code, response headers, and optionally a response body.
+
+The status code is a three-digit number. Its first digit identifies the general category of the response.
+
+### The five status code families
+
+| Family | Meaning | Typical use |
+|---|---|---|
+| 1xx | Informational | The request is still being processed at the protocol level. |
+| 2xx | Successful | The request was successfully received and handled. |
+| 3xx | Redirection | The client needs to use another URL or follow a redirect. |
+| 4xx | Client error | Something about the request prevents it from being fulfilled. |
+| 5xx | Server error | The server or an upstream service could not complete the request. |
+
+Most REST API development focuses on the 2xx, 3xx, 4xx, and 5xx families.
+
+### How clients use status codes
+
+A client does not need to understand your server's internal implementation. It can make decisions based on the response status.
+
+For example:
+
+- A `200 OK` response tells the client that the request succeeded.
+- A `201 Created` response tells the client that a resource was created.
+- A `400 Bad Request` response indicates that the request needs correction.
+- A `401 Unauthorized` response indicates that valid authentication is missing.
+- A `500 Internal Server Error` response indicates an unexpected server failure.
+
+Status codes are part of your API contract. Choose them consistently so clients can handle responses predictably.
+
+---
+
+## 2. The 2xx Family: Successful Responses
+
+The 2xx family indicates that the server successfully received and processed the request, or accepted it for processing.
+
+REST APIs commonly use `200`, `201`, `202`, and `204`.
+
+### 200 OK
+
+Use `200 OK` when a request succeeds and the response contains a representation of the result.
+
+Common examples include:
+
+- Fetching a user.
+- Listing products.
+- Updating a resource and returning its updated representation.
+- Successfully processing an action that returns a result.
+
+Example response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{
+  "id": 42,
+  "name": "Siam"
+}
+```
+
+In Go, use `http.StatusOK`.
+
+```go
+w.WriteHeader(http.StatusOK)
+```
+
+You can also write a response body without calling `WriteHeader`. Go automatically sends `200 OK` when the first body write occurs.
+
+### 201 Created
+
+Use `201 Created` when a request successfully creates a new resource.
+
+A common example is creating a user through a `POST` request.
+
+A useful `201 Created` response includes:
+
+- The new resource's representation in the response body.
+- A `Location` header identifying the newly created resource.
+
+Example:
+
+```http
+HTTP/1.1 201 Created
+Location: /users/42
+Content-Type: application/json
+
+{
+  "id": 42,
+  "name": "Siam"
+}
+```
+
+The `Location` header gives clients a URL they can use to retrieve the created resource.
+
+In Go:
+
+```go
+w.Header().Set("Location", "/users/42")
+w.WriteHeader(http.StatusCreated)
+```
+
+Set the header before calling `WriteHeader`.
+
+### 202 Accepted
+
+Use `202 Accepted` when the server has accepted a request for processing but has not completed the operation yet.
+
+This is useful for asynchronous tasks such as:
+
+- Generating a large report.
+- Processing a video.
+- Sending a batch of notifications.
+- Importing a large dataset.
+
+Example:
+
+```http
+HTTP/1.1 202 Accepted
+Content-Type: application/json
+
+{
+  "message": "Your report is being generated",
+  "jobId": "job-123"
+}
+```
+
+A `202 Accepted` response does not guarantee that the operation will eventually succeed. It only confirms that the server accepted the request for processing.
+
+Your API can provide a separate job-status endpoint so clients can check progress.
+
+### 204 No Content
+
+Use `204 No Content` when a request succeeds but there is no response body to return.
+
+Common examples include:
+
+- Deleting a resource.
+- Updating a resource when the client does not need the updated representation.
+- Successfully processing an operation that produces no response data.
+
+Example:
+
+```http
+HTTP/1.1 204 No Content
+```
+
+In Go:
+
+```go
+w.WriteHeader(http.StatusNoContent)
+```
+
+Do not write a JSON response body after returning `204 No Content`. The response is intended to contain no content.
+
+### Choosing between 200, 201, 202, and 204
+
+| Code | When to use it |
+|---|---|
+| 200 | The operation succeeded and returns a result. |
+| 201 | The operation created a resource. |
+| 202 | The operation was accepted but is not finished. |
+| 204 | The operation succeeded and returns no body. |
+
+A useful rule is to describe what actually happened rather than choosing a status code based only on the HTTP method.
+
+---
+
+## 3. The 3xx Family: Redirection
+
+The 3xx family tells the client that the requested resource is available through another URL or that the client needs to take another step.
+
+Redirection is more common in browsers and website routing than in ordinary REST API responses.
+
+### 301 Moved Permanently
+
+Use `301 Moved Permanently` when a resource has permanently moved to another URL.
+
+For example, an API endpoint might have been moved from an old path to a new path.
+
+```http
+HTTP/1.1 301 Moved Permanently
+Location: /api/v2/users
+```
+
+The `Location` header identifies the new URL.
+
+Be careful when using `301` for API endpoints. Some clients may change a `POST` request into a `GET` request when following certain redirects.
+
+### 308 Permanent Redirect
+
+`308 Permanent Redirect` also indicates that a resource has permanently moved.
+
+Unlike `301`, it preserves the original HTTP method and request body when the client follows the redirect.
+
+For example, a `POST` request remains a `POST` request.
+
+```http
+HTTP/1.1 308 Permanent Redirect
+Location: /api/v2/users
+```
+
+Use `308` when preserving the original method and body is important.
+
+### Other redirect codes
+
+You may also encounter:
+
+- `302 Found`: A temporary redirect that can involve changing the request method when followed.
+- `307 Temporary Redirect`: A temporary redirect that preserves the original method and body.
+
+For most REST API designs, avoid unnecessary redirects. It is usually clearer to expose the correct endpoint directly.
+
+---
+
+## 4. The 4xx Family: Client Errors
+
+The 4xx family indicates that the server cannot fulfill a request because of something related to the request or the client's permissions.
+
+These responses do not necessarily mean the client made a programming mistake. The client may need to authenticate, change its request, or wait before trying again.
+
+### 400 Bad Request
+
+Use `400 Bad Request` when the server cannot process a request because its syntax or basic structure is invalid.
+
+Examples include:
+
+- Malformed JSON.
+- Missing required request parameters.
+- Invalid query parameter formats.
+- Invalid values that prevent the request from being interpreted correctly.
+
+Example:
+
+```http
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{
+  "error": "Invalid JSON request"
+}
+```
+
+In Go, use:
+
+```go
+http.StatusBadRequest
+```
+
+A `400` response should help the client understand what needs to be corrected without exposing internal implementation details.
+
+### 401 Unauthorized
+
+Use `401 Unauthorized` when the request lacks valid authentication credentials.
+
+Examples include:
+
+- No authentication token was provided.
+- An access token is invalid.
+- An access token has expired.
+- Authentication credentials cannot be verified.
+
+Example:
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer
+Content-Type: application/json
+
+{
+  "error": "Authentication required"
+}
+```
+
+The `WWW-Authenticate` header communicates the authentication scheme the server expects.
+
+In Go:
+
+```go
+w.Header().Set("WWW-Authenticate", "Bearer")
+w.WriteHeader(http.StatusUnauthorized)
+```
+
+Despite its name, `401` means the client is not successfully authenticated. It is not the status code for every access-related problem.
+
+### 403 Forbidden
+
+Use `403 Forbidden` when the server understands the request but refuses to authorize it.
+
+The client may already be authenticated, but it does not have permission to perform the requested action.
+
+For example:
+
+- A normal user attempts to access an admin-only endpoint.
+- A user tries to delete another user's resource.
+- An account does not have permission to perform a particular operation.
+
+Example:
+
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/json
+
+{
+  "error": "You do not have permission to access this resource"
+}
+```
+
+In Go:
+
+```go
+http.StatusForbidden
+```
+
+### 401 vs 403
+
+These two codes are easy to confuse.
+
+| Code | Meaning | Example |
+|---|---|---|
+| 401 | Authentication is missing or invalid. | The user sends an expired token. |
+| 403 | The user is authenticated but lacks permission. | A regular user accesses an admin endpoint. |
+
+Remember:
+
+- `401`: The server cannot establish who you are.
+- `403`: The server knows who you are but refuses the action.
+
+For privacy reasons, some APIs may return `404` instead of `403` when revealing that a protected resource exists would expose sensitive information.
+
+### 404 Not Found
+
+Use `404 Not Found` when the requested resource does not exist or the server does not want to reveal its existence.
+
+Examples include:
+
+- A user ID does not exist.
+- A product was deleted.
+- A requested API resource cannot be found.
+
+Example:
+
+```http
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+
+{
+  "error": "User not found"
+}
+```
+
+In Go:
+
+```go
+http.StatusNotFound
+```
+
+A `404` response should not expose database queries, file paths, or internal server information.
+
+### 405 Method Not Allowed
+
+Use `405 Method Not Allowed` when the server recognizes the requested resource but does not support the HTTP method used for that resource.
+
+For example, an endpoint might support `GET` but not `DELETE`.
+
+A `405` response should include the `Allow` header. It tells the client which methods are supported.
+
+Example:
+
+```http
+HTTP/1.1 405 Method Not Allowed
+Allow: GET, HEAD
+Content-Type: application/json
+
+{
+  "error": "Method not allowed"
+}
+```
+
+In Go:
+
+```go
+w.Header().Set("Allow", "GET, HEAD")
+w.WriteHeader(http.StatusMethodNotAllowed)
+```
+
+Do not confuse `405` with `404`:
+
+- `404`: The requested resource was not found.
+- `405`: The resource exists, but the requested method is not supported.
+
+### 409 Conflict
+
+Use `409 Conflict` when a request conflicts with the current state of a resource.
+
+Examples include:
+
+- Registering an email address that is already in use.
+- Updating a resource using an outdated version.
+- Attempting to create a record that violates a business-level uniqueness rule.
+- Performing an operation that conflicts with the resource's current state.
+
+Example:
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json
+
+{
+  "error": "An account with this email already exists"
+}
+```
+
+In Go:
+
+```go
+http.StatusConflict
+```
+
+A `409` response is useful when the client can resolve the conflict and try again.
+
+### 413 Content Too Large
+
+Use `413 Content Too Large` when the request body is larger than the server is willing or able to process.
+
+Examples include:
+
+- Uploading a file that exceeds the allowed size.
+- Sending an oversized JSON document.
+- Submitting a request with too much data.
+
+Example:
+
+```http
+HTTP/1.1 413 Content Too Large
+Content-Type: application/json
+
+{
+  "error": "Request body exceeds the allowed size"
+}
+```
+
+In Go:
+
+```go
+http.StatusRequestEntityTooLarge
+```
+
+The Go constant retains the older `RequestEntityTooLarge` name, even though the HTTP status reason phrase is now commonly written as Content Too Large.
+
+### 415 Unsupported Media Type
+
+Use `415 Unsupported Media Type` when the server does not support the format of the request body.
+
+For example, an endpoint expects JSON but receives XML or plain text.
+
+Example:
+
+```http
+HTTP/1.1 415 Unsupported Media Type
+Content-Type: application/json
+
+{
+  "error": "Content-Type must be application/json"
+}
+```
+
+In Go:
+
+```go
+http.StatusUnsupportedMediaType
+```
+
+Check the request's `Content-Type` header when an endpoint requires a specific format.
+
+### 422 Unprocessable Content
+
+Use `422 Unprocessable Content` when the request is syntactically valid but contains data that fails validation or cannot be processed according to the application's rules.
+
+For example, the client sends valid JSON:
+
+```json
+{
+  "email": "not-an-email",
+  "age": -5
+}
+```
+
+The JSON is valid, but the values are not acceptable.
+
+Example response:
+
+```http
+HTTP/1.1 422 Unprocessable Content
+Content-Type: application/json
+
+{
+  "error": "Validation failed",
+  "details": {
+    "email": "Invalid email address",
+    "age": "Age must be greater than zero"
+  }
+}
+```
+
+In Go:
+
+```go
+http.StatusUnprocessableEntity
+```
+
+A common API convention is:
+
+- `400` for malformed requests or invalid request structure.
+- `422` for well-formed requests that fail application-level validation.
+
+This distinction is a design choice, not a universal requirement. Some APIs use `400` for both situations. Choose a convention and apply it consistently.
+
+### 429 Too Many Requests
+
+Use `429 Too Many Requests` when a client sends more requests than the server allows within a particular period.
+
+This is commonly used for rate limiting.
+
+For example, an API might limit how many requests a user can make within a minute.
+
+Example:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 60
+Content-Type: application/json
+
+{
+  "error": "Too many requests. Try again later."
+}
+```
+
+The `Retry-After` header tells the client when it can retry.
+
+Its value can be a number of seconds or an HTTP date.
+
+In Go:
+
+```go
+w.Header().Set("Retry-After", "60")
+w.WriteHeader(http.StatusTooManyRequests)
+```
+
+Do not return `429` for every slow or failed request. It specifically indicates that the client has exceeded a request limit.
+
+---
+
+## 5. The 5xx Family: Server Errors
+
+The 5xx family indicates that the server failed to fulfill a request even though the request itself may be valid.
+
+These errors usually require attention from the API developer or infrastructure team.
+
+### 500 Internal Server Error
+
+Use `500 Internal Server Error` when an unexpected condition prevents the server from completing a request.
+
+Examples include:
+
+- An unhandled application error.
+- An unexpected database failure.
+- A panic that is recovered by the server.
+- An internal operation failing unexpectedly.
+
+Example:
+
+```http
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+
+{
+  "error": "An unexpected server error occurred"
+}
+```
+
+In Go:
+
+```go
+http.StatusInternalServerError
+```
+
+Never expose stack traces, database credentials, SQL queries, or other sensitive internal details in a production API response.
+
+Log the actual error on the server and return a safe message to the client.
+
+### 502 Bad Gateway
+
+Use `502 Bad Gateway` when your server is acting as a gateway or proxy and receives an invalid response from an upstream server.
+
+For example, your Go API might call another service to retrieve payment information, but that service returns an unusable response.
+
+```http
+HTTP/1.1 502 Bad Gateway
+Content-Type: application/json
+
+{
+  "error": "Invalid response from upstream service"
+}
+```
+
+### 503 Service Unavailable
+
+Use `503 Service Unavailable` when the server is temporarily unable to handle requests.
+
+Common situations include:
+
+- Temporary maintenance.
+- Server overload.
+- Temporary unavailability of a required dependency.
+- A service being intentionally taken offline.
+
+Example:
+
+```http
+HTTP/1.1 503 Service Unavailable
+Retry-After: 120
+Content-Type: application/json
+
+{
+  "error": "Service temporarily unavailable"
+}
+```
+
+The `Retry-After` header can help clients decide when to try again.
+
+### 500 vs 502 vs 503
+
+| Code | Meaning |
+|---|---|
+| 500 | The application encountered an unexpected internal failure. |
+| 502 | An upstream server returned an invalid response to a gateway or proxy. |
+| 503 | The service is temporarily unable to handle requests. |
+
+Choose the status code based on the actual failure rather than using `500` for every problem.
+
+---
+
+## 6. Go's net/http Status Constants
+
+Go provides named constants for standard HTTP status codes through the `net/http` package.
+
+Using constants makes code easier to read and reduces the need to remember numeric values.
+
+### Common status constants
+
+| HTTP status | Go constant |
+|---|---|
+| 200 | http.StatusOK |
+| 201 | http.StatusCreated |
+| 202 | http.StatusAccepted |
+| 204 | http.StatusNoContent |
+| 301 | http.StatusMovedPermanently |
+| 302 | http.StatusFound |
+| 307 | http.StatusTemporaryRedirect |
+| 308 | http.StatusPermanentRedirect |
+| 400 | http.StatusBadRequest |
+| 401 | http.StatusUnauthorized |
+| 403 | http.StatusForbidden |
+| 404 | http.StatusNotFound |
+| 405 | http.StatusMethodNotAllowed |
+| 409 | http.StatusConflict |
+| 413 | http.StatusRequestEntityTooLarge |
+| 415 | http.StatusUnsupportedMediaType |
+| 422 | http.StatusUnprocessableEntity |
+| 429 | http.StatusTooManyRequests |
+| 500 | http.StatusInternalServerError |
+| 502 | http.StatusBadGateway |
+| 503 | http.StatusServiceUnavailable |
+
+You can inspect a status code's reason phrase using `http.StatusText`.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"net/http"
+)
 
 func main() {
-	fmt.Println("Hello from HTTP Status Codes")
+	fmt.Println(http.StatusText(http.StatusOK))
+	fmt.Println(http.StatusText(http.StatusCreated))
+	fmt.Println(http.StatusText(http.StatusNotFound))
+	fmt.Println(http.StatusText(http.StatusInternalServerError))
 }
 ```
 
-## Next Steps
+Save as `main.go`.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying http status codes to a small project.
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+OK
+Created
+Not Found
+Internal Server Error
+```
+
+`http.StatusText` returns the standard reason phrase for a known status code. It returns an empty string when the code is not recognized.
+
+### Why constants are better than numeric values
+
+Compare these two examples:
+
+```go
+w.WriteHeader(404)
+```
+
+```go
+w.WriteHeader(http.StatusNotFound)
+```
+
+Both return the same status code. However, the named constant communicates the meaning immediately.
+
+Prefer `net/http` constants throughout your API code.
+
+---
+
+## 7. Writing HTTP Status Codes Correctly
+
+In Go, an HTTP handler receives an `http.ResponseWriter`. You use it to write response headers, status codes, and response bodies.
+
+The order of these operations matters.
+
+### Write headers before the status code
+
+Use `w.Header()` to set response headers.
+
+Use `w.WriteHeader()` to send the HTTP status code.
+
+Example:
+
+```go
+w.Header().Set("Content-Type", "application/json")
+w.Header().Set("Location", "/users/42")
+w.WriteHeader(http.StatusCreated)
+```
+
+Headers must be configured before the response is committed.
+
+Once `WriteHeader` sends the status, changing headers afterward will not update the response already sent to the client.
+
+### WriteHeader should be called only once
+
+The first call to `WriteHeader` determines the response status.
+
+Additional calls do not replace the original status.
+
+```go
+w.WriteHeader(http.StatusCreated)
+w.WriteHeader(http.StatusNotFound)
+```
+
+The client receives the first status, `201 Created`. The second call does not change it.
+
+Avoid calling `WriteHeader` multiple times in a handler.
+
+### What happens when you do not call WriteHeader?
+
+If your handler writes a response body without calling `WriteHeader`, Go automatically sends `200 OK`.
+
+```go
+func helloHandler(w http.ResponseWriter, r *http.Request) {
+	w.Write([]byte("Hello, Go!"))
+}
+```
+
+The response status is automatically `200 OK`.
+
+You can also explicitly write the success status:
+
+```go
+func helloHandler(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Hello, Go!"))
+}
+```
+
+Both approaches produce a successful response.
+
+For non-default statuses, call `WriteHeader` before writing the body.
+
+### WriteHeader and response commitment
+
+A response becomes committed when the status and headers are sent.
+
+This generally happens when:
+
+- You call `WriteHeader`.
+- You write the first response body bytes.
+- You flush the response.
+
+After commitment, you cannot change the status or ordinary response headers.
+
+This is why you should complete validation and determine the response status before writing anything to the response.
+
+---
+
+## 8. Building a REST API With Appropriate Status Codes
+
+Let's build a small Go API that demonstrates several common status codes.
+
+The example will support:
+
+- `GET /users`: List users.
+- `GET /users/{id}`: Retrieve a user.
+- `POST /users`: Create a user.
+- Unsupported methods: Return `405 Method Not Allowed`.
+
+The example uses only Go's standard library.
+
+### Project structure
+
+```text
+http-status-demo/
+├── go.mod
+└── main.go
+```
+
+Create the project:
+
+```bash
+mkdir http-status-demo
+cd http-status-demo
+go mod init http-status-demo
+```
+
+### Complete example
+
+Save the following code in `main.go`.
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+type User struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+type APIError struct {
+	Error string `json:"error"`
+}
+
+var users = []User{
+	{
+		ID:    1,
+		Name:  "Siam",
+		Email: "siam@example.com",
+	},
+}
+
+func writeJSON(
+	w http.ResponseWriter,
+	status int,
+	data any,
+) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if status != http.StatusNoContent {
+		if err := json.NewEncoder(w).Encode(data); err != nil {
+			log.Printf("encode response: %v", err)
+		}
+	}
+}
+
+func writeError(
+	w http.ResponseWriter,
+	status int,
+	message string,
+) {
+	writeJSON(w, status, APIError{
+		Error: message,
+	})
+}
+
+func usersHandler(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		if r.URL.Path == "/users" {
+			writeJSON(w, http.StatusOK, users)
+			return
+		}
+
+		getUserHandler(w, r)
+
+	case http.MethodPost:
+		if r.URL.Path != "/users" {
+			writeError(w, http.StatusNotFound, "Route not found")
+			return
+		}
+
+		createUserHandler(w, r)
+
+	default:
+		w.Header().Set("Allow", "GET, POST")
+		writeError(
+			w,
+			http.StatusMethodNotAllowed,
+			"Method not allowed",
+		)
+	}
+}
+
+func getUserHandler(w http.ResponseWriter, r *http.Request) {
+	idValue := strings.TrimPrefix(r.URL.Path, "/users/")
+
+	if idValue == r.URL.Path || idValue == "" {
+		writeError(w, http.StatusNotFound, "User not found")
+		return
+	}
+
+	id, err := strconv.Atoi(idValue)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "Invalid user ID")
+		return
+	}
+
+	for _, user := range users {
+		if user.ID == id {
+			writeJSON(w, http.StatusOK, user)
+			return
+		}
+	}
+
+	writeError(w, http.StatusNotFound, "User not found")
+}
+
+func createUserHandler(w http.ResponseWriter, r *http.Request) {
+	defer r.Body.Close()
+
+	var input struct {
+		Name  string `json:"name"`
+		Email string `json:"email"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid JSON")
+		return
+	}
+
+	if strings.TrimSpace(input.Name) == "" ||
+		strings.TrimSpace(input.Email) == "" {
+		writeError(
+			w,
+			http.StatusUnprocessableEntity,
+			"Name and email are required",
+		)
+		return
+	}
+
+	for _, user := range users {
+		if user.Email == input.Email {
+			writeError(
+				w,
+				http.StatusConflict,
+				"Email already exists",
+			)
+			return
+		}
+	}
+
+	newUser := User{
+		ID:    len(users) + 1,
+		Name:  input.Name,
+		Email: input.Email,
+	}
+
+	users = append(users, newUser)
+
+	w.Header().Set(
+		"Location",
+		"/users/"+strconv.Itoa(newUser.ID),
+	)
+
+	writeJSON(w, http.StatusCreated, newUser)
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/users", usersHandler)
+	mux.HandleFunc("/users/", usersHandler)
+
+	log.Println("Server running at http://localhost:8080")
+
+	if err := http.ListenAndServe(":8080", mux); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+### Run the server
+
+Start the application:
+
+```bash
+go run .
+```
+
+Expected terminal output:
+
+```text
+Server running at http://localhost:8080
+```
+
+Keep the server running while testing the endpoints.
+
+### Test 1: Retrieve all users
+
+Run:
+
+```bash
+curl -i http://localhost:8080/users
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+[
+  {
+    "id": 1,
+    "name": "Siam",
+    "email": "siam@example.com"
+  }
+]
+```
+
+The API returns `200 OK` because the requested collection exists and the server successfully returns its data.
+
+### Test 2: Retrieve an existing user
+
+Run:
+
+```bash
+curl -i http://localhost:8080/users/1
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{
+  "id": 1,
+  "name": "Siam",
+  "email": "siam@example.com"
+}
+```
+
+### Test 3: Retrieve a user with an invalid ID
+
+Run:
+
+```bash
+curl -i http://localhost:8080/users/abc
+```
+
+Expected response:
+
+```http
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{
+  "error": "Invalid user ID"
+}
+```
+
+The URL contains an ID that cannot be converted into an integer, so the API returns `400 Bad Request`.
+
+### Test 4: Retrieve a user that does not exist
+
+Run:
+
+```bash
+curl -i http://localhost:8080/users/99
+```
+
+Expected response:
+
+```http
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+
+{
+  "error": "User not found"
+}
+```
+
+The ID is valid, but there is no matching user.
+
+### Test 5: Create a user
+
+Run:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Rahim","email":"rahim@example.com"}'
+```
+
+Expected response:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json
+Location: /users/2
+
+{
+  "id": 2,
+  "name": "Rahim",
+  "email": "rahim@example.com"
+}
+```
+
+The server creates the user and returns `201 Created`. The `Location` header identifies the new resource.
+
+### Test 6: Create a user with invalid JSON
+
+Run:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":'
+```
+
+Expected response:
+
+```http
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{
+  "error": "Invalid JSON"
+}
+```
+
+The JSON request body is malformed, so the server cannot decode it.
+
+### Test 7: Create a user with missing fields
+
+Run:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"","email":"new@example.com"}'
+```
+
+Expected response:
+
+```http
+HTTP/1.1 422 Unprocessable Content
+Content-Type: application/json
+
+{
+  "error": "Name and email are required"
+}
+```
+
+The JSON is valid, but the submitted data fails the application's validation rules.
+
+### Test 8: Create a duplicate email address
+
+Run:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Another User","email":"siam@example.com"}'
+```
+
+Expected response:
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json
+
+{
+  "error": "Email already exists"
+}
+```
+
+The email conflicts with an existing user.
+
+### Test 9: Use an unsupported method
+
+Run:
+
+```bash
+curl -i -X DELETE http://localhost:8080/users
+```
+
+Expected response:
+
+```http
+HTTP/1.1 405 Method Not Allowed
+Allow: GET, POST
+Content-Type: application/json
+
+{
+  "error": "Method not allowed"
+}
+```
+
+The endpoint supports `GET` and `POST`, but not `DELETE`.
+
+### Important note about this example
+
+This is a learning example, not a production-ready user service.
+
+It stores users in memory, so data disappears when the server restarts. Its ID generation is also intentionally simple and is not safe for concurrent production use.
+
+A production API should use persistent storage, proper ID generation, request-size limits, stronger input validation, and appropriate concurrency controls.
+
+---
+
+## 9. Choosing Status Codes Consistently
+
+There is no single status code for every possible application error. Your API should define a consistent convention and follow it across endpoints.
+
+A practical decision process makes this easier.
+
+### Start with the request outcome
+
+Ask these questions when writing a handler:
+
+- Did the operation succeed?
+- Was a new resource created?
+- Was the operation accepted but not completed?
+- Is there no response body?
+- Is the request malformed or invalid?
+- Is authentication missing or invalid?
+- Is the client authenticated but not allowed to perform the action?
+- Does the resource exist?
+- Is the requested HTTP method supported?
+- Did the server encounter an unexpected or temporary failure?
+
+The answers help you select the appropriate status code.
+
+### Recommended API conventions
+
+| Situation | Recommended status |
+|---|---|
+| Successful GET request | 200 |
+| Successful update with a response body | 200 |
+| Successful resource creation | 201 |
+| Accepted background task | 202 |
+| Successful deletion without a response body | 204 |
+| Malformed JSON | 400 |
+| Missing or invalid authentication | 401 |
+| Insufficient permissions | 403 |
+| Resource not found | 404 |
+| Unsupported HTTP method | 405 |
+| Duplicate resource or state conflict | 409 |
+| Request body exceeds the limit | 413 |
+| Unsupported request media type | 415 |
+| Valid request structure but failed validation | 422 |
+| Rate limit exceeded | 429 |
+| Unexpected application failure | 500 |
+| Invalid upstream response | 502 |
+| Temporary service unavailability | 503 |
+
+These are practical conventions, not strict rules for every application.
+
+For example, one API might use `400` for all validation failures, while another distinguishes malformed requests from semantically invalid data using `422`.
+
+Both approaches can work. What matters is that clients can predict how your API behaves.
+
+### Keep error response formats consistent
+
+A client should not have to learn a different error structure for every endpoint.
+
+For example, use a consistent JSON format:
+
+```json
+{
+  "error": "Validation failed",
+  "details": {
+    "email": "Invalid email address"
+  }
+}
+```
+
+You can use this general structure for different error statuses while changing the message and details.
+
+The HTTP status code communicates the category of the problem. The response body provides useful application-specific information.
+
+### Do not expose internal errors
+
+Consider a database failure.
+
+An unsafe response might reveal:
+
+```json
+{
+  "error": "pq: password authentication failed for user admin"
+}
+```
+
+A safer production response would be:
+
+```json
+{
+  "error": "An unexpected server error occurred"
+}
+```
+
+The server should log the actual error for debugging while keeping sensitive implementation details out of the public response.
+
+### Status codes are not substitutes for application logic
+
+Returning `403` does not automatically protect an endpoint. Your application must actually verify the user's permissions before performing the operation.
+
+Likewise:
+
+- Returning `401` does not authenticate a user.
+- Returning `404` does not query a database.
+- Returning `409` does not prevent duplicate records.
+- Returning `429` does not implement rate limiting.
+
+Status codes describe the result of your application's logic. They do not replace that logic.
+
+---
+
+## 10. Common Mistakes
+
+### 1. Returning 200 for every response
+
+Some beginners return `200 OK` even when a user does not exist or a request is invalid.
+
+This makes it harder for clients to understand what happened.
+
+**Better approach:** Return the appropriate status code, such as `400`, `404`, or `500`, based on the actual result.
+
+### 2. Confusing 401 and 403
+
+Using `401` for permission failures or `403` for missing authentication creates confusing API behavior.
+
+**Better approach:** Use `401` when authentication is missing or invalid, and `403` when the authenticated client lacks permission.
+
+### 3. Writing headers after WriteHeader
+
+This code is incorrect:
+
+```go
+w.WriteHeader(http.StatusCreated)
+w.Header().Set("Location", "/users/42")
+```
+
+The response has already been committed before the `Location` header is set.
+
+**Better approach:** Set all response headers first, then call `WriteHeader`.
+
+### 4. Calling WriteHeader multiple times
+
+A handler may try to send an error after already writing a successful response.
+
+For example, it might send `200 OK`, encounter a later error, and then attempt to send `500 Internal Server Error`.
+
+The second status cannot replace the first one.
+
+**Better approach:** Complete validation and other operations before committing the response.
+
+### 5. Returning a body with 204 No Content
+
+A `204` response is intended to have no content.
+
+**Better approach:** Send the status and return immediately without writing a JSON response body.
+
+### 6. Forgetting the Allow header with 405
+
+A `405 Method Not Allowed` response should include an `Allow` header describing supported methods.
+
+**Better approach:** Set the `Allow` header before writing the response status.
+
+### 7. Using 500 for every error
+
+Malformed JSON, missing resources, permission failures, and temporary service outages are different problems.
+
+**Better approach:** Use a specific status code that accurately describes the failure.
+
+### 8. Exposing internal error details
+
+Database credentials, stack traces, filesystem paths, and SQL statements should not appear in public API responses.
+
+**Better approach:** Log detailed errors internally and return safe, understandable messages to clients.
+
+### 9. Returning 201 without identifying the created resource
+
+A resource creation endpoint may return `201 Created` without providing a way to locate the new resource.
+
+**Better approach:** When appropriate, include a `Location` header pointing to the newly created resource.
+
+---
+
+## 11. Practice Exercises
+
+Test your understanding by solving these exercises before looking at the solutions.
+
+### Exercise 1: Choose the correct status code
+
+Choose the most appropriate HTTP status code for each situation.
+
+1. A client successfully retrieves a list of products.
+2. A client creates a new product.
+3. A client sends an expired authentication token.
+4. A client tries to access an admin endpoint without permission.
+5. A client requests a product ID that does not exist.
+6. A client submits malformed JSON.
+7. A client attempts to register an email address that already exists.
+8. A client exceeds the API's rate limit.
+9. The API encounters an unexpected database failure.
+10. The server accepts a report-generation request that will finish later.
+
+### Exercise 2: Write a Go handler
+
+Create a handler named `deleteUserHandler`.
+
+Requirements:
+
+- Accept only the `DELETE` method.
+- Return `405 Method Not Allowed` for other methods.
+- Set the `Allow` header to `DELETE`.
+- Return `404 Not Found` when the requested user does not exist.
+- Return `204 No Content` after a successful deletion.
+- Do not write a response body for the successful deletion.
+
+You can use an in-memory slice for this exercise.
+
+### Exercise 3: Fix the incorrect response
+
+Consider this handler:
+
+```go
+func createUserHandler(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusCreated)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Location", "/users/10")
+
+	w.Write([]byte(`{"id":10,"name":"Siam"}`))
+
+	w.WriteHeader(http.StatusInternalServerError)
+}
+```
+
+Identify at least three problems and rewrite the handler so it correctly returns a `201 Created` response.
+
+### Solutions
+
+#### Solution 1: Choose the correct status code
+
+1. `200 OK`
+2. `201 Created`
+3. `401 Unauthorized`
+4. `403 Forbidden`
+5. `404 Not Found`
+6. `400 Bad Request`
+7. `409 Conflict`
+8. `429 Too Many Requests`
+9. `500 Internal Server Error`
+10. `202 Accepted`
+
+#### Solution 2: Write a Go handler
+
+Here is one possible implementation using an in-memory slice:
+
+```go
+package main
+
+import (
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+type User struct {
+	ID   int
+	Name string
+}
+
+var users = []User{
+	{ID: 1, Name: "Siam"},
+	{ID: 2, Name: "Rahim"},
+}
+
+func deleteUserHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		w.Header().Set("Allow", "DELETE")
+		http.Error(
+			w,
+			"Method not allowed",
+			http.StatusMethodNotAllowed,
+		)
+		return
+	}
+
+	idValue := strings.TrimPrefix(r.URL.Path, "/users/")
+
+	id, err := strconv.Atoi(idValue)
+	if err != nil || id <= 0 {
+		http.Error(
+			w,
+			"Invalid user ID",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	for i, user := range users {
+		if user.ID == id {
+			users = append(users[:i], users[i+1:]...)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+
+	http.Error(
+		w,
+		"User not found",
+		http.StatusNotFound,
+	)
+}
+```
+
+The handler checks the HTTP method first, validates the ID, searches for the user, and removes the matching entry.
+
+After a successful deletion, it returns `204 No Content` without writing a body.
+
+#### Solution 3: Fix the incorrect response
+
+The original handler has several problems:
+
+- It calls `WriteHeader` before setting the response headers.
+- It attempts to send another status after the response has already been committed.
+- It does not need the final `500` response because the operation is being treated as successful.
+- It does not check whether writing the response body succeeds.
+
+A corrected version:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type User struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+func createUserHandler(w http.ResponseWriter, r *http.Request) {
+	user := User{
+		ID:   10,
+		Name: "Siam",
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Location", "/users/10")
+	w.WriteHeader(http.StatusCreated)
+
+	if err := json.NewEncoder(w).Encode(user); err != nil {
+		// The response may already be committed.
+		// Log the error rather than attempting another status.
+		return
+	}
+}
+```
+
+The corrected handler sets headers before sending `201 Created`. It writes the JSON representation afterward and does not attempt to change the status.
+
+In a production handler, response encoding should generally be completed before committing the response when possible, so encoding failures can be handled before sending success headers.
+
+---
+
+## Summary
+
+HTTP status codes communicate the outcome of requests to API clients. Choosing them correctly makes your Go REST API easier to understand, test, and maintain.
+
+Key points to remember:
+
+- The 2xx family represents successful requests.
+- Use `200` for successful responses, `201` for created resources, `202` for accepted asynchronous work, and `204` for successful operations without a response body.
+- The 3xx family represents redirects. `301` and `308` indicate permanent redirects, but `308` preserves the original request method and body.
+- The 4xx family represents client-related problems, including invalid requests, authentication failures, missing resources, conflicts, and rate limits.
+- `401` means authentication is missing or invalid; `403` means the client lacks permission.
+- The 5xx family represents server-side failures, including unexpected errors and temporary service unavailability.
+- Use named constants from Go's `net/http` package instead of hardcoding numeric status codes.
+- Set response headers before calling `WriteHeader`.
+- The first `WriteHeader` call determines the response status.
+- Writing a response body without calling `WriteHeader` automatically sends `200 OK`.
+- A `405` response should include an `Allow` header.
+- A `201` response should include a `Location` header when identifying the created resource is useful.
+- A `429` response can include `Retry-After` to guide clients.
+- Keep status codes and JSON error formats consistent across your API.
+- Never expose sensitive internal error details in public responses.
+
+Next: Practice selecting status codes for real API operations, then use these conventions when building your Go REST API endpoints.

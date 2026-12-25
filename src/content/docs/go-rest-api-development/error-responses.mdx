@@ -1,38 +1,2030 @@
 ---
 title: "Error Responses"
-description: "Learn about error responses in Go."
 order: 7
 section: "Go - REST API Development"
-slug: "error-responses"
+description: "Learn how to design consistent, secure, and machine-readable error responses in Go REST APIs."
 ---
 
-Error Responses is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine visiting a hospital and receiving a medical report. A useful report does not simply say that something went wrong. It explains the problem, identifies which part needs attention, and provides enough information for the next step.
 
-## Overview
+API error responses should work the same way. When a client sends an invalid request or encounters a problem, your API should explain what happened in a predictable format. It should provide useful information without exposing private implementation details.
 
-Error Responses fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In Go, you can build a reusable error-response system using structs, JSON encoding, sentinel errors, and the standard `errors` package. This lesson covers how to design that system so clients can understand errors and developers can investigate them safely.
 
-## Key Concepts
+---
 
-- Understand the core idea behind error responses.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Why Consistent Error Responses Matter
 
-## Example
+An API can return many kinds of errors:
+
+- A request contains malformed JSON.
+- A required field is missing.
+- An email address is already registered.
+- A requested resource does not exist.
+- A user is not authenticated.
+- A database operation fails unexpectedly.
+
+If every endpoint returns errors in a different format, clients must implement separate handling logic for each endpoint.
+
+For example, one endpoint might return:
+
+```json
+{
+  "error": "User not found"
+}
+```
+
+Another might return:
+
+```json
+{
+  "message": "Invalid email"
+}
+```
+
+A third might return:
+
+```json
+{
+  "status": "failed",
+  "reason": "Database error"
+}
+```
+
+These responses communicate problems, but their inconsistent structures make client-side error handling difficult.
+
+### Benefits of a consistent format
+
+A standard error format provides several benefits:
+
+- Clients can parse errors using the same structure.
+- Frontend applications can display messages consistently.
+- Developers can identify errors using stable codes.
+- Validation errors can identify individual fields.
+- Request IDs help connect client reports with server logs.
+- Sensitive internal details remain private.
+
+A well-designed API separates three things:
+
+1. The HTTP status code communicates the category of the failure.
+2. The machine-readable error code identifies the specific problem.
+3. The human-readable message explains the problem to the client.
+
+These values work together but serve different purposes.
+
+---
+
+## 2. Designing a Consistent Error Response Shape
+
+A practical error response should have a predictable structure.
+
+One useful design contains four fields:
+
+- `code`: A stable machine-readable identifier.
+- `message`: A client-safe explanation.
+- `details`: Optional additional information, such as validation errors.
+- `requestId`: An identifier for the request that produced the error.
+
+### Example error response
+
+```json
+{
+  "code": "VALIDATION_FAILED",
+  "message": "The request contains invalid fields",
+  "details": {
+    "email": "Enter a valid email address",
+    "password": "Password must contain at least 8 characters"
+  },
+  "requestId": "req-abc123"
+}
+```
+
+Each field has a specific responsibility.
+
+### The code field
+
+The `code` field identifies the error category.
+
+Examples:
+
+- `VALIDATION_FAILED`
+- `USER_NOT_FOUND`
+- `EMAIL_ALREADY_EXISTS`
+- `UNAUTHORIZED`
+- `FORBIDDEN`
+- `RATE_LIMIT_EXCEEDED`
+- `INTERNAL_ERROR`
+
+A client can use this field to decide what action to take.
+
+For example, a frontend might display a special message when it receives `EMAIL_ALREADY_EXISTS`.
+
+### The message field
+
+The `message` field provides a readable explanation.
+
+For example:
+
+```json
+{
+  "code": "USER_NOT_FOUND",
+  "message": "The requested user could not be found"
+}
+```
+
+Messages should be understandable to users and safe to expose publicly.
+
+Avoid including database errors, internal file paths, SQL statements, or implementation details.
+
+### The details field
+
+The `details` field contains additional information about the error.
+
+For validation errors, it can identify which fields need correction.
+
+For example:
+
+```json
+{
+  "code": "VALIDATION_FAILED",
+  "message": "The request contains invalid fields",
+  "details": {
+    "email": "Enter a valid email address",
+    "age": "Age must be greater than zero"
+  }
+}
+```
+
+The field can be omitted when no additional information is useful.
+
+### The requestId field
+
+A request ID uniquely identifies an individual request.
+
+When an API returns an error, the client can provide the request ID to support staff or developers. Developers can then search server logs for that same ID.
+
+Example:
+
+```json
+{
+  "code": "INTERNAL_ERROR",
+  "message": "An unexpected error occurred",
+  "requestId": "req-8f3a21"
+}
+```
+
+A request ID is useful for debugging without revealing internal errors to the client.
+
+### Define the error response struct
+
+Go structs make it easy to represent a consistent JSON response.
+
+Save this example as `main.go`:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type APIError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Details   any    `json:"details,omitempty"`
+	RequestID string `json:"requestId,omitempty"`
+}
 
 func main() {
-	fmt.Println("Hello from Error Responses")
+	response := APIError{
+		Code:    "VALIDATION_FAILED",
+		Message: "The request contains invalid fields",
+		Details: map[string]string{
+			"email": "Enter a valid email address",
+			"age":   "Age must be greater than zero",
+		},
+		RequestID: "req-abc123",
+	}
+
+	data, err := json.MarshalIndent(response, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println(string(data))
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying error responses to a small project.
+```bash
+go run main.go
+```
+
+Expected output:
+
+```json
+{
+  "code": "VALIDATION_FAILED",
+  "message": "The request contains invalid fields",
+  "details": {
+    "age": "Age must be greater than zero",
+    "email": "Enter a valid email address"
+  },
+  "requestId": "req-abc123"
+}
+```
+
+The `omitempty` option prevents optional fields from appearing when they are empty.
+
+The `any` type allows `Details` to contain different kinds of structured information. In a larger application, you can define dedicated detail types when your error formats need stricter structure.
+
+---
+
+## 3. Stable Machine-Readable Error Codes
+
+An HTTP status code identifies a broad category of failure, but it may not provide enough information for a client to understand the exact problem.
+
+For example, several different errors can use `409 Conflict`:
+
+- An email address already exists.
+- A username is already taken.
+- A resource version is outdated.
+
+The HTTP status is the same, but the application errors are different.
+
+This is why APIs should define stable machine-readable error codes.
+
+### Why stable codes matter
+
+Consider this response:
+
+```json
+{
+  "code": "EMAIL_ALREADY_EXISTS",
+  "message": "An account with this email already exists"
+}
+```
+
+A frontend can recognize `EMAIL_ALREADY_EXISTS` and display a suitable interface.
+
+If the message changes later, the frontend can continue working because the error code remains unchanged.
+
+Do not make clients depend on exact message text. Messages may be improved, translated, or rewritten without changing the underlying error.
+
+### Define error codes as constants
+
+Use Go constants to avoid repeatedly writing string values.
+
+```go
+package main
+
+const (
+	CodeValidationFailed = "VALIDATION_FAILED"
+	CodeUserNotFound     = "USER_NOT_FOUND"
+	CodeEmailExists      = "EMAIL_ALREADY_EXISTS"
+	CodeUnauthorized     = "UNAUTHORIZED"
+	CodeForbidden        = "FORBIDDEN"
+	CodeInternalError    = "INTERNAL_ERROR"
+)
+```
+
+Now handlers can use these constants:
+
+```go
+response := APIError{
+	Code:    CodeUserNotFound,
+	Message: "The requested user could not be found",
+}
+```
+
+### Naming conventions
+
+Choose one naming convention and use it throughout the API.
+
+A common convention is uppercase words separated by underscores.
+
+Examples:
+
+- `INVALID_JSON`
+- `VALIDATION_FAILED`
+- `USER_NOT_FOUND`
+- `EMAIL_ALREADY_EXISTS`
+- `RESOURCE_CONFLICT`
+- `INTERNAL_ERROR`
+
+Avoid codes that depend on implementation details.
+
+For example, `POSTGRES_QUERY_FAILED` is usually a poor public error code because it exposes an internal technology choice. A client generally needs to know that the operation failed, not which database driver was involved.
+
+### Do not change error-code meaning
+
+Once clients depend on an error code, changing its meaning can break their logic.
+
+Treat public error codes as part of your API contract.
+
+If an existing error code needs a different meaning, introduce a new code instead of silently reusing the old one.
+
+---
+
+## 4. Field-Level Validation Details
+
+Validation errors are especially useful when they identify the exact fields that need correction.
+
+A generic response such as `Invalid request` does not tell the client what to fix.
+
+A structured response can provide a separate message for each invalid field.
+
+### Example validation response
+
+```json
+{
+  "code": "VALIDATION_FAILED",
+  "message": "The request contains invalid fields",
+  "details": {
+    "name": "Name is required",
+    "email": "Enter a valid email address",
+    "password": "Password must contain at least 8 characters"
+  }
+}
+```
+
+The frontend can use these details to display messages beside the relevant form fields.
+
+### Create a validation error type
+
+A Go map is a simple way to collect validation messages.
+
+```go
+type ValidationErrors map[string]string
+```
+
+Each key represents a field name, and each value explains the validation problem.
+
+Example:
+
+```go
+errors := ValidationErrors{
+	"name":     "Name is required",
+	"email":    "Enter a valid email address",
+	"password": "Password must contain at least 8 characters",
+}
+```
+
+You can include this map in the `Details` field of your API error response.
+
+### Validate a request
+
+Consider a registration request with three fields.
+
+Save the following as `main.go`:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+type RegisterRequest struct {
+	Name     string `json:"name"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type ValidationErrors map[string]string
+
+func validateRegister(input RegisterRequest) ValidationErrors {
+	problems := ValidationErrors{}
+
+	if strings.TrimSpace(input.Name) == "" {
+		problems["name"] = "Name is required"
+	}
+
+	emailPattern := `^[^@\s]+@[^@\s]+\.[^@\s]+$`
+
+	if !regexp.MustCompile(emailPattern).MatchString(input.Email) {
+		problems["email"] = "Enter a valid email address"
+	}
+
+	if len(input.Password) < 8 {
+		problems["password"] = "Password must contain at least 8 characters"
+	}
+
+	if len(problems) == 0 {
+		return nil
+	}
+
+	return problems
+}
+
+func main() {
+	input := RegisterRequest{
+		Name:     "",
+		Email:    "invalid-email",
+		Password: "123",
+	}
+
+	problems := validateRegister(input)
+
+	data, err := json.MarshalIndent(problems, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println(string(data))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```json
+{
+  "email": "Enter a valid email address",
+  "name": "Name is required",
+  "password": "Password must contain at least 8 characters"
+}
+```
+
+This example demonstrates the response structure, not a complete production email validator. Real applications should use validation rules appropriate to their requirements.
+
+### Why return nil when there are no errors?
+
+When validation succeeds, the function returns `nil`.
+
+This gives the caller a simple way to check the result:
+
+```go
+problems := validateRegister(input)
+
+if problems != nil {
+	// Return a validation error.
+}
+```
+
+You can also check the map length, but returning `nil` for success makes the function's result straightforward.
+
+### Keep validation details safe
+
+Validation messages should explain how to correct the input.
+
+Good messages:
+
+- `Name is required`
+- `Email address is invalid`
+- `Password must contain at least 8 characters`
+
+Avoid messages that reveal internal implementation details.
+
+For example, a public response should not expose database column names, SQL constraints, or internal validation code.
+
+---
+
+## 5. Sentinel Errors in Go
+
+An API handler needs to translate internal application errors into appropriate HTTP responses.
+
+A useful approach is to define sentinel errors.
+
+A sentinel error is a predefined error value that represents a specific condition.
+
+For example:
+
+- A user does not exist.
+- An email address is already registered.
+- A user is not authenticated.
+- A user lacks permission.
+
+### Define sentinel errors
+
+Go's standard `errors` package provides `errors.New` for creating error values.
+
+```go
+package main
+
+import "errors"
+
+var (
+	ErrUserNotFound  = errors.New("user not found")
+	ErrEmailExists   = errors.New("email already exists")
+	ErrUnauthorized  = errors.New("unauthorized")
+	ErrForbidden     = errors.New("forbidden")
+	ErrInvalidInput  = errors.New("invalid input")
+)
+```
+
+These variables represent known application conditions.
+
+You can return them from service functions and inspect them in HTTP handlers.
+
+### Why not compare error strings?
+
+Avoid this approach:
+
+```go
+if err.Error() == "user not found" {
+	// Handle the error.
+}
+```
+
+Error messages are intended for explanation, not reliable identification.
+
+Changing the message can break string comparisons.
+
+Instead, use `errors.Is`:
+
+```go
+if errors.Is(err, ErrUserNotFound) {
+	// Handle the error.
+}
+```
+
+`errors.Is` checks whether an error matches a specific target, including through supported wrapped error chains.
+
+### Return sentinel errors from service functions
+
+Consider a simple service function:
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+)
+
+var ErrUserNotFound = errors.New("user not found")
+
+type User struct {
+	ID   int
+	Name string
+}
+
+var users = []User{
+	{ID: 1, Name: "Siam"},
+}
+
+func findUser(id int) (User, error) {
+	for _, user := range users {
+		if user.ID == id {
+			return user, nil
+		}
+	}
+
+	return User{}, ErrUserNotFound
+}
+
+func main() {
+	user, err := findUser(99)
+
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Println("User:", user.Name)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Error: user not found
+```
+
+The service function does not know anything about HTTP.
+
+It only reports the application-level problem. An HTTP handler can decide whether that problem should become `404 Not Found`.
+
+### Wrap errors with context
+
+Sometimes you need to add useful internal context to an error.
+
+Use `fmt.Errorf` with the `%w` verb:
+
+```go
+return User{}, fmt.Errorf("find user with ID %d: %w", id, ErrUserNotFound)
+```
+
+The `%w` verb wraps the original error and preserves its identity for error inspection.
+
+Now this still works:
+
+```go
+if errors.Is(err, ErrUserNotFound) {
+	// Handle missing user.
+}
+```
+
+This is important because the error may pass through several application layers before reaching the HTTP handler.
+
+---
+
+## 6. Using errors.Is and errors.As
+
+Go provides two important functions for inspecting errors:
+
+- `errors.Is` checks whether an error matches a specific error value.
+- `errors.As` checks whether an error matches a particular error type.
+
+Both functions work with wrapped errors.
+
+### Using errors.Is
+
+Use `errors.Is` when you want to identify a known sentinel error.
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+)
+
+var ErrNotFound = errors.New("resource not found")
+
+func loadResource() error {
+	return fmt.Errorf("load resource: %w", ErrNotFound)
+}
+
+func main() {
+	err := loadResource()
+
+	if errors.Is(err, ErrNotFound) {
+		fmt.Println("Resource does not exist")
+		return
+	}
+
+	fmt.Println("Unknown error")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Resource does not exist
+```
+
+Even though the error contains additional context, `errors.Is` can identify the original sentinel error.
+
+### Using errors.As
+
+Use `errors.As` when you need to inspect a specific error type.
+
+For example, you might define a validation error that contains field-level details.
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+)
+
+type ValidationError struct {
+	Fields map[string]string
+}
+
+func (e *ValidationError) Error() string {
+	return "validation failed"
+}
+
+func validateEmail(email string) error {
+	if email == "" {
+		return &ValidationError{
+			Fields: map[string]string{
+				"email": "Email is required",
+			},
+		}
+	}
+
+	return nil
+}
+
+func main() {
+	err := validateEmail("")
+
+	var validationErr *ValidationError
+
+	if errors.As(err, &validationErr) {
+		fmt.Println("Validation errors:")
+
+		for field, message := range validationErr.Fields {
+			fmt.Println(field + ": " + message)
+		}
+
+		return
+	}
+
+	fmt.Println("Validation succeeded")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Validation errors:
+email: Email is required
+```
+
+The exact order of map entries is not guaranteed, so do not rely on the order of printed validation messages.
+
+### Is vs As
+
+| Function | Purpose | Typical use |
+|---|---|---|
+| errors.Is | Matches an error value | Not found, unauthorized, conflict |
+| errors.As | Matches an error type | Validation errors with field details |
+
+Use `errors.Is` for known error conditions and `errors.As` when the error contains structured information that you need to inspect.
+
+---
+
+## 7. Mapping Internal Errors to HTTP Status Codes
+
+Your application should separate business logic from HTTP response handling.
+
+A service function should not need to know that `ErrUserNotFound` corresponds to `404 Not Found`.
+
+Instead, the HTTP layer translates application errors into HTTP responses.
+
+### Define application errors
+
+Create a file named `errors.go`:
+
+```go
+package main
+
+import "errors"
+
+var (
+	ErrUserNotFound = errors.New("user not found")
+	ErrEmailExists  = errors.New("email already exists")
+	ErrUnauthorized = errors.New("unauthorized")
+	ErrForbidden    = errors.New("forbidden")
+)
+```
+
+These errors represent application conditions.
+
+### Map errors to HTTP responses
+
+Your handler can inspect errors using `errors.Is`.
+
+```go
+func handleApplicationError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrUserNotFound):
+		writeError(
+			w,
+			http.StatusNotFound,
+			"USER_NOT_FOUND",
+			"The requested user could not be found",
+			nil,
+		)
+
+	case errors.Is(err, ErrEmailExists):
+		writeError(
+			w,
+			http.StatusConflict,
+			"EMAIL_ALREADY_EXISTS",
+			"An account with this email already exists",
+			nil,
+		)
+
+	case errors.Is(err, ErrUnauthorized):
+		writeError(
+			w,
+			http.StatusUnauthorized,
+			"UNAUTHORIZED",
+			"Authentication is required",
+			nil,
+		)
+
+	case errors.Is(err, ErrForbidden):
+		writeError(
+			w,
+			http.StatusForbidden,
+			"FORBIDDEN",
+			"You do not have permission to perform this action",
+			nil,
+		)
+
+	default:
+		writeError(
+			w,
+			http.StatusInternalServerError,
+			"INTERNAL_ERROR",
+			"An unexpected error occurred",
+			nil,
+		)
+	}
+}
+```
+
+This code assumes that a reusable `writeError` function exists. You will build that helper in the next section.
+
+### Why map errors at the HTTP layer?
+
+Different application layers have different responsibilities.
+
+A service layer might return:
+
+```go
+return ErrUserNotFound
+```
+
+The HTTP layer translates it into:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+Another application might expose the same service through a command-line interface or background worker. Those environments do not need HTTP status codes.
+
+Keeping the mapping in the HTTP layer makes your business logic reusable.
+
+### Avoid exposing raw internal errors
+
+Do not return `err.Error()` directly to the client for unexpected failures.
+
+For example, a database error might contain information about:
+
+- Database table names.
+- SQL statements.
+- Connection details.
+- Internal service addresses.
+- Authentication configuration.
+
+Instead, log the actual error and return a safe public message.
+
+---
+
+## 8. Building a Reusable writeError Helper
+
+A reusable `writeError` helper prevents every handler from manually constructing and encoding error responses.
+
+The helper should:
+
+- Accept an HTTP status code.
+- Accept a stable error code.
+- Accept a client-safe message.
+- Accept optional details.
+- Include a request ID when available.
+- Set the JSON content type.
+- Write the status before encoding the response.
+
+### Define the response type
+
+```go
+type APIError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Details   any    `json:"details,omitempty"`
+	RequestID string `json:"requestId,omitempty"`
+}
+```
+
+### Implement writeError
+
+```go
+func writeError(
+	w http.ResponseWriter,
+	status int,
+	code string,
+	message string,
+	details any,
+) {
+	response := APIError{
+		Code:    code,
+		Message: message,
+		Details: details,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		log.Printf("encode error response: %v", err)
+	}
+}
+```
+
+This is a useful starting point, but it does not yet include a request ID. You will add request ID support later in this lesson.
+
+### Use the helper in handlers
+
+Instead of repeating JSON encoding logic:
+
+```go
+writeError(
+	w,
+	http.StatusNotFound,
+	"USER_NOT_FOUND",
+	"The requested user could not be found",
+	nil,
+)
+```
+
+For validation errors:
+
+```go
+writeError(
+	w,
+	http.StatusUnprocessableEntity,
+	"VALIDATION_FAILED",
+	"The request contains invalid fields",
+	map[string]string{
+		"email": "Enter a valid email address",
+	},
+)
+```
+
+Both responses use the same structure.
+
+Only the status code, error code, message, and details change.
+
+### Why should the helper be reusable?
+
+Without a helper, every handler may implement error responses differently.
+
+One handler might forget the content type, another might omit the error code, and another might accidentally expose an internal error.
+
+A shared helper reduces this inconsistency and gives you one place to maintain the public error format.
+
+---
+
+## 9. Request IDs and Error Logging
+
+A request ID connects an API response with the corresponding server logs.
+
+This is especially useful when an error occurs in production and the client cannot provide the internal server details needed for debugging.
+
+### Generate a request ID
+
+Go's standard library includes `crypto/rand`, which can generate random bytes.
+
+The following example creates a simple request ID without requiring an external package.
+
+```go
+package main
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+)
+
+func newRequestID() (string, error) {
+	var data [16]byte
+
+	if _, err := rand.Read(data[:]); err != nil {
+		return "", fmt.Errorf("generate request ID: %w", err)
+	}
+
+	return "req-" + hex.EncodeToString(data[:]), nil
+}
+
+func main() {
+	id, err := newRequestID()
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println(id)
+}
+```
+
+Save as `main.go`.
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output format:
+
+```text
+req-4f3a2c8b9d7e1a6c5b4d3e2f1a0b9c8d
+```
+
+Your actual output will be different because the ID is randomly generated.
+
+### Store the request ID in the request context
+
+Go's `context.Context` allows request-scoped values to be passed through application layers.
+
+Define a private context key type:
+
+```go
+type contextKey string
+
+const requestIDKey contextKey = "requestID"
+```
+
+You can retrieve the request ID with a helper:
+
+```go
+func requestIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey).(string)
+	return id
+}
+```
+
+A middleware can generate the ID and attach it to the request.
+
+### Create request ID middleware
+
+```go
+func requestIDMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, err := newRequestID()
+		if err != nil {
+			log.Printf("generate request ID: %v", err)
+			http.Error(
+				w,
+				"Unable to process request",
+				http.StatusInternalServerError,
+			)
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), requestIDKey, id)
+		r = r.WithContext(ctx)
+
+		w.Header().Set("X-Request-ID", id)
+
+		next.ServeHTTP(w, r)
+	})
+}
+```
+
+The middleware creates a request ID before the handler runs.
+
+It adds the ID to the request context and exposes it in the `X-Request-ID` response header.
+
+### Include the request ID in writeError
+
+Update the helper to receive the request ID:
+
+```go
+func writeError(
+	w http.ResponseWriter,
+	r *http.Request,
+	status int,
+	code string,
+	message string,
+	details any,
+) {
+	requestID := requestIDFromContext(r.Context())
+
+	response := APIError{
+		Code:      code,
+		Message:   message,
+		Details:   details,
+		RequestID: requestID,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		log.Printf(
+			"request_id=%s encode error response: %v",
+			requestID,
+			err,
+		)
+	}
+}
+```
+
+Now every error response can include the request ID automatically.
+
+The helper accepts the request so it can read the ID from its context.
+
+### Log internal details
+
+When an unexpected error occurs, log the internal error together with the request ID.
+
+```go
+requestID := requestIDFromContext(r.Context())
+
+log.Printf(
+	"request_id=%s operation=find_user error=%v",
+	requestID,
+	err,
+)
+```
+
+The log contains useful debugging information, while the public response remains safe.
+
+### Important logging practices
+
+- Include request IDs in error logs.
+- Record the operation that failed.
+- Avoid logging passwords, access tokens, or secrets.
+- Avoid logging full request bodies unless there is a specific, safe reason.
+- Use structured logging when your application grows.
+- Do not return internal error messages directly to clients.
+
+A request ID is useful only when the same ID appears in both the client response and the server logs.
+
+---
+
+## 10. Complete Example: A Consistent Error Response System
+
+Now combine the concepts into a small runnable Go REST API.
+
+The example demonstrates:
+
+- A consistent JSON error format.
+- Stable machine-readable error codes.
+- Field-level validation details.
+- Sentinel errors.
+- `errors.Is` and `errors.As`.
+- Request ID middleware.
+- A reusable `writeError` helper.
+- Safe client-facing messages and internal logging.
+
+### Project structure
+
+```text
+error-response-demo/
+├── go.mod
+└── main.go
+```
+
+Create the project:
+
+```bash
+mkdir error-response-demo
+cd error-response-demo
+go mod init error-response-demo
+```
+
+### Complete main.go
+
+```go
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"regexp"
+	"strings"
+)
+
+type contextKey string
+
+const requestIDKey contextKey = "requestID"
+
+type APIError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Details   any    `json:"details,omitempty"`
+	RequestID string `json:"requestId,omitempty"`
+}
+
+type ValidationErrors map[string]string
+
+type ValidationError struct {
+	Fields ValidationErrors
+}
+
+func (e *ValidationError) Error() string {
+	return "validation failed"
+}
+
+var (
+	ErrUserNotFound = errors.New("user not found")
+	ErrEmailExists  = errors.New("email already exists")
+)
+
+type User struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+type CreateUserRequest struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+var users = []User{
+	{
+		ID:    1,
+		Name:  "Siam",
+		Email: "siam@example.com",
+	},
+}
+
+func newRequestID() (string, error) {
+	var data [16]byte
+
+	if _, err := rand.Read(data[:]); err != nil {
+		return "", fmt.Errorf("generate request ID: %w", err)
+	}
+
+	return "req-" + hex.EncodeToString(data[:]), nil
+}
+
+func requestIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey).(string)
+	return id
+}
+
+func requestIDMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, err := newRequestID()
+		if err != nil {
+			log.Printf("generate request ID: %v", err)
+			http.Error(
+				w,
+				"Unable to process request",
+				http.StatusInternalServerError,
+			)
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), requestIDKey, id)
+		r = r.WithContext(ctx)
+
+		w.Header().Set("X-Request-ID", id)
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func writeJSON(
+	w http.ResponseWriter,
+	status int,
+	data any,
+) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(data); err != nil {
+		log.Printf("encode JSON response: %v", err)
+	}
+}
+
+func writeError(
+	w http.ResponseWriter,
+	r *http.Request,
+	status int,
+	code string,
+	message string,
+	details any,
+) {
+	requestID := requestIDFromContext(r.Context())
+
+	response := APIError{
+		Code:      code,
+		Message:   message,
+		Details:   details,
+		RequestID: requestID,
+	}
+
+	writeJSON(w, status, response)
+}
+
+func validateUser(input CreateUserRequest) error {
+	problems := ValidationErrors{}
+
+	if strings.TrimSpace(input.Name) == "" {
+		problems["name"] = "Name is required"
+	}
+
+	emailPattern := `^[^@\s]+@[^@\s]+\.[^@\s]+$`
+
+	if !regexp.MustCompile(emailPattern).MatchString(input.Email) {
+		problems["email"] = "Enter a valid email address"
+	}
+
+	if len(problems) > 0 {
+		return &ValidationError{
+			Fields: problems,
+		}
+	}
+
+	return nil
+}
+
+func createUser(input CreateUserRequest) (User, error) {
+	if err := validateUser(input); err != nil {
+		return User{}, fmt.Errorf("validate user: %w", err)
+	}
+
+	for _, user := range users {
+		if user.Email == input.Email {
+			return User{}, ErrEmailExists
+		}
+	}
+
+	newUser := User{
+		ID:    len(users) + 1,
+		Name:  input.Name,
+		Email: input.Email,
+	}
+
+	users = append(users, newUser)
+
+	return newUser, nil
+}
+
+func findUser(id int) (User, error) {
+	for _, user := range users {
+		if user.ID == id {
+			return user, nil
+		}
+	}
+
+	return User{}, fmt.Errorf("find user %d: %w", id, ErrUserNotFound)
+}
+
+func handleApplicationError(
+	w http.ResponseWriter,
+	r *http.Request,
+	err error,
+) {
+	requestID := requestIDFromContext(r.Context())
+
+	var validationErr *ValidationError
+
+	if errors.As(err, &validationErr) {
+		writeError(
+			w,
+			r,
+			http.StatusUnprocessableEntity,
+			"VALIDATION_FAILED",
+			"The request contains invalid fields",
+			validationErr.Fields,
+		)
+		return
+	}
+
+	switch {
+	case errors.Is(err, ErrUserNotFound):
+		writeError(
+			w,
+			r,
+			http.StatusNotFound,
+			"USER_NOT_FOUND",
+			"The requested user could not be found",
+			nil,
+		)
+
+	case errors.Is(err, ErrEmailExists):
+		writeError(
+			w,
+			r,
+			http.StatusConflict,
+			"EMAIL_ALREADY_EXISTS",
+			"An account with this email already exists",
+			nil,
+		)
+
+	default:
+		log.Printf(
+			"request_id=%s internal_error=%v",
+			requestID,
+			err,
+		)
+
+		writeError(
+			w,
+			r,
+			http.StatusInternalServerError,
+			"INTERNAL_ERROR",
+			"An unexpected error occurred",
+			nil,
+		)
+	}
+}
+
+func usersHandler(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		if r.URL.Path == "/users" {
+			writeJSON(w, http.StatusOK, users)
+			return
+		}
+
+		if r.URL.Path == "/users/99" {
+			user, err := findUser(99)
+			if err != nil {
+				handleApplicationError(w, r, err)
+				return
+			}
+
+			writeJSON(w, http.StatusOK, user)
+			return
+		}
+
+		writeError(
+			w,
+			r,
+			http.StatusNotFound,
+			"ROUTE_NOT_FOUND",
+			"The requested route could not be found",
+			nil,
+		)
+
+	case http.MethodPost:
+		if r.URL.Path != "/users" {
+			writeError(
+				w,
+				r,
+				http.StatusNotFound,
+				"ROUTE_NOT_FOUND",
+				"The requested route could not be found",
+				nil,
+			)
+			return
+		}
+
+		defer r.Body.Close()
+
+		var input CreateUserRequest
+
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			writeError(
+				w,
+				r,
+				http.StatusBadRequest,
+				"INVALID_JSON",
+				"The request body contains invalid JSON",
+				nil,
+			)
+			return
+		}
+
+		user, err := createUser(input)
+		if err != nil {
+			handleApplicationError(w, r, err)
+			return
+		}
+
+		w.Header().Set(
+			"Location",
+			fmt.Sprintf("/users/%d", user.ID),
+		)
+
+		writeJSON(w, http.StatusCreated, user)
+
+	default:
+		w.Header().Set("Allow", "GET, POST")
+
+		writeError(
+			w,
+			r,
+			http.StatusMethodNotAllowed,
+			"METHOD_NOT_ALLOWED",
+			"The requested method is not supported",
+			nil,
+		)
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/users", usersHandler)
+	mux.HandleFunc("/users/", usersHandler)
+
+	handler := requestIDMiddleware(mux)
+
+	log.Println("Server running at http://localhost:8080")
+
+	if err := http.ListenAndServe(":8080", handler); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+### Run the application
+
+```bash
+go run .
+```
+
+Expected terminal output:
+
+```text
+Server running at http://localhost:8080
+```
+
+### Test 1: Send a valid GET request
+
+Run:
+
+```bash
+curl -i http://localhost:8080/users
+```
+
+Expected response structure:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+X-Request-Id: req-...
+
+[
+  {
+    "id": 1,
+    "name": "Siam",
+    "email": "siam@example.com"
+  }
+]
+```
+
+The request ID will be different for each request.
+
+### Test 2: Send malformed JSON
+
+Run:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":'
+```
+
+Expected response structure:
+
+```http
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+X-Request-Id: req-...
+
+{
+  "code": "INVALID_JSON",
+  "message": "The request body contains invalid JSON",
+  "requestId": "req-..."
+}
+```
+
+The response includes a stable error code and a request ID.
+
+### Test 3: Send invalid user data
+
+Run:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"","email":"invalid"}'
+```
+
+Expected response structure:
+
+```http
+HTTP/1.1 422 Unprocessable Content
+Content-Type: application/json
+X-Request-Id: req-...
+
+{
+  "code": "VALIDATION_FAILED",
+  "message": "The request contains invalid fields",
+  "details": {
+    "email": "Enter a valid email address",
+    "name": "Name is required"
+  },
+  "requestId": "req-..."
+}
+```
+
+The client can identify the invalid fields without understanding your internal validation code.
+
+### Test 4: Create a duplicate email
+
+Run:
+
+```bash
+curl -i -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Another User","email":"siam@example.com"}'
+```
+
+Expected response structure:
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json
+X-Request-Id: req-...
+
+{
+  "code": "EMAIL_ALREADY_EXISTS",
+  "message": "An account with this email already exists",
+  "requestId": "req-..."
+}
+```
+
+The service returns `ErrEmailExists`, and the HTTP layer maps it to `409 Conflict`.
+
+### Test 5: Request a missing user
+
+Run:
+
+```bash
+curl -i http://localhost:8080/users/99
+```
+
+Expected response structure:
+
+```http
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+X-Request-Id: req-...
+
+{
+  "code": "USER_NOT_FOUND",
+  "message": "The requested user could not be found",
+  "requestId": "req-..."
+}
+```
+
+The service wraps `ErrUserNotFound`, and `errors.Is` recognizes the original error.
+
+### Important production considerations
+
+This example demonstrates the architecture, but it is not a complete production implementation.
+
+Before using this design in a real API:
+
+- Add request body size limits.
+- Validate content types.
+- Handle duplicate records using database constraints.
+- Use concurrency-safe persistent storage.
+- Avoid exposing sensitive information in logs.
+- Consider whether request IDs should be generated internally or accepted from a trusted gateway.
+- Add a consistent strategy for unexpected panics.
+- Ensure response encoding failures are logged appropriately.
+
+The central design remains the same: application errors are identified internally, mapped at the HTTP boundary, and returned through one consistent response format.
+
+---
+
+## 11. Common Mistakes
+
+### 1. Returning raw internal errors
+
+This is dangerous:
+
+```go
+writeError(
+	w,
+	r,
+	http.StatusInternalServerError,
+	"INTERNAL_ERROR",
+	err.Error(),
+	nil,
+)
+```
+
+The error might contain SQL statements, database details, or other sensitive information.
+
+**Better approach:** Log the original error internally and return a safe public message.
+
+### 2. Using error messages as identifiers
+
+This approach is fragile:
+
+```go
+if err.Error() == "user not found" {
+	// Handle missing user.
+}
+```
+
+A small change to the error message can break the comparison.
+
+**Better approach:** Use sentinel errors with `errors.Is` or custom error types with `errors.As`.
+
+### 3. Returning different JSON structures from different handlers
+
+Inconsistent response formats force clients to write additional parsing logic.
+
+**Better approach:** Define one `APIError` struct and use a shared `writeError` helper.
+
+### 4. Changing public error codes unnecessarily
+
+A frontend might depend on `EMAIL_ALREADY_EXISTS`. Renaming it without a compatibility plan can break client behavior.
+
+**Better approach:** Treat public error codes as part of your API contract and keep their meanings stable.
+
+### 5. Forgetting field-level validation details
+
+Returning only `VALIDATION_FAILED` does not tell the client which input needs correction.
+
+**Better approach:** Include structured details identifying each invalid field.
+
+### 6. Logging secrets
+
+Logging full request bodies can accidentally expose passwords, access tokens, or personal information.
+
+**Better approach:** Log only the information necessary to investigate a problem, and redact sensitive values.
+
+### 7. Returning stack traces to clients
+
+Stack traces can reveal internal package names, source paths, and implementation details.
+
+**Better approach:** Keep stack traces in protected internal logs when needed. Return a generic client-safe message.
+
+### 8. Mapping every error to 500
+
+A missing user, duplicate email, and invalid request are not unexpected server failures.
+
+**Better approach:** Define application errors and map known conditions to suitable HTTP statuses.
+
+### 9. Losing wrapped error identity
+
+This code creates a new error without preserving the original:
+
+```go
+return fmt.Errorf("find user: %v", err)
+```
+
+The original error cannot be reliably identified with `errors.Is`.
+
+**Better approach:** Use `%w` when wrapping an error that callers need to inspect.
+
+### 10. Generating a different request ID in every layer
+
+If middleware, handlers, and service functions independently generate IDs, logs become difficult to connect.
+
+**Better approach:** Generate one request ID at the HTTP boundary and pass it through the request context.
+
+---
+
+## 12. Practice Exercises
+
+Try these exercises before checking the solutions.
+
+### Exercise 1: Design an error response
+
+Create a Go struct named `APIError` with these fields:
+
+- `Code`: A string containing the machine-readable error code.
+- `Message`: A string containing a client-safe explanation.
+- `Details`: An optional field for additional error information.
+- `RequestID`: An optional string identifying the request.
+
+Requirements:
+
+- Use appropriate JSON struct tags.
+- Omit optional fields when they are empty.
+- Create an example validation error.
+- Encode the response using `json.MarshalIndent`.
+
+### Exercise 2: Create sentinel errors and map them
+
+Define these sentinel errors:
+
+- `ErrProductNotFound`
+- `ErrProductExists`
+- `ErrUnauthorized`
+
+Write a function named `mapError` that accepts an error and returns the appropriate HTTP status code and public error code.
+
+Use `errors.Is` to identify each error.
+
+Expected mappings:
+
+- Missing product: `404 Not Found`, `PRODUCT_NOT_FOUND`.
+- Existing product: `409 Conflict`, `PRODUCT_ALREADY_EXISTS`.
+- Missing authentication: `401 Unauthorized`, `UNAUTHORIZED`.
+- Unknown error: `500 Internal Server Error`, `INTERNAL_ERROR`.
+
+### Exercise 3: Build a reusable writeError helper
+
+Implement a function with this signature:
+
+```go
+func writeError(
+	w http.ResponseWriter,
+	r *http.Request,
+	status int,
+	code string,
+	message string,
+	details any,
+)
+```
+
+Requirements:
+
+- Use the `APIError` struct.
+- Read the request ID from the request context.
+- Set the response content type to JSON.
+- Write the HTTP status before encoding the response.
+- Include the request ID in the JSON response.
+- Log encoding failures without attempting to send another status.
+
+### Solutions
+
+#### Solution 1: Design an error response
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type APIError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Details   any    `json:"details,omitempty"`
+	RequestID string `json:"requestId,omitempty"`
+}
+
+func main() {
+	response := APIError{
+		Code:    "VALIDATION_FAILED",
+		Message: "The request contains invalid fields",
+		Details: map[string]string{
+			"email": "Enter a valid email address",
+		},
+		RequestID: "req-123",
+	}
+
+	data, err := json.MarshalIndent(response, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println(string(data))
+}
+```
+
+Expected output:
+
+```json
+{
+  "code": "VALIDATION_FAILED",
+  "message": "The request contains invalid fields",
+  "details": {
+    "email": "Enter a valid email address"
+  },
+  "requestId": "req-123"
+}
+```
+
+The struct provides one consistent format, while `omitempty` keeps optional fields out of responses when they are empty.
+
+#### Solution 2: Create sentinel errors and map them
+
+```go
+package main
+
+import (
+	"errors"
+	"net/http"
+)
+
+var (
+	ErrProductNotFound = errors.New("product not found")
+	ErrProductExists   = errors.New("product already exists")
+	ErrUnauthorized    = errors.New("unauthorized")
+)
+
+func mapError(err error) (int, string) {
+	switch {
+	case errors.Is(err, ErrProductNotFound):
+		return http.StatusNotFound, "PRODUCT_NOT_FOUND"
+
+	case errors.Is(err, ErrProductExists):
+		return http.StatusConflict, "PRODUCT_ALREADY_EXISTS"
+
+	case errors.Is(err, ErrUnauthorized):
+		return http.StatusUnauthorized, "UNAUTHORIZED"
+
+	default:
+		return http.StatusInternalServerError, "INTERNAL_ERROR"
+	}
+}
+```
+
+The function uses `errors.Is`, so it can also recognize these sentinel errors when they are wrapped with `%w`.
+
+#### Solution 3: Build a reusable writeError helper
+
+```go
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+)
+
+type contextKey string
+
+const requestIDKey contextKey = "requestID"
+
+type APIError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Details   any    `json:"details,omitempty"`
+	RequestID string `json:"requestId,omitempty"`
+}
+
+func requestIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey).(string)
+	return id
+}
+
+func writeError(
+	w http.ResponseWriter,
+	r *http.Request,
+	status int,
+	code string,
+	message string,
+	details any,
+) {
+	requestID := requestIDFromContext(r.Context())
+
+	response := APIError{
+		Code:      code,
+		Message:   message,
+		Details:   details,
+		RequestID: requestID,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		log.Printf(
+			"request_id=%s encode error response: %v",
+			requestID,
+			err,
+		)
+	}
+}
+```
+
+This helper centralizes error response formatting and includes the request ID automatically.
+
+In a complete application, middleware should generate the request ID and attach it to the context before calling the handler.
+
+---
+
+## Summary
+
+Consistent error responses make Go REST APIs easier to use, debug, and maintain. They give clients predictable information while keeping internal implementation details private.
+
+Key points to remember:
+
+- Use one consistent JSON error structure across your API.
+- Include a machine-readable `code`, a client-safe `message`, optional `details`, and a `requestId`.
+- Keep public error codes stable because clients may depend on them.
+- Use field-level validation details to explain exactly which inputs need correction.
+- Define sentinel errors with `errors.New` for known application conditions.
+- Use `errors.Is` to identify sentinel errors, including wrapped errors.
+- Use `errors.As` to inspect custom error types containing structured information.
+- Wrap errors with `%w` when callers need to inspect the original error.
+- Map application errors to HTTP status codes at the HTTP layer.
+- Build a reusable `writeError` helper to keep response formatting consistent.
+- Generate one request ID per request and include it in responses and server logs.
+- Log useful internal details while returning safe messages to clients.
+- Never expose stack traces, SQL statements, database credentials, passwords, or access tokens in public error responses.
+- Remember that error codes, messages, and HTTP status codes have different responsibilities.
+
+Next: Use the same error-response structure across your REST API endpoints so every client receives predictable, secure, and useful error information.

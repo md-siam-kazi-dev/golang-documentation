@@ -1,36 +1,1835 @@
 ---
 title: "Rate Limiting"
-description: "Learn about rate limiting in Go."
 order: 12
 section: "Go - REST API Development"
-slug: "rate-limiting"
+description: "Learn how to protect Go REST APIs from excessive requests using per-client rate limits, token buckets, and HTTP rate-limit responses."
 ---
 
-## Overview
+Imagine a small shop with only one cashier. If one customer keeps returning every few seconds and placing hundreds of orders, other customers may never get served. The shop needs a rule that limits how frequently each customer can place an order.
 
-Rate Limiting fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A REST API has the same problem. A single client can send too many requests, overload your server, attempt password guesses, or consume resources that should be shared among everyone. Rate limiting controls how frequently clients can make requests within a period.
 
-## Key Concepts
+In this lesson, you will build a per-client token bucket rate limiter using only Go's standard library. You will also learn how to identify clients, return HTTP 429 responses, protect login endpoints, and clean up inactive client records.
 
-- Understand the core idea behind rate limiting.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is Rate Limiting?
+
+Rate limiting is a technique that restricts how many requests a client can make during a specific period.
+
+For example, an API might allow:
+
+- 100 requests per minute for each authenticated user.
+- 20 login attempts per minute for each client IP.
+- 5 password-reset requests every 10 minutes.
+- 1,000 requests per hour for a free API account.
+
+When a client exceeds its allowed limit, the server rejects additional requests until the client can make requests again.
+
+### Why Do APIs Need Rate Limiting?
+
+Rate limiting helps protect an API in several ways.
+
+#### 1. Prevent abuse
+
+A client might accidentally or intentionally send thousands of requests. Rate limiting prevents one client from consuming unlimited server resources.
+
+#### 2. Reduce brute-force attacks
+
+Attackers may repeatedly try passwords, verification codes, or authentication tokens. A stricter limit on login and password-reset endpoints makes automated guessing more difficult.
+
+#### 3. Improve fairness
+
+Without limits, one client could consume most of your server's available resources. Rate limiting helps distribute capacity more fairly among clients.
+
+#### 4. Control infrastructure costs
+
+Some API requests are expensive because they involve database queries, external services, or large computations. Limiting request frequency helps control unnecessary resource consumption.
+
+#### 5. Improve service stability
+
+Rate limiting can reduce sudden request spikes and help your application remain responsive under heavy traffic.
+
+Remember that rate limiting is not a complete DDoS protection system. Large distributed attacks may require additional infrastructure, such as a CDN, reverse proxy, firewall, or specialized traffic protection service.
+
+---
+
+## 2. Common Rate Limiting Algorithms
+
+There are several ways to implement rate limiting. Three commonly used algorithms are fixed window, sliding window, and token bucket.
+
+### 2.1 Fixed Window
+
+A fixed window allows a specific number of requests during a fixed time period.
+
+For example:
+
+- Limit: 100 requests.
+- Window: 60 seconds.
+- Every minute, the request counter resets.
+
+Suppose a client sends 100 requests just before the minute ends. Immediately after the window resets, the client can send another 100 requests.
+
+This creates a problem called the boundary burst. The client can make nearly 200 requests within a very short period around the reset.
+
+A simple fixed-window implementation can use a counter and a timestamp.
+
+```go
+type FixedWindow struct {
+    Count     int
+    WindowEnd time.Time
+}
+```
+
+When a request arrives:
+
+1. Check whether the current time is beyond the window end.
+2. If the window has expired, reset the counter.
+3. Reject the request if the counter has reached the limit.
+4. Otherwise, increment the counter and allow the request.
+
+Advantages:
+
+- Simple to implement.
+- Requires little memory.
+- Easy to understand and monitor.
+
+Disadvantages:
+
+- Can allow sudden bursts around window boundaries.
+- Does not distribute requests evenly across time.
+
+### 2.2 Sliding Window
+
+A sliding window measures requests within a continuously moving time range.
+
+For example, with a limit of 100 requests per minute, the server checks how many requests occurred during the previous 60 seconds whenever a new request arrives.
+
+Unlike a fixed window, the counting period does not reset at a particular clock boundary.
+
+A basic sliding-window implementation stores request timestamps.
+
+```go
+type SlidingWindow struct {
+    Requests []time.Time
+}
+```
+
+When a request arrives:
+
+1. Calculate the earliest allowed timestamp.
+2. Remove timestamps older than that point.
+3. Count the remaining requests.
+4. Reject the request if the limit has been reached.
+5. Otherwise, store the current timestamp.
+
+Advantages:
+
+- Handles window boundaries more accurately.
+- Provides a consistent limit over a moving period.
+
+Disadvantages:
+
+- Stores multiple timestamps per client.
+- Can consume more memory.
+- Requires more processing than a simple counter.
+
+There are optimized sliding-window approaches, such as sliding-window counters, that reduce the amount of stored information.
+
+### 2.3 Token Bucket
+
+The token bucket algorithm allows requests to consume tokens from a virtual bucket.
+
+Imagine a bucket that can hold a maximum of 10 tokens.
+
+- The bucket starts with 10 tokens.
+- Each request consumes one token.
+- Tokens are added gradually over time.
+- The bucket cannot contain more than its maximum capacity.
+- A request is rejected when no tokens are available.
+
+For example, a bucket with a capacity of 10 and a refill rate of 2 tokens per second can handle an initial burst of 10 requests. Afterward, it can sustain approximately 2 requests per second.
+
+
+Advantages:
+
+- Allows controlled bursts.
+- Supports a smooth long-term request rate.
+- Works well for API rate limiting.
+- Can be implemented efficiently.
+
+Disadvantages:
+
+- Requires storing state for each client.
+- Needs synchronization when multiple goroutines access the same bucket.
+- Requires cleanup of inactive client records.
+
+### Algorithm Comparison
+
+| Algorithm | Burst handling | Memory usage | Complexity |
+|---|---|---|---|
+| Fixed window | Can allow boundary bursts | Low | Low |
+| Sliding window | More consistent | Medium to high | Medium to high |
+| Token bucket | Allows controlled bursts | Low per client | Medium |
+
+For this lesson, we will implement a token bucket because it provides a useful balance between simplicity and flexibility.
+
+---
+
+## 3. Understanding the Token Bucket
+
+Before writing code, understand the two important token bucket settings.
+
+**Capacity** is the maximum number of tokens the bucket can hold.
+
+**Refill rate** determines how quickly tokens are added.
+
+For example:
+
+```go
+capacity := 10.0
+refillRate := 2.0
+```
+
+This means:
+
+- The bucket can hold at most 10 tokens.
+- It receives 2 tokens every second.
+- One request consumes one token.
+- Requests are rejected when the bucket has fewer than one token.
+
+### How Refill Works
+
+Instead of adding tokens continuously with a background timer, calculate the number of new tokens whenever a request arrives.
+
+The formula is:
+
+$$
+\text\{New Tokens\} = \text\{Elapsed Seconds\} \times \text\{Refill Rate\}
+$$
+
+Then:
+
+$$
+\text\{Tokens\} = \min(\text\{Capacity\}, \text\{Tokens\} + \text\{New Tokens\})
+$$
+
+Suppose a bucket has:
+
+- Capacity: 10 tokens.
+- Current tokens: 4.
+- Refill rate: 2 tokens per second.
+- Elapsed time: 3 seconds.
+
+The calculation is:
+
+$$
+4 + (3 \times 2) = 10
+$$
+
+The bucket now contains 10 tokens.
+
+If the calculation produces more than the capacity, the extra tokens are discarded.
+
+### Why Use Elapsed Time?
+
+A background timer for every client would create unnecessary work. Calculating elapsed time when a request arrives avoids running a separate timer for each bucket.
+
+The server only needs to remember:
+
+- The current token count.
+- The time of the previous refill calculation.
+
+---
+
+## 4. Implementing a Token Bucket
+
+Now create a token bucket using Go's standard library.
+
+We will use:
+
+- `time` for tracking elapsed time.
+- `sync` for protecting shared data.
+- `net/http` later for middleware.
+
+Create a file named `main.go`.
+
+**File: `main.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+    "fmt"
+    "sync"
+    "time"
+)
+
+type TokenBucket struct {
+    mu         sync.Mutex
+    tokens     float64
+    capacity   float64
+    refillRate float64
+    lastRefill time.Time
+}
+
+func NewTokenBucket(capacity, refillRate float64) *TokenBucket {
+    now := time.Now()
+
+    return &TokenBucket{
+        tokens:     capacity,
+        capacity:   capacity,
+        refillRate: refillRate,
+        lastRefill: now,
+    }
+}
+
+func (b *TokenBucket) Allow() bool {
+    b.mu.Lock()
+    defer b.mu.Unlock()
+
+    now := time.Now()
+
+    elapsed := now.Sub(b.lastRefill).Seconds()
+
+    b.tokens += elapsed * b.refillRate
+
+    if b.tokens > b.capacity {
+        b.tokens = b.capacity
+    }
+
+    b.lastRefill = now
+
+    if b.tokens < 1 {
+        return false
+    }
+
+    b.tokens--
+
+    return true
+}
 
 func main() {
-	fmt.Println("Hello from Rate Limiting")
+    bucket := NewTokenBucket(3, 1)
+
+    for i := 1; i <= 5; i++ {
+        if bucket.Allow() {
+            fmt.Printf("Request %d: allowed\n", i)
+        } else {
+            fmt.Printf("Request %d: rejected\n", i)
+        }
+    }
 }
 ```
 
-## Next Steps
+### Run the Program
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying rate limiting to a small project.
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Request 1: allowed
+Request 2: allowed
+Request 3: allowed
+Request 4: rejected
+Request 5: rejected
+```
+
+The bucket starts with three tokens. Each request consumes one token, so the first three requests are allowed.
+
+The remaining requests are rejected because no tokens are available. Since the loop runs quickly, there is not enough time for the bucket to refill.
+
+### Understanding the Mutex
+
+The token bucket contains a `sync.Mutex` because multiple HTTP requests can arrive simultaneously.
+
+Go's HTTP server handles incoming requests concurrently. Without synchronization, multiple goroutines could read and modify the token count at the same time.
+
+Consider two requests arriving when only one token remains.
+
+Both goroutines might read the same token count and both decide that a token is available. This could allow more requests than intended.
+
+The mutex prevents that situation:
+
+```go
+b.mu.Lock()
+defer b.mu.Unlock()
+```
+
+Only one goroutine can modify the bucket at a time.
+
+The mutex protects the bucket's shared state, including its token count and refill timestamp.
+
+---
+
+## 5. Managing Multiple Clients
+
+A real API needs a separate bucket for each client.
+
+If every client shares one bucket, one user's requests could consume tokens that belong to everyone else.
+
+We can solve this using a map.
+
+The map stores a client identifier and its corresponding token bucket.
+
+```go
+map[string]*TokenBucket
+```
+
+For example:
+
+```text
+client-1 -> TokenBucket
+client-2 -> TokenBucket
+client-3 -> TokenBucket
+```
+
+Each client receives an independent rate limit.
+
+### Creating a Rate Limiter
+
+Create a `RateLimiter` structure that manages all client buckets.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+    "time"
+)
+
+type TokenBucket struct {
+    tokens     float64
+    capacity   float64
+    refillRate float64
+    lastRefill time.Time
+    lastSeen   time.Time
+}
+
+type RateLimiter struct {
+    mu         sync.Mutex
+    clients    map[string]*TokenBucket
+    capacity   float64
+    refillRate float64
+    idleTime   time.Duration
+}
+
+func NewRateLimiter(
+    capacity float64,
+    refillRate float64,
+    idleTime time.Duration,
+) *RateLimiter {
+    return &RateLimiter{
+        clients:    make(map[string]*TokenBucket),
+        capacity:   capacity,
+        refillRate: refillRate,
+        idleTime:   idleTime,
+    }
+}
+
+func (rl *RateLimiter) Allow(clientID string) bool {
+    rl.mu.Lock()
+    defer rl.mu.Unlock()
+
+    now := time.Now()
+
+    bucket, exists := rl.clients[clientID]
+
+    if !exists {
+        bucket = &TokenBucket{
+            tokens:     rl.capacity,
+            capacity:   rl.capacity,
+            refillRate: rl.refillRate,
+            lastRefill: now,
+            lastSeen:   now,
+        }
+
+        rl.clients[clientID] = bucket
+    }
+
+    elapsed := now.Sub(bucket.lastRefill).Seconds()
+
+    bucket.tokens += elapsed * bucket.refillRate
+
+    if bucket.tokens > bucket.capacity {
+        bucket.tokens = bucket.capacity
+    }
+
+    bucket.lastRefill = now
+    bucket.lastSeen = now
+
+    if bucket.tokens < 1 {
+        return false
+    }
+
+    bucket.tokens--
+
+    return true
+}
+
+func main() {
+    limiter := NewRateLimiter(2, 1, time.Minute)
+
+    clients := []string{
+        "client-1",
+        "client-1",
+        "client-1",
+        "client-2",
+        "client-2",
+    }
+
+    for _, client := range clients {
+        if limiter.Allow(client) {
+            fmt.Println(client, "allowed")
+        } else {
+            fmt.Println(client, "rejected")
+        }
+    }
+}
+```
+
+### Run the Program
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+client-1 allowed
+client-1 allowed
+client-1 rejected
+client-2 allowed
+client-2 allowed
+```
+
+Client 1 consumes its two initial tokens. Its third request is rejected.
+
+Client 2 has a separate bucket, so its requests are still allowed.
+
+### Why Is the Map Also Protected?
+
+The `RateLimiter` has its own mutex:
+
+```go
+mu sync.Mutex
+```
+
+The map is shared between multiple HTTP requests. Two goroutines might try to create a bucket for the same client simultaneously.
+
+Protecting the map prevents concurrent map access and ensures that each client has a single bucket.
+
+In this implementation, the rate limiter mutex also protects each bucket's fields. This keeps the example straightforward, but it means requests for different clients briefly wait for the same lock.
+
+For a high-throughput application, you can improve concurrency by using per-bucket mutexes or sharded maps.
+
+---
+
+## 6. Cleaning Up Inactive Clients
+
+There is an important problem with the previous implementation.
+
+Every new client creates an entry in the map. If thousands of different clients make requests, the map can continue growing.
+
+Even if those clients never return, their buckets remain in memory.
+
+This is a memory management problem.
+
+We can solve it by removing clients that have been inactive for a specified period.
+
+Our `TokenBucket` already contains:
+
+```go
+lastSeen time.Time
+```
+
+This field records the most recent request from the client.
+
+We can periodically remove buckets whose `lastSeen` timestamp is older than the configured idle duration.
+
+### Adding a Cleanup Method
+
+Add this method to the `RateLimiter`:
+
+```go
+func (rl *RateLimiter) Cleanup() {
+    rl.mu.Lock()
+    defer rl.mu.Unlock()
+
+    now := time.Now()
+
+    for clientID, bucket := range rl.clients {
+        if now.Sub(bucket.lastSeen) > rl.idleTime {
+            delete(rl.clients, clientID)
+        }
+    }
+}
+```
+
+This method:
+
+1. Locks the client map.
+2. Gets the current time.
+3. Checks every client's last activity.
+4. Deletes inactive buckets.
+5. Releases the mutex when the method returns.
+
+### Running Cleanup Automatically
+
+Calling `Cleanup()` manually after every request is unnecessary. Instead, run it periodically in a background goroutine.
+
+Add this method:
+
+```go
+func (rl *RateLimiter) StartCleanup(interval time.Duration) {
+    ticker := time.NewTicker(interval)
+
+    go func() {
+        defer ticker.Stop()
+
+        for range ticker.C {
+            rl.Cleanup()
+        }
+    }()
+}
+```
+
+The ticker triggers cleanup at regular intervals.
+
+For example:
+
+```go
+limiter.StartCleanup(time.Minute)
+```
+
+This checks for inactive clients once per minute.
+
+The cleanup operation uses the same mutex as request processing, so it cannot delete map entries while another goroutine is accessing the map.
+
+For production systems, choose the cleanup interval and idle duration carefully. A very short idle duration can cause frequently returning clients to lose their existing bucket state.
+
+---
+
+## 7. Identifying Clients by IP Address
+
+A rate limiter needs a client identifier.
+
+For public APIs, a common approach is to identify clients by their IP address.
+
+Go provides the client's remote address through:
+
+```go
+r.RemoteAddr
+```
+
+However, this value usually includes both the IP address and the port.
+
+For example:
+
+```text
+192.0.2.10:54321
+```
+
+Use `net.SplitHostPort` to extract the IP address.
+
+### Creating a Client IP Helper
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+    "fmt"
+    "net"
+    "net/http"
+    "strings"
+)
+
+func ClientIP(r *http.Request) string {
+    host, _, err := net.SplitHostPort(r.RemoteAddr)
+
+    if err == nil {
+        return host
+    }
+
+    return strings.TrimSpace(r.RemoteAddr)
+}
+
+func handler(w http.ResponseWriter, r *http.Request) {
+    ip := ClientIP(r)
+
+    fmt.Fprintf(w, "Your IP: %s", ip)
+}
+
+func main() {
+    http.HandleFunc("/", handler)
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+### Run the Server
+
+```bash
+go run main.go
+```
+
+Visit:
+
+```text
+http://localhost:8080
+```
+
+Example response:
+
+```text
+Your IP: 127.0.0.1
+```
+
+The exact IP depends on how the client connects to the server.
+
+### What About X-Forwarded-For?
+
+In production, your API might run behind a reverse proxy, load balancer, or CDN.
+
+In that situation, `r.RemoteAddr` may contain the proxy's IP address rather than the original client's IP.
+
+A proxy can provide the original client IP through the `X-Forwarded-For` header.
+
+For example:
+
+```text
+X-Forwarded-For: 198.51.100.25
+```
+
+However, there is a serious security issue.
+
+Clients can send their own `X-Forwarded-For` headers. If your application blindly trusts this header, an attacker can change their apparent IP address and bypass IP-based rate limits.
+
+Only trust forwarded IP headers when your application is behind a trusted proxy that removes or correctly overwrites client-supplied forwarding headers.
+
+Your infrastructure should define which proxy addresses are trusted. The application should then extract the client IP according to that trusted proxy configuration.
+
+For a simple application that is not behind a proxy, use `RemoteAddr` and ignore `X-Forwarded-For`.
+
+---
+
+## 8. Identifying Authenticated Users
+
+IP-based rate limiting is useful, but it is not always enough.
+
+Several users may share the same public IP address because of:
+
+- Office networks.
+- Schools and universities.
+- Mobile carrier networks.
+- Shared Wi-Fi connections.
+- Public internet access points.
+
+In these situations, one user's requests could affect another user's limit.
+
+For authenticated API endpoints, it is often better to identify clients by their authenticated user ID.
+
+Suppose your authentication middleware has already verified a JWT and placed the user ID in the request context.
+
+You can retrieve it like this:
+
+```go
+userID, ok := r.Context().Value("userID").(string)
+
+if !ok || userID == "" {
+    http.Error(w, "Unauthorized", http.StatusUnauthorized)
+    return
+}
+```
+
+Then use the user ID as the rate limiter key:
+
+```go
+allowed := limiter.Allow("user:" + userID)
+```
+
+For unauthenticated requests, use an IP-based identifier:
+
+```go
+allowed := limiter.Allow("ip:" + ClientIP(r))
+```
+
+Adding prefixes helps prevent accidental collisions between different identifier types.
+
+For example:
+
+```text
+ip:192.0.2.10
+user:42
+```
+
+A good API may use both approaches:
+
+- IP-based limits for public endpoints.
+- User-based limits for authenticated endpoints.
+- Additional account-based limits for sensitive actions.
+
+You should not assume that authentication automatically prevents abuse. Authenticated users can also send excessive requests.
+
+---
+
+## 9. Returning HTTP 429 Responses
+
+When a client exceeds its rate limit, the server should return:
+
+```text
+429 Too Many Requests
+```
+
+HTTP 429 tells the client that it has sent too many requests within a given period.
+
+A useful response should also explain when the client can retry.
+
+### Retry-After Header
+
+The `Retry-After` header tells the client how long it should wait before trying again.
+
+For example:
+
+```text
+Retry-After: 5
+```
+
+This indicates that the client should wait approximately five seconds.
+
+The value can be expressed as a delay in seconds or as an HTTP date.
+
+For our token bucket, we can calculate the time needed to refill one token.
+
+$$
+\text\{Retry Seconds\} = \frac\{1 - \text\{Current Tokens\}\}\{\text\{Refill Rate\}\}
+$$
+
+For example, if the bucket has 0.5 tokens and refills at 2 tokens per second:
+
+$$
+\frac\{1 - 0.5\}\{2\} = 0.25
+$$
+
+The client needs approximately 0.25 seconds to receive another token.
+
+HTTP `Retry-After` uses whole seconds for a delay value, so round the result up to avoid telling the client to retry too early.
+
+### Rate-Limit Headers
+
+You can also provide useful information through response headers.
+
+Common application-level headers include:
+
+```text
+X-RateLimit-Limit: 10
+X-RateLimit-Remaining: 0
+X-RateLimit-Reset: 15
+```
+
+These are commonly used conventions, not a universal requirement for every API.
+
+Their meanings are:
+
+- `X-RateLimit-Limit`: The configured bucket capacity.
+- `X-RateLimit-Remaining`: The number of currently available whole tokens.
+- `X-RateLimit-Reset`: Approximate seconds until the bucket is full again.
+
+The reset value in this example describes a full refill, not simply the time until the next request becomes available.
+
+The following example adds a method that returns the current bucket information.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+    "math"
+    "sync"
+    "time"
+)
+
+type TokenBucket struct {
+    tokens     float64
+    capacity   float64
+    refillRate float64
+    lastRefill time.Time
+}
+
+type RateLimiter struct {
+    mu         sync.Mutex
+    clients    map[string]*TokenBucket
+    capacity   float64
+    refillRate float64
+}
+
+func NewRateLimiter(capacity, refillRate float64) *RateLimiter {
+    return &RateLimiter{
+        clients:    make(map[string]*TokenBucket),
+        capacity:   capacity,
+        refillRate: refillRate,
+    }
+}
+
+func (rl *RateLimiter) Allow(clientID string) (
+    bool,
+    int,
+    int,
+) {
+    rl.mu.Lock()
+    defer rl.mu.Unlock()
+
+    now := time.Now()
+
+    bucket, exists := rl.clients[clientID]
+
+    if !exists {
+        bucket = &TokenBucket{
+            tokens:     rl.capacity,
+            capacity:   rl.capacity,
+            refillRate: rl.refillRate,
+            lastRefill: now,
+        }
+
+        rl.clients[clientID] = bucket
+    }
+
+    elapsed := now.Sub(bucket.lastRefill).Seconds()
+
+    bucket.tokens += elapsed * bucket.refillRate
+
+    if bucket.tokens > bucket.capacity {
+        bucket.tokens = bucket.capacity
+    }
+
+    bucket.lastRefill = now
+
+    allowed := bucket.tokens >= 1
+
+    if allowed {
+        bucket.tokens--
+    }
+
+    remaining := int(math.Floor(bucket.tokens))
+
+    resetSeconds := int(math.Ceil(
+        (bucket.capacity - bucket.tokens) / bucket.refillRate,
+    ))
+
+    return allowed, remaining, resetSeconds
+}
+```
+
+This version returns three values:
+
+- Whether the request is allowed.
+- The number of remaining whole tokens.
+- The approximate time until the bucket becomes full.
+
+It assumes the refill rate is greater than zero. A production constructor should validate configuration so that capacity and refill rate are positive.
+
+Notice that the method holds the mutex while updating and reading the bucket. This keeps the returned values consistent with the decision to allow or reject the request.
+
+---
+
+## 10. Building Rate Limiting Middleware
+
+Middleware is a good place to apply rate limiting because it can protect multiple handlers without repeating the same logic.
+
+Our middleware will:
+
+1. Identify the client.
+2. Ask the rate limiter whether the request is allowed.
+3. Set rate-limit headers.
+4. Return HTTP 429 if the client exceeds the limit.
+5. Call the next handler if the request is allowed.
+
+### Complete HTTP Example
+
+The following program combines the token bucket, per-client map, cleanup process, client identification, response headers, and HTTP middleware.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+    "fmt"
+    "math"
+    "net"
+    "net/http"
+    "strings"
+    "sync"
+    "time"
+)
+
+type TokenBucket struct {
+    tokens     float64
+    capacity   float64
+    refillRate float64
+    lastRefill time.Time
+    lastSeen   time.Time
+}
+
+type RateLimiter struct {
+    mu         sync.Mutex
+    clients    map[string]*TokenBucket
+    capacity   float64
+    refillRate float64
+    idleTime   time.Duration
+}
+
+func NewRateLimiter(
+    capacity float64,
+    refillRate float64,
+    idleTime time.Duration,
+) *RateLimiter {
+    if capacity <= 0 {
+        panic("capacity must be greater than zero")
+    }
+
+    if refillRate <= 0 {
+        panic("refill rate must be greater than zero")
+    }
+
+    return &RateLimiter{
+        clients:    make(map[string]*TokenBucket),
+        capacity:   capacity,
+        refillRate: refillRate,
+        idleTime:   idleTime,
+    }
+}
+
+func (rl *RateLimiter) Allow(clientID string) (
+    bool,
+    int,
+    int,
+) {
+    rl.mu.Lock()
+    defer rl.mu.Unlock()
+
+    now := time.Now()
+
+    bucket, exists := rl.clients[clientID]
+
+    if !exists {
+        bucket = &TokenBucket{
+            tokens:     rl.capacity,
+            capacity:   rl.capacity,
+            refillRate: rl.refillRate,
+            lastRefill: now,
+            lastSeen:   now,
+        }
+
+        rl.clients[clientID] = bucket
+    }
+
+    elapsed := now.Sub(bucket.lastRefill).Seconds()
+
+    bucket.tokens += elapsed * bucket.refillRate
+
+    if bucket.tokens > bucket.capacity {
+        bucket.tokens = bucket.capacity
+    }
+
+    bucket.lastRefill = now
+    bucket.lastSeen = now
+
+    allowed := bucket.tokens >= 1
+
+    if allowed {
+        bucket.tokens--
+    }
+
+    remaining := int(math.Floor(bucket.tokens))
+
+    retryAfter := 0
+
+    if !allowed {
+        retryAfter = int(math.Ceil(
+            (1 - bucket.tokens) / bucket.refillRate,
+        ))
+    }
+
+    return allowed, remaining, retryAfter
+}
+
+func (rl *RateLimiter) Cleanup() {
+    rl.mu.Lock()
+    defer rl.mu.Unlock()
+
+    now := time.Now()
+
+    for clientID, bucket := range rl.clients {
+        if now.Sub(bucket.lastSeen) > rl.idleTime {
+            delete(rl.clients, clientID)
+        }
+    }
+}
+
+func (rl *RateLimiter) StartCleanup(interval time.Duration) {
+    ticker := time.NewTicker(interval)
+
+    go func() {
+        defer ticker.Stop()
+
+        for range ticker.C {
+            rl.Cleanup()
+        }
+    }()
+}
+
+func ClientIP(r *http.Request) string {
+    host, _, err := net.SplitHostPort(r.RemoteAddr)
+
+    if err == nil {
+        return host
+    }
+
+    return strings.TrimSpace(r.RemoteAddr)
+}
+
+func RateLimitMiddleware(
+    limiter *RateLimiter,
+) func(http.Handler) http.Handler {
+    return func(next http.Handler) http.Handler {
+        return http.HandlerFunc(func(
+            w http.ResponseWriter,
+            r *http.Request,
+        ) {
+            clientID := "ip:" + ClientIP(r)
+
+            allowed, remaining, retryAfter := limiter.Allow(clientID)
+
+            w.Header().Set(
+                "X-RateLimit-Limit",
+                fmt.Sprint(limiter.capacity),
+            )
+
+            w.Header().Set(
+                "X-RateLimit-Remaining",
+                fmt.Sprint(remaining),
+            )
+
+            if !allowed {
+                w.Header().Set(
+                    "Retry-After",
+                    fmt.Sprint(retryAfter),
+                )
+
+                http.Error(
+                    w,
+                    "Too Many Requests",
+                    http.StatusTooManyRequests,
+                )
+
+                return
+            }
+
+            next.ServeHTTP(w, r)
+        })
+    }
+}
+
+func homeHandler(w http.ResponseWriter, r *http.Request) {
+    fmt.Fprintln(w, "Welcome to the API")
+}
+
+func main() {
+    limiter := NewRateLimiter(
+        5,
+        1,
+        5*time.Minute,
+    )
+
+    limiter.StartCleanup(time.Minute)
+
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("/", homeHandler)
+
+    handler := RateLimitMiddleware(limiter)(mux)
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    err := http.ListenAndServe(":8080", handler)
+
+    if err != nil {
+        panic(err)
+    }
+}
+```
+
+### Run the Server
+
+```bash
+go run main.go
+```
+
+Expected terminal output:
+
+```text
+Server running at http://localhost:8080
+```
+
+Send a request:
+
+```bash
+curl -i http://localhost:8080/
+```
+
+Example response:
+
+```text
+HTTP/1.1 200 OK
+X-Ratelimit-Limit: 5
+X-Ratelimit-Remaining: 4
+Content-Type: text/plain; charset=utf-8
+
+Welcome to the API
+```
+
+Send requests repeatedly until the bucket becomes empty.
+
+A rejected request will return a response similar to:
+
+```text
+HTTP/1.1 429 Too Many Requests
+Retry-After: 1
+X-Ratelimit-Limit: 5
+X-Ratelimit-Remaining: 0
+Content-Type: text/plain; charset=utf-8
+
+Too Many Requests
+```
+
+The exact remaining-token and retry values depend on how much time passes between requests.
+
+### Important Implementation Details
+
+The example uses a single mutex for both the client map and individual bucket updates. This is easy to understand and safe for concurrent access, but it can become a bottleneck when many requests arrive simultaneously.
+
+The middleware also uses `RemoteAddr` rather than blindly trusting `X-Forwarded-For`. If your application runs behind a trusted reverse proxy, replace the IP extraction logic with one that validates the proxy chain.
+
+The `X-RateLimit-*` headers are application conventions. If your API needs to follow a particular standardized header format, implement that format consistently and document its meaning.
+
+For production deployments, remember that this in-memory limiter only works within one application process. Multiple server instances need shared rate-limit state or a centralized gateway.
+
+---
+
+## 11. Applying Stricter Limits to Login Endpoints
+
+Not every API endpoint has the same security requirements.
+
+A public product-list endpoint may allow many requests, while a login endpoint should have a much stricter limit.
+
+Login endpoints are particularly sensitive because attackers can automate password guesses.
+
+For example:
+
+| Endpoint | Example policy |
+|---|---|
+| GET /products | 100 requests per minute |
+| GET /profile | 60 requests per minute |
+| POST /login | 5 requests per minute |
+| POST /password-reset | 3 requests per 10 minutes |
+
+These are example policies, not universal security standards. Your actual limits should depend on your application's users, traffic, and security requirements.
+
+### Separate Limiters for Different Endpoints
+
+You can create separate rate limiter instances for different groups of routes.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "time"
+)
+
+func loginHandler(w http.ResponseWriter, r *http.Request) {
+    fmt.Fprintln(w, "Login endpoint")
+}
+
+func productsHandler(w http.ResponseWriter, r *http.Request) {
+    fmt.Fprintln(w, "Products endpoint")
+}
+
+func main() {
+    generalLimiter := NewRateLimiter(
+        100,
+        100.0/60.0,
+        5*time.Minute,
+    )
+
+    loginLimiter := NewRateLimiter(
+        5,
+        5.0/60.0,
+        10*time.Minute,
+    )
+
+    mux := http.NewServeMux()
+
+    mux.Handle(
+        "/products",
+        RateLimitMiddleware(generalLimiter)(
+            http.HandlerFunc(productsHandler),
+        ),
+    )
+
+    mux.Handle(
+        "/login",
+        RateLimitMiddleware(loginLimiter)(
+            http.HandlerFunc(loginHandler),
+        ),
+    )
+
+    generalLimiter.StartCleanup(time.Minute)
+    loginLimiter.StartCleanup(time.Minute)
+
+    fmt.Println("Server running at http://localhost:8080")
+
+    if err := http.ListenAndServe(":8080", mux); err != nil {
+        panic(err)
+    }
+}
+```
+
+This example reuses the `NewRateLimiter` and `RateLimitMiddleware` implementations from the previous section. Place those definitions in the same package when running it.
+
+The login limiter starts with five tokens and refills at approximately five tokens per minute. The general limiter has a much larger capacity and refill rate.
+
+### Additional Login Security
+
+Rate limiting should be one part of a broader authentication security strategy.
+
+Consider the following protections:
+
+- Use strong password hashing, such as bcrypt or Argon2.
+- Avoid revealing whether an email address or username exists.
+- Apply limits by both IP address and account where appropriate.
+- Monitor repeated failed login attempts.
+- Use secure password-reset and verification-code flows.
+- Consider temporary account restrictions or additional verification for suspicious activity.
+
+Be careful with account-only limits. An attacker might intentionally trigger a lockout for another person's account. Combining IP-based and account-based controls can reduce this risk.
+
+---
+
+## 12. Using an External Rate Limiting Package
+
+Go's standard library provides the building blocks needed to implement rate limiting, but it does not include a dedicated token bucket rate limiter.
+
+The Go ecosystem provides a popular alternative:
+
+```text
+golang.org/x/time/rate
+```
+
+**External package**
+
+Install it with:
+
+```bash
+go get golang.org/x/time/rate
+```
+
+A basic example looks like this:
+
+```go
+package main
+
+import (
+    "fmt"
+    "time"
+
+    "golang.org/x/time/rate"
+)
+
+func main() {
+    limiter := rate.NewLimiter(
+        rate.Every(time.Second),
+        5,
+    )
+
+    for i := 1; i <= 7; i++ {
+        if limiter.Allow() {
+            fmt.Printf("Request %d: allowed\n", i)
+        } else {
+            fmt.Printf("Request %d: rejected\n", i)
+        }
+    }
+}
+```
+
+Expected output:
+
+```text
+Request 1: allowed
+Request 2: allowed
+Request 3: allowed
+Request 4: allowed
+Request 5: allowed
+Request 6: rejected
+Request 7: rejected
+```
+
+The first argument configures the refill interval, while the second configures the bucket capacity.
+
+Here, the limiter allows an initial burst of five requests and refills at one token per second.
+
+The package also provides methods such as:
+
+- `Allow()` to check whether an event can happen immediately.
+- `Wait()` to wait until an event is allowed.
+- `Reserve()` to reserve permission for a future event.
+
+For HTTP APIs, `Allow()` is often useful because you generally want to reject excessive requests rather than keep HTTP handlers waiting.
+
+You can also create one limiter per client and store those limiters in a synchronized map, just as we did with our standard-library implementation.
+
+The external package is a good choice when you need a maintained implementation rather than writing your own token bucket logic.
+
+---
+
+## 13. Production Considerations
+
+The in-memory implementation is useful for learning and small applications, but production systems require additional planning.
+
+### 13.1 Multiple Server Instances
+
+Imagine your API runs on three servers:
+
+```text
+             Load Balancer
+              /    |    \
+             /     |     \
+          API 1  API 2  API 3
+```
+
+Each server has its own memory and its own rate limiter map.
+
+A client might send requests to different servers and receive a separate bucket on each one.
+
+For example, if each server allows 100 requests per minute, the client could potentially make more than 100 requests across the entire system.
+
+For distributed rate limiting, use shared state or an API gateway that enforces a common policy.
+
+Redis is a common option for storing shared rate-limit information. When implementing distributed limits, use atomic operations or scripts so concurrent servers cannot incorrectly consume the same allowance.
+
+### 13.2 Memory Protection
+
+An attacker could send requests with many different IP addresses or identifiers, causing your map to grow.
+
+Idle cleanup helps, but it does not prevent a large number of clients from appearing at once.
+
+Consider:
+
+- Limiting the total number of tracked clients.
+- Applying request filtering before allocating per-client state.
+- Using a reverse proxy or API gateway.
+- Monitoring memory consumption.
+- Choosing an appropriate idle expiration period.
+
+### 13.3 Avoid Trusting User-Controlled Identifiers
+
+Never allow a client to choose an arbitrary rate-limit identity through a normal request parameter.
+
+For example, this is unsafe:
+
+```go
+clientID := r.URL.Query().Get("userID")
+```
+
+An attacker could change the value and create a new bucket for every request.
+
+Use verified information from the connection or authenticated request context instead.
+
+### 13.4 Monitor Rate-Limit Events
+
+Rate limiting becomes more useful when you can observe its behavior.
+
+Track useful information such as:
+
+- Number of rejected requests.
+- Most frequently limited endpoints.
+- Repeated failed login attempts.
+- Client identifiers responsible for excessive traffic.
+- Rate-limit configuration changes.
+
+Avoid logging passwords, access tokens, or other sensitive authentication data.
+
+### 13.5 Make Policies Clear to API Clients
+
+Document your rate limits so developers know how to use your API responsibly.
+
+A useful API documentation page should explain:
+
+- The allowed request rate.
+- Whether limits apply per IP or per user.
+- What happens when a limit is exceeded.
+- Which response headers are returned.
+- How clients should handle HTTP 429.
+- Whether different endpoints have different limits.
+
+Clients should use exponential backoff or another controlled retry strategy rather than immediately retrying every rejected request.
+
+---
+
+## 14. Common Mistakes
+
+### Mistake 1: Using One Bucket for Every Client
+
+If every user shares the same bucket, one client's requests can consume the available tokens for everyone.
+
+**Better approach:** Maintain separate buckets using a client identifier such as an IP address or authenticated user ID.
+
+### Mistake 2: Forgetting Mutex Protection
+
+A map accessed by multiple goroutines without synchronization can cause concurrent map access errors.
+
+Token counts can also become incorrect if multiple requests modify them simultaneously.
+
+**Better approach:** Protect shared maps and bucket state using mutexes or another concurrency-safe design.
+
+### Mistake 3: Trusting X-Forwarded-For From Anyone
+
+A client can forge forwarding headers if your application accepts them without validation.
+
+**Better approach:** Trust forwarding information only from known proxies configured to sanitize those headers.
+
+### Mistake 4: Never Cleaning Up Old Buckets
+
+An in-memory map can grow indefinitely when every new client creates another entry.
+
+**Better approach:** Track client activity and periodically remove inactive buckets.
+
+### Mistake 5: Returning HTTP 200 When the Limit Is Exceeded
+
+A successful status code makes it difficult for API clients to understand that their requests were rejected because of rate limiting.
+
+**Better approach:** Return HTTP 429 with a useful error message and a `Retry-After` header.
+
+### Mistake 6: Using the Same Limit for Every Endpoint
+
+A public read endpoint and a login endpoint have different security and resource requirements.
+
+**Better approach:** Configure separate limits for sensitive and resource-intensive endpoints.
+
+### Mistake 7: Assuming In-Memory Limits Work Across Servers
+
+Every server process has its own limiter state. A client may receive additional allowances when requests reach different instances.
+
+**Better approach:** Use shared storage or a centralized rate-limiting layer when running multiple instances.
+
+### Mistake 8: Blocking Requests Instead of Rejecting Them
+
+Making every rejected HTTP request wait for a token can keep handlers and connections occupied unnecessarily.
+
+**Better approach:** Use a non-blocking check and return HTTP 429 when the request exceeds the limit.
+
+---
+
+## 15. Practice Exercises
+
+Test your understanding by implementing these exercises without immediately looking at the solutions.
+
+### Exercise 1: Change the Token Bucket Configuration
+
+Create a token bucket with:
+
+- Capacity of 5 tokens.
+- Refill rate of 2 tokens per second.
+- One token consumed per request.
+
+Send seven requests immediately.
+
+Your task:
+
+1. Print whether each request is allowed.
+2. Explain why the first five requests are allowed.
+3. Wait one second.
+4. Try another request and explain the result.
+
+### Exercise 2: Add Authenticated User Rate Limiting
+
+Assume your authentication middleware stores the authenticated user's ID in the request context.
+
+Your task:
+
+1. Read the user ID from the context.
+2. Create a rate-limit identifier using the prefix `user:`.
+3. Apply a separate rate limiter to authenticated requests.
+4. Return HTTP 401 when the user ID is missing.
+5. Return HTTP 429 when the user exceeds the limit.
+
+### Exercise 3: Add Client Cleanup and Monitoring
+
+Extend your rate limiter with cleanup and basic monitoring.
+
+Your task:
+
+1. Remove client buckets that have been inactive for five minutes.
+2. Run cleanup once per minute.
+3. Track how many requests have been rejected.
+4. Expose the rejection count through a monitoring endpoint.
+5. Protect the monitoring counter against concurrent access.
+
+### Solutions
+
+The following examples demonstrate one possible approach. They are not the only valid implementations.
+
+#### Solution 1: Token Bucket Configuration
+
+```go
+package main
+
+import (
+    "fmt"
+    "time"
+)
+
+type Bucket struct {
+    tokens     float64
+    capacity   float64
+    refillRate float64
+    lastRefill time.Time
+}
+
+func (b *Bucket) Allow() bool {
+    now := time.Now()
+
+    elapsed := now.Sub(b.lastRefill).Seconds()
+
+    b.tokens += elapsed * b.refillRate
+
+    if b.tokens > b.capacity {
+        b.tokens = b.capacity
+    }
+
+    b.lastRefill = now
+
+    if b.tokens < 1 {
+        return false
+    }
+
+    b.tokens--
+
+    return true
+}
+
+func main() {
+    bucket := Bucket{
+        tokens:     5,
+        capacity:   5,
+        refillRate: 2,
+        lastRefill: time.Now(),
+    }
+
+    for i := 1; i <= 7; i++ {
+        fmt.Println(i, bucket.Allow())
+    }
+
+    time.Sleep(time.Second)
+
+    fmt.Println("After waiting:", bucket.Allow())
+}
+```
+
+Expected initial output:
+
+```text
+1 true
+2 true
+3 true
+4 true
+5 true
+6 false
+7 false
+```
+
+After waiting approximately one second, another request should be allowed because the bucket has received new tokens.
+
+#### Solution 2: Authenticated User Rate Limiting
+
+This example assumes authentication middleware has already stored the user ID in the request context.
+
+```go
+package main
+
+import (
+    "net/http"
+    "time"
+)
+
+func UserRateLimitMiddleware(
+    limiter *RateLimiter,
+) func(http.Handler) http.Handler {
+    return func(next http.Handler) http.Handler {
+        return http.HandlerFunc(func(
+            w http.ResponseWriter,
+            r *http.Request,
+        ) {
+            userID, ok := r.Context().Value("userID").(string)
+
+            if !ok || userID == "" {
+                http.Error(
+                    w,
+                    "Unauthorized",
+                    http.StatusUnauthorized,
+                )
+                return
+            }
+
+            clientID := "user:" + userID
+
+            allowed, _, retryAfter := limiter.Allow(clientID)
+
+            if !allowed {
+                w.Header().Set(
+                    "Retry-After",
+                    fmt.Sprint(retryAfter),
+                )
+
+                http.Error(
+                    w,
+                    "Too Many Requests",
+                    http.StatusTooManyRequests,
+                )
+                return
+            }
+
+            next.ServeHTTP(w, r)
+        })
+    }
+}
+
+func main() {
+    limiter := NewRateLimiter(
+        30,
+        30.0/60.0,
+        5*time.Minute,
+    )
+
+    _ = limiter
+}
+```
+
+The middleware uses the authenticated user ID rather than a value supplied directly by the client.
+
+To run this example, place it in the same package as the `RateLimiter` implementation from the earlier sections and add the `fmt` import.
+
+#### Solution 3: Cleanup and Rejection Monitoring
+
+A monitoring counter needs synchronization because multiple HTTP handlers may increment it simultaneously.
+
+```go
+package main
+
+import (
+    "fmt"
+    "net/http"
+    "sync"
+    "time"
+)
+
+type Metrics struct {
+    mu       sync.Mutex
+    rejected int
+}
+
+func (m *Metrics) RecordRejected() {
+    m.mu.Lock()
+    defer m.mu.Unlock()
+
+    m.rejected++
+}
+
+func (m *Metrics) RejectedCount() int {
+    m.mu.Lock()
+    defer m.mu.Unlock()
+
+    return m.rejected
+}
+
+func main() {
+    metrics := &Metrics{}
+
+    http.HandleFunc("/metrics", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        fmt.Fprintf(
+            w,
+            "rejected_requests %d\n",
+            metrics.RejectedCount(),
+        )
+    })
+
+    limiter := NewRateLimiter(
+        5,
+        1,
+        5*time.Minute,
+    )
+
+    limiter.StartCleanup(time.Minute)
+
+    _ = limiter
+    _ = metrics
+
+    http.ListenAndServe(":8080", nil)
+}
+```
+
+In your rate-limit middleware, call:
+
+```go
+metrics.RecordRejected()
+```
+
+whenever a request is rejected.
+
+The monitoring endpoint returns an example metric:
+
+```text
+rejected_requests 12
+```
+
+The complete application should pass the same `Metrics` instance to the middleware and register the metrics endpoint on its HTTP mux.
+
+---
+
+## Summary
+
+- Rate limiting controls how frequently clients can send requests to an API.
+- It helps prevent abuse, reduce brute-force attempts, improve fairness, and protect server resources.
+- Fixed window uses a counter that resets after a fixed period.
+- Sliding window counts requests over a continuously moving time range.
+- Token bucket allows controlled bursts while refilling tokens over time.
+- A token bucket can be implemented with elapsed-time calculations instead of background refill timers.
+- Use a mutex to protect shared client maps and token bucket state.
+- Maintain separate buckets for different clients using IP addresses or authenticated user IDs.
+- Never blindly trust `X-Forwarded-For`; only accept forwarded client information from trusted proxies.
+- Remove inactive client buckets periodically to prevent unnecessary memory growth.
+- Return HTTP 429 when a client exceeds its limit and include a `Retry-After` header.
+- Apply stricter limits to sensitive endpoints such as login and password reset.
+- In-memory rate limiting does not automatically work across multiple server instances.
+- The external package `golang.org/x/time/rate` provides a maintained token bucket implementation.
+
+Next: Learn about API security best practices to protect your Go REST API against common attacks and security vulnerabilities.

@@ -1,36 +1,1717 @@
 ---
 title: "Middleware"
-description: "Learn about middleware in Go."
 order: 8
 section: "Go - REST API Development"
-slug: "middleware"
+description: "Learn how to build and compose API middleware in Go for request logging, panic recovery, request IDs, CORS, and security headers."
 ---
 
-## Overview
+Imagine an API request passing through several checkpoints before reaching its destination. One checkpoint records who made the request, another checks security rules, and another handles unexpected failures. Only after passing through these checkpoints does the request reach the actual API handler.
 
-Middleware fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In Go REST APIs, middleware provides these checkpoints. Middleware lets you add shared behavior around handlers without repeating the same code in every endpoint.
 
-## Key Concepts
+For example, you can use middleware to log API requests, generate request IDs, recover from panics, configure CORS, and add security headers. This lesson focuses on building and composing these features using Go's standard library.
 
-- Understand the core idea behind middleware.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Middleware in Go REST APIs
+
+Go's `net/http` package uses handlers to process HTTP requests.
+
+A handler implements the `http.Handler` interface:
+
+```go
+type Handler interface {
+	ServeHTTP(ResponseWriter, *Request)
+}
+```
+
+Middleware is a function that accepts one handler and returns another handler.
+
+Its common signature is:
+
+```go
+func(http.Handler) http.Handler
+```
+
+This pattern allows middleware to run code before and after the next handler.
+
+### A basic middleware function
+
+Consider middleware that logs when a request starts and finishes.
+
+```go
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Println("Request started")
+
+		next.ServeHTTP(w, r)
+
+		log.Println("Request finished")
+	})
+}
+```
+
+The `next` parameter represents the next handler in the chain.
+
+Calling `next.ServeHTTP` passes control to that handler. Code before this call runs before the next handler, while code after it runs when the next handler returns.
+
+### Why use middleware in an API?
+
+REST APIs commonly need shared behavior across many endpoints.
+
+Examples include:
+
+- Logging request methods, paths, and response statuses.
+- Generating request IDs for debugging.
+- Recovering from unexpected panics.
+- Handling browser cross-origin requests.
+- Adding security-related response headers.
+- Checking authentication and authorization.
+- Applying rate limits.
+
+Middleware keeps these responsibilities separate from endpoint-specific business logic.
+
+---
+
+## 2. Understanding the Middleware Chain
+
+Middleware functions can wrap other middleware functions.
+
+This creates a chain through which every request passes before reaching the final handler.
+
+Consider three middleware functions:
+
+1. Request ID middleware.
+2. Logging middleware.
+3. Security headers middleware.
+
+You can compose them like this:
+
+```go
+handler := requestIDMiddleware(
+	loggingMiddleware(
+		securityHeadersMiddleware(
+			apiHandler,
+		),
+	),
+)
+```
+
+The request passes through the middleware in this order:
+
+1. Request ID middleware starts.
+2. Logging middleware starts.
+3. Security headers middleware starts.
+4. The API handler runs.
+5. Security headers middleware finishes.
+6. Logging middleware finishes.
+7. Request ID middleware finishes.
+
+### Visualizing execution order
+
+```text
+Incoming Request
+      |
+      v
+Request ID Middleware
+      |
+      v
+Logging Middleware
+      |
+      v
+Security Headers Middleware
+      |
+      v
+API Handler
+      |
+      v
+Security Headers Middleware
+      |
+      v
+Logging Middleware
+      |
+      v
+Request ID Middleware
+      |
+      v
+Outgoing Response
+```
+
+The order is important because each middleware can affect the request or response before passing control onward.
+
+### Create a simple middleware chain
+
+Save this example as `main.go`.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"log"
+	"net/http"
+)
+
+func firstMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Println("First: before")
+		next.ServeHTTP(w, r)
+		log.Println("First: after")
+	})
+}
+
+func secondMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Println("Second: before")
+		next.ServeHTTP(w, r)
+		log.Println("Second: after")
+	})
+}
+
+func apiHandler(w http.ResponseWriter, r *http.Request) {
+	log.Println("Handler: processing request")
+	fmt.Fprintln(w, "API response")
+}
 
 func main() {
-	fmt.Println("Hello from Middleware")
+	handler := firstMiddleware(
+		secondMiddleware(
+			http.HandlerFunc(apiHandler),
+		),
+	)
+
+	http.Handle("/", handler)
+
+	log.Println("Server running at :8080")
+	log.Fatal(http.ListenAndServe(":8080", nil))
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying middleware to a small project.
+```bash
+go run main.go
+```
+
+In another terminal:
+
+```bash
+curl http://localhost:8080/
+```
+
+Expected response:
+
+```text
+API response
+```
+
+Expected server logs:
+
+```text
+First: before
+Second: before
+Handler: processing request
+Second: after
+First: after
+```
+
+This demonstrates the nested execution pattern.
+
+### Middleware order in production
+
+A typical API might use this order:
+
+```go
+handler := requestIDMiddleware(
+	loggingMiddleware(
+		recoveryMiddleware(
+			securityHeadersMiddleware(
+				corsMiddleware(apiRouter),
+			),
+		),
+	),
+)
+```
+
+The outer middleware starts first and finishes last.
+
+Choose the order according to your requirements. For example, request ID middleware should run before logging and recovery so those components can include the same request ID in their output.
+
+---
+
+## 3. Request Logging With Status Capture
+
+Logging API requests helps you understand how your service behaves in production.
+
+Useful information includes:
+
+- HTTP method.
+- Request path.
+- Response status code.
+- Request duration.
+- Request ID.
+
+However, there is one important challenge: `http.ResponseWriter` does not directly expose the status code after a handler finishes.
+
+You can solve this by wrapping `http.ResponseWriter` and recording the first status passed to `WriteHeader`.
+
+### Create a status recorder
+
+Define a custom type:
+
+```go
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+```
+
+Embedding `http.ResponseWriter` allows the wrapper to expose the underlying writer's methods.
+
+Add a custom `WriteHeader` method:
+
+```go
+func (r *statusRecorder) WriteHeader(status int) {
+	if r.wroteHeader {
+		return
+	}
+
+	r.status = status
+	r.wroteHeader = true
+
+	r.ResponseWriter.WriteHeader(status)
+}
+```
+
+This records the first status code and forwards it to the original response writer.
+
+### Capture implicit 200 responses
+
+Remember that Go automatically sends `200 OK` when a handler writes a response body without explicitly calling `WriteHeader`.
+
+Your recorder should handle that case too.
+
+```go
+func (r *statusRecorder) Write(p []byte) (int, error) {
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+
+	return r.ResponseWriter.Write(p)
+}
+```
+
+Now the recorder captures both explicit and implicit success statuses.
+
+### Build logging middleware
+
+Save the following as `main.go`.
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+)
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	if r.wroteHeader {
+		return
+	}
+
+	r.status = status
+	r.wroteHeader = true
+
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Write(p []byte) (int, error) {
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+
+	return r.ResponseWriter.Write(p)
+}
+
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+
+		recorder := &statusRecorder{
+			ResponseWriter: w,
+			status:         http.StatusOK,
+		}
+
+		next.ServeHTTP(recorder, r)
+
+		duration := time.Since(start)
+
+		log.Printf(
+			"method=%s path=%s status=%d duration=%s",
+			r.Method,
+			r.URL.Path,
+			recorder.status,
+			duration,
+		)
+	})
+}
+
+func apiHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/users" {
+		fmt.Fprintln(w, `{"users":[]}`)
+		return
+	}
+
+	http.Error(w, "Not found", http.StatusNotFound)
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/users", apiHandler)
+
+	handler := loggingMiddleware(mux)
+
+	log.Println("Server running at :8080")
+	log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test the successful endpoint:
+
+```bash
+curl -i http://localhost:8080/users
+```
+
+Expected response body:
+
+```json
+{"users":[]}
+```
+
+Expected log format:
+
+```text
+method=GET path=/users status=200 duration=...
+```
+
+Test a missing endpoint:
+
+```bash
+curl -i http://localhost:8080/missing
+```
+
+Expected response:
+
+```http
+HTTP/1.1 404 Not Found
+```
+
+The logging middleware records the actual response status rather than assuming every request succeeds.
+
+### Why use a wrapped ResponseWriter?
+
+The wrapper allows middleware to observe response behavior without changing the endpoint's business logic.
+
+This is useful for:
+
+- Request logging.
+- Metrics collection.
+- Monitoring HTTP status distributions.
+- Measuring API response times.
+
+A production response-writer wrapper may also need to preserve optional interfaces such as `http.Flusher`, `http.Hijacker`, and `io.ReaderFrom`, depending on the features your API supports. Be especially careful when adding wrappers around streaming or upgraded connections.
+
+---
+
+## 4. Panic Recovery Middleware
+
+A panic occurs when a Go program encounters an unexpected condition and stops normal execution of the current goroutine.
+
+An API handler might panic because of:
+
+- Unexpected nil values.
+- Invalid assumptions in application code.
+- Unexpected input reaching unsafe code.
+- Programming mistakes.
+
+Without recovery, an unhandled panic can terminate the current request and produce an uncontrolled response.
+
+Recovery middleware can catch panics and return a consistent JSON error response.
+
+### Understanding recover
+
+Go provides the built-in `recover` function.
+
+It can stop a panic from propagating when called from a deferred function in the same goroutine.
+
+Example:
+
+```go
+defer func() {
+	if recovered := recover(); recovered != nil {
+		log.Println("Recovered panic:", recovered)
+	}
+}()
+```
+
+The deferred function runs when the surrounding function returns or panics.
+
+If a panic occurs, `recover` returns the panic value.
+
+### Create JSON recovery middleware
+
+Save this example as `main.go`.
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"runtime/debug"
+)
+
+type APIError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func writeError(
+	w http.ResponseWriter,
+	status int,
+	code string,
+	message string,
+) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+
+	if err := json.NewEncoder(w).Encode(APIError{
+		Code:    code,
+		Message: message,
+	}); err != nil {
+		log.Printf("encode error response: %v", err)
+	}
+}
+
+func recoveryMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				log.Printf(
+					"panic recovered: %v\n%s",
+					recovered,
+					debug.Stack(),
+				)
+
+				writeError(
+					w,
+					http.StatusInternalServerError,
+					"INTERNAL_ERROR",
+					"An unexpected error occurred",
+				)
+			}
+		}()
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func apiHandler(w http.ResponseWriter, r *http.Request) {
+	panic("unexpected application failure")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/users", apiHandler)
+
+	handler := recoveryMiddleware(mux)
+
+	log.Println("Server running at :8080")
+	log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Send a request:
+
+```bash
+curl -i http://localhost:8080/users
+```
+
+Expected response:
+
+```http
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+```
+
+Response body:
+
+```json
+{
+  "code": "INTERNAL_ERROR",
+  "message": "An unexpected error occurred"
+}
+```
+
+The server logs the panic details and stack trace, but the client receives only a safe message.
+
+### Important recovery rules
+
+- Call `recover` inside a deferred function.
+- Recover only panics from the same goroutine.
+- Log internal panic details for debugging.
+- Do not expose stack traces in API responses.
+- Do not attempt to replace a response that has already been committed.
+
+Recovery middleware does not catch panics in separately started goroutines. Any goroutine that needs panic recovery must handle it within that goroutine.
+
+---
+
+## 5. Request ID Middleware
+
+A request ID gives each API request a unique identifier.
+
+It is useful when multiple requests are being processed at the same time and you need to connect a client's error report with server logs.
+
+For example, a client might receive:
+
+```http
+HTTP/1.1 500 Internal Server Error
+X-Request-ID: req-a81c2f
+```
+
+The client can provide that ID when reporting the problem.
+
+Your server logs can then be searched for the same identifier.
+
+### Generate a request ID
+
+Use `crypto/rand` to generate random bytes and `encoding/hex` to convert them into a readable string.
+
+```go
+func newRequestID() (string, error) {
+	var data [16]byte
+
+	if _, err := rand.Read(data[:]); err != nil {
+		return "", err
+	}
+
+	return "req-" + hex.EncodeToString(data[:]), nil
+}
+```
+
+This produces a request ID with 128 bits of random data.
+
+### Store the ID in request context
+
+Go's `context.Context` allows request-scoped data to travel through the handler chain.
+
+Define a private context key:
+
+```go
+type contextKey string
+
+const requestIDKey contextKey = "requestID"
+```
+
+Create a helper to retrieve the value:
+
+```go
+func requestIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey).(string)
+	return id
+}
+```
+
+Using a custom key type avoids collisions with context keys defined by other packages.
+
+### Implement request ID middleware
+
+Save this example as `main.go`.
+
+```go
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log"
+	"net/http"
+)
+
+type contextKey string
+
+const requestIDKey contextKey = "requestID"
+
+func newRequestID() (string, error) {
+	var data [16]byte
+
+	if _, err := rand.Read(data[:]); err != nil {
+		return "", err
+	}
+
+	return "req-" + hex.EncodeToString(data[:]), nil
+}
+
+func requestIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey).(string)
+	return id
+}
+
+func requestIDMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, err := newRequestID()
+		if err != nil {
+			http.Error(
+				w,
+				"Unable to process request",
+				http.StatusInternalServerError,
+			)
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), requestIDKey, id)
+		r = r.WithContext(ctx)
+
+		w.Header().Set("X-Request-ID", id)
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func apiHandler(w http.ResponseWriter, r *http.Request) {
+	id := requestIDFromContext(r.Context())
+
+	log.Printf("request_id=%s handling request", id)
+
+	fmt.Fprintf(w, "Request ID: %s\n", id)
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/users", apiHandler)
+
+	handler := requestIDMiddleware(mux)
+
+	log.Println("Server running at :8080")
+	log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Send a request:
+
+```bash
+curl -i http://localhost:8080/users
+```
+
+Expected response format:
+
+```http
+HTTP/1.1 200 OK
+X-Request-Id: req-...
+
+Request ID: req-...
+```
+
+The actual identifier changes for every request.
+
+### Request ID best practices
+
+- Generate one ID for each incoming request.
+- Store it in the request context.
+- Include it in response headers.
+- Include it in application logs.
+- Include it in structured API error responses.
+- Avoid accepting arbitrary client-supplied IDs without validation and a clear trust policy.
+
+If a trusted reverse proxy already generates request IDs, you can choose to propagate them. Otherwise, generating IDs inside your API is a straightforward default.
+
+---
+
+## 6. CORS Middleware for REST APIs
+
+Cross-Origin Resource Sharing, or CORS, is a browser security mechanism.
+
+It controls whether browser-based frontend applications can access resources from a different origin.
+
+An origin consists of a scheme, host, and port.
+
+For example:
+
+```text
+Frontend: https://app.example.com
+API:      https://api.example.com
+```
+
+These are different origins, even though they use the same parent domain.
+
+A browser may block frontend JavaScript from reading the API response unless the API returns suitable CORS headers.
+
+### What CORS middleware does
+
+For a REST API, CORS middleware commonly controls:
+
+- Allowed frontend origins.
+- Allowed HTTP methods.
+- Allowed request headers.
+- Whether credentials are allowed.
+- Which response headers browser JavaScript can access.
+
+CORS is enforced by browsers. It is not an authentication or authorization system, and it does not prevent non-browser clients such as command-line tools from sending requests.
+
+### Understanding preflight OPTIONS requests
+
+Before sending certain cross-origin requests, a browser sends an `OPTIONS` request to check whether the actual request is permitted.
+
+This is called a preflight request.
+
+For example, a frontend might send a JSON `POST` request with an `Authorization` header.
+
+The browser can first send:
+
+```http
+OPTIONS /users HTTP/1.1
+Origin: https://app.example.com
+Access-Control-Request-Method: POST
+Access-Control-Request-Headers: authorization, content-type
+```
+
+The API should respond with the appropriate CORS headers.
+
+Example:
+
+```http
+HTTP/1.1 204 No Content
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Allow-Methods: GET, POST, OPTIONS
+Access-Control-Allow-Headers: Authorization, Content-Type
+```
+
+If the browser accepts the preflight response, it can send the actual request.
+
+### Configure allowed origins
+
+For a production API, explicitly list trusted frontend origins.
+
+```go
+var allowedOrigins = map[string]bool{
+	"https://app.example.com": true,
+	"https://admin.example.com": true,
+}
+```
+
+Do not automatically trust every origin.
+
+### Implement CORS middleware
+
+Save this example as `main.go`.
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+)
+
+var allowedOrigins = map[string]bool{
+	"https://app.example.com":   true,
+	"https://admin.example.com": true,
+}
+
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+
+		if allowedOrigins[origin] {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Add("Vary", "Origin")
+		}
+
+		if origin != "" && allowedOrigins[origin] {
+			w.Header().Set(
+				"Access-Control-Allow-Methods",
+				"GET, POST, PUT, PATCH, DELETE, OPTIONS",
+			)
+
+			w.Header().Set(
+				"Access-Control-Allow-Headers",
+				"Authorization, Content-Type, X-Request-ID",
+			)
+
+			w.Header().Set(
+				"Access-Control-Expose-Headers",
+				"X-Request-ID",
+			)
+		}
+
+		if r.Method == http.MethodOptions &&
+			r.Header.Get("Access-Control-Request-Method") != "" {
+
+			if !allowedOrigins[origin] {
+				http.Error(
+					w,
+					"Origin not allowed",
+					http.StatusForbidden,
+				)
+				return
+			}
+
+			requestedMethod := r.Header.Get(
+				"Access-Control-Request-Method",
+			)
+
+			allowedMethods := map[string]bool{
+				"GET":    true,
+				"POST":   true,
+				"PUT":    true,
+				"PATCH":  true,
+				"DELETE": true,
+			}
+
+			if !allowedMethods[requestedMethod] {
+				http.Error(
+					w,
+					"Method not allowed",
+					http.StatusForbidden,
+				)
+				return
+			}
+
+			requestedHeaders := strings.Split(
+				r.Header.Get("Access-Control-Request-Headers"),
+				",",
+			)
+
+			allowedHeaders := map[string]bool{
+				"authorization":  true,
+				"content-type":   true,
+				"x-request-id":   true,
+			}
+
+			for _, header := range requestedHeaders {
+				header = strings.ToLower(strings.TrimSpace(header))
+
+				if header != "" && !allowedHeaders[header] {
+					http.Error(
+						w,
+						"Header not allowed",
+						http.StatusForbidden,
+					)
+					return
+				}
+			}
+
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func apiHandler(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "API request accepted")
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/users", apiHandler)
+
+	handler := corsMiddleware(mux)
+
+	log.Println("Server running at :8080")
+	log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test a preflight request:
+
+```bash
+curl -i -X OPTIONS http://localhost:8080/users \
+  -H "Origin: https://app.example.com" \
+  -H "Access-Control-Request-Method: POST" \
+  -H "Access-Control-Request-Headers: content-type, authorization"
+```
+
+Expected response:
+
+```http
+HTTP/1.1 204 No Content
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS
+Access-Control-Allow-Headers: Authorization, Content-Type, X-Request-ID
+Access-Control-Expose-Headers: X-Request-ID
+Vary: Origin
+```
+
+The middleware handles preflight requests without sending them to the API handler.
+
+### Credentials and CORS
+
+Some APIs use cookies or browser-managed credentials for authentication.
+
+When credentials are allowed, the response needs:
+
+```http
+Access-Control-Allow-Credentials: true
+```
+
+The allowed origin must be explicit. You cannot combine credentialed CORS requests with a wildcard origin of `*`.
+
+For example:
+
+```go
+w.Header().Set("Access-Control-Allow-Origin", origin)
+w.Header().Set("Access-Control-Allow-Credentials", "true")
+```
+
+Only enable credentials for trusted origins.
+
+CORS does not replace CSRF protection. If your API uses cookies for authentication, evaluate appropriate CSRF protections as well.
+
+### Important CORS details
+
+- Allow only the frontend origins that need API access.
+- Allow only the HTTP methods your API supports.
+- Allow only the request headers your frontend needs.
+- Handle preflight `OPTIONS` requests before route-specific method checks.
+- Use `Vary: Origin` when returning different CORS responses based on the origin.
+- Expose response headers explicitly when browser JavaScript needs to read them.
+- Do not treat CORS as an authentication mechanism.
+
+The example demonstrates the core pattern. A production implementation should also validate requested methods and headers carefully, account for simple `OPTIONS` requests if your API needs them, and test browser behavior.
+
+---
+
+## 7. Security Headers Middleware
+
+Security headers communicate browser security policies and help reduce certain classes of attacks.
+
+For REST APIs, they are particularly relevant when the API is accessed through browsers or serves content that browsers might interpret.
+
+A middleware can set common security headers on every response.
+
+### Common security headers
+
+| Header | Purpose |
+|---|---|
+| X-Content-Type-Options | Prevents browsers from guessing a different content type. |
+| X-Frame-Options | Controls whether a page can be displayed in a frame. |
+| Referrer-Policy | Controls how much referrer information browsers send. |
+| Content-Security-Policy | Restricts resources that browser documents can load. |
+| Strict-Transport-Security | Tells browsers to use HTTPS for future connections. |
+
+Not every header is equally relevant to every API.
+
+For example, Content Security Policy is primarily useful for browser-rendered documents. A JSON-only API generally does not need a complex document policy.
+
+### Implement security headers middleware
+
+Save this example as `main.go`.
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+)
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+
+		// Enable only when the API is served exclusively over HTTPS.
+		w.Header().Set(
+			"Strict-Transport-Security",
+			"max-age=31536000",
+		)
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func apiHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintln(w, `{"message":"Secure API response"}`)
+}
+
+func main() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/users", apiHandler)
+
+	handler := securityHeadersMiddleware(mux)
+
+	log.Println("Server running at :8080")
+	log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl -i http://localhost:8080/users
+```
+
+Expected response headers include:
+
+```http
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Referrer-Policy: strict-origin-when-cross-origin
+Strict-Transport-Security: max-age=31536000
+```
+
+### Important HTTPS consideration
+
+Do not send the `Strict-Transport-Security` header from an API that is only available through plain HTTP.
+
+Enable it when the service is accessed exclusively through HTTPS and the deployment is configured correctly.
+
+If TLS terminates at a trusted reverse proxy, configure the header at the appropriate layer and ensure the deployment does not accidentally send it to clients using insecure HTTP.
+
+Security headers are useful defense-in-depth measures. They do not replace authentication, authorization, input validation, or secure transport configuration.
+
+---
+
+## 8. Composing Global and Per-Route Middleware
+
+Not every middleware needs to run on every API endpoint.
+
+Some middleware should apply globally, while other middleware should only protect selected routes.
+
+### Global middleware
+
+Global middleware wraps the entire router.
+
+Common examples include:
+
+- Request ID generation.
+- Request logging.
+- Panic recovery.
+- CORS.
+- Security headers.
+
+Example:
+
+```go
+handler := requestIDMiddleware(
+	loggingMiddleware(
+		recoveryMiddleware(
+			securityHeadersMiddleware(mux),
+		),
+	),
+)
+```
+
+Every request passing through this handler receives the configured behavior.
+
+### Per-route middleware
+
+Some middleware is only relevant to specific endpoints.
+
+Examples include:
+
+- Authentication.
+- Role-based authorization.
+- Admin-only access.
+- Endpoint-specific rate limits.
+
+You can wrap individual handlers.
+
+```go
+mux.Handle(
+	"/admin/users",
+	authMiddleware(adminHandler),
+)
+
+mux.HandleFunc("/public/status", publicStatusHandler)
+```
+
+The admin endpoint requires authentication, while the public status endpoint does not.
+
+### Create authentication middleware
+
+For this example, assume that an authenticated request must include a specific demonstration token.
+
+This is only a teaching example. Real APIs should verify properly issued tokens or sessions instead of comparing against a hardcoded secret.
+
+```go
+func authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := r.Header.Get("Authorization")
+
+		if token != "Bearer demo-token" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+
+			fmt.Fprintln(w, `{
+				"code": "UNAUTHORIZED",
+				"message": "Authentication is required"
+			}`)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+```
+
+### Compose global and route-specific middleware
+
+Save this example as `main.go`.
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+)
+
+func requestIDMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Request-ID", "req-demo")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("%s %s", r.Method, r.URL.Path)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer demo-token" {
+			http.Error(
+				w,
+				"Unauthorized",
+				http.StatusUnauthorized,
+			)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+func publicHandler(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Public API endpoint")
+}
+
+func adminHandler(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprintln(w, "Admin API endpoint")
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/public/status", publicHandler)
+
+	mux.Handle(
+		"/admin/users",
+		authMiddleware(http.HandlerFunc(adminHandler)),
+	)
+
+	handler := requestIDMiddleware(
+		loggingMiddleware(mux),
+	)
+
+	log.Println("Server running at :8080")
+	log.Fatal(http.ListenAndServe(":8080", handler))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test the public endpoint:
+
+```bash
+curl -i http://localhost:8080/public/status
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+X-Request-Id: req-demo
+
+Public API endpoint
+```
+
+Test the protected endpoint without a token:
+
+```bash
+curl -i http://localhost:8080/admin/users
+```
+
+Expected response:
+
+```http
+HTTP/1.1 401 Unauthorized
+
+Unauthorized
+```
+
+Test with the demonstration token:
+
+```bash
+curl -i http://localhost:8080/admin/users \
+  -H "Authorization: Bearer demo-token"
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+
+Admin API endpoint
+```
+
+The global middleware applies to both routes, while authentication applies only to the admin endpoint.
+
+### Choosing global versus route-specific middleware
+
+| Middleware | Typical scope |
+|---|---|
+| Request ID | Global |
+| Request logging | Global |
+| Panic recovery | Global |
+| Security headers | Global |
+| CORS | Global or API router |
+| Authentication | Protected routes |
+| Admin authorization | Admin routes |
+| Special rate limits | Selected routes |
+
+Keep middleware close to the responsibility it protects.
+
+For example, a public health-check endpoint might not require authentication, while administrative endpoints should always enforce appropriate access controls.
+
+---
+
+## 9. Common Mistakes
+
+### 1. Forgetting to call the next handler
+
+A middleware function must call `next.ServeHTTP` when the request is allowed to continue.
+
+If it returns without calling the next handler, the request never reaches the endpoint.
+
+**Better approach:** Return early only when the middleware intentionally blocks or fully handles the request.
+
+### 2. Using the wrong middleware order
+
+If logging runs before request ID generation, it cannot include the generated request ID.
+
+Similarly, CORS middleware should handle preflight requests before route-specific method checks reject `OPTIONS`.
+
+**Better approach:** Decide which middleware depends on another and compose them in the correct order.
+
+### 3. Failing to capture implicit 200 responses
+
+A handler can write a response body without calling `WriteHeader`.
+
+If your status recorder only overrides `WriteHeader`, it may fail to record this implicit success.
+
+**Better approach:** Override `Write` and record `http.StatusOK` when no status has been written.
+
+### 4. Writing a second response after a panic
+
+If the original handler already sent response headers or body content, recovery middleware cannot replace the committed response with a clean `500` JSON response.
+
+**Better approach:** Avoid committing responses before risky operations finish, and ensure recovery middleware does not attempt to overwrite an already committed response.
+
+### 5. Assuming recover catches every goroutine
+
+Recovery only catches panics in the same goroutine where the deferred recovery function runs.
+
+**Better approach:** Add panic handling inside separately started goroutines when they need it.
+
+### 6. Allowing every CORS origin
+
+Using a wildcard origin can expose API responses to any website when browser CORS rules permit it.
+
+**Better approach:** Maintain an explicit allowlist of trusted frontend origins.
+
+### 7. Combining wildcard origins with credentials
+
+Browsers do not accept credentialed CORS responses that use `Access-Control-Allow-Origin: *`.
+
+**Better approach:** Return a specific trusted origin and enable credentials only when necessary.
+
+### 8. Treating CORS as authentication
+
+CORS does not stop command-line clients or other non-browser clients from sending requests.
+
+**Better approach:** Implement authentication and authorization independently of CORS.
+
+### 9. Trusting forwarded headers from every client
+
+Headers such as `X-Forwarded-For` can be supplied by clients.
+
+**Better approach:** Trust forwarded headers only when they are set by known, trusted proxies.
+
+### 10. Breaking optional ResponseWriter interfaces
+
+A simple response-writer wrapper may hide capabilities such as flushing or connection hijacking.
+
+**Better approach:** Preserve the interfaces your application requires, especially when using streaming responses, server-sent events, or WebSockets.
+
+---
+
+## 10. Practice Exercises
+
+Complete these exercises to strengthen your understanding of API middleware.
+
+### Exercise 1: Build a request logging middleware
+
+Create a middleware function with this signature:
+
+```go
+func loggingMiddleware(next http.Handler) http.Handler
+```
+
+Requirements:
+
+- Capture the request start time.
+- Record the HTTP method and path.
+- Wrap `http.ResponseWriter` to capture the response status.
+- Handle handlers that do not explicitly call `WriteHeader`.
+- Log the response duration after the handler finishes.
+- Test it with one endpoint returning `200 OK` and another returning `404 Not Found`.
+
+### Exercise 2: Build a request ID middleware
+
+Create a middleware function that:
+
+- Generates a random request ID using `crypto/rand`.
+- Stores the ID in the request context.
+- Sets the `X-Request-ID` response header.
+- Allows the handler to retrieve the same ID.
+- Returns a safe `500 Internal Server Error` if ID generation fails.
+- Use a custom context key type.
+
+### Exercise 3: Build API CORS middleware
+
+Create middleware that allows these origins:
+
+```text
+https://app.example.com
+https://admin.example.com
+```
+
+Requirements:
+
+- Allow `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, and `OPTIONS`.
+- Allow `Authorization`, `Content-Type`, and `X-Request-ID` headers.
+- Handle browser preflight `OPTIONS` requests.
+- Return `403 Forbidden` for unapproved preflight origins.
+- Do not use wildcard origins.
+- Do not enable credentials unless your API actually needs them.
+- Test the middleware with `curl` using an `OPTIONS` request.
+
+### Solutions
+
+#### Solution 1: Build a request logging middleware
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+	"time"
+)
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+}
+
+func (r *statusRecorder) WriteHeader(status int) {
+	if r.wroteHeader {
+		return
+	}
+
+	r.status = status
+	r.wroteHeader = true
+
+	r.ResponseWriter.WriteHeader(status)
+}
+
+func (r *statusRecorder) Write(p []byte) (int, error) {
+	if !r.wroteHeader {
+		r.WriteHeader(http.StatusOK)
+	}
+
+	return r.ResponseWriter.Write(p)
+}
+
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+
+		recorder := &statusRecorder{
+			ResponseWriter: w,
+			status:         http.StatusOK,
+		}
+
+		next.ServeHTTP(recorder, r)
+
+		log.Printf(
+			"method=%s path=%s status=%d duration=%s",
+			r.Method,
+			r.URL.Path,
+			recorder.status,
+			time.Since(start),
+		)
+	})
+}
+```
+
+The wrapper records the first explicit status and handles implicit `200 OK` responses.
+
+#### Solution 2: Build a request ID middleware
+
+```go
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log"
+	"net/http"
+)
+
+type contextKey string
+
+const requestIDKey contextKey = "requestID"
+
+func newRequestID() (string, error) {
+	var data [16]byte
+
+	if _, err := rand.Read(data[:]); err != nil {
+		return "", fmt.Errorf("generate request ID: %w", err)
+	}
+
+	return "req-" + hex.EncodeToString(data[:]), nil
+}
+
+func requestIDFromContext(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey).(string)
+	return id
+}
+
+func requestIDMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, err := newRequestID()
+		if err != nil {
+			log.Printf("request ID generation failed: %v", err)
+
+			http.Error(
+				w,
+				"Unable to process request",
+				http.StatusInternalServerError,
+			)
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), requestIDKey, id)
+		r = r.WithContext(ctx)
+
+		w.Header().Set("X-Request-ID", id)
+
+		next.ServeHTTP(w, r)
+	})
+}
+```
+
+The generated ID is stored in the request context and can be retrieved by downstream handlers.
+
+#### Solution 3: Build API CORS middleware
+
+```go
+package main
+
+import (
+	"net/http"
+	"strings"
+)
+
+var allowedOrigins = map[string]bool{
+	"https://app.example.com":   true,
+	"https://admin.example.com": true,
+}
+
+var allowedMethods = map[string]bool{
+	"GET":    true,
+	"POST":   true,
+	"PUT":    true,
+	"PATCH":  true,
+	"DELETE": true,
+}
+
+var allowedHeaders = map[string]bool{
+	"authorization": true,
+	"content-type":  true,
+	"x-request-id":  true,
+}
+
+func corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+
+		if allowedOrigins[origin] {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Add("Vary", "Origin")
+			w.Header().Set(
+				"Access-Control-Allow-Methods",
+				"GET, POST, PUT, PATCH, DELETE, OPTIONS",
+			)
+			w.Header().Set(
+				"Access-Control-Allow-Headers",
+				"Authorization, Content-Type, X-Request-ID",
+			)
+			w.Header().Set(
+				"Access-Control-Expose-Headers",
+				"X-Request-ID",
+			)
+		}
+
+		if r.Method == http.MethodOptions &&
+			r.Header.Get("Access-Control-Request-Method") != "" {
+
+			if !allowedOrigins[origin] {
+				http.Error(
+					w,
+					"Origin not allowed",
+					http.StatusForbidden,
+				)
+				return
+			}
+
+			method := r.Header.Get("Access-Control-Request-Method")
+
+			if !allowedMethods[method] {
+				http.Error(
+					w,
+					"Method not allowed",
+					http.StatusForbidden,
+				)
+				return
+			}
+
+			headers := strings.Split(
+				r.Header.Get("Access-Control-Request-Headers"),
+				",",
+			)
+
+			for _, header := range headers {
+				header = strings.ToLower(strings.TrimSpace(header))
+
+				if header != "" && !allowedHeaders[header] {
+					http.Error(
+						w,
+						"Header not allowed",
+						http.StatusForbidden,
+					)
+					return
+				}
+			}
+
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+```
+
+This implementation uses explicit origin, method, and header allowlists. It handles preflight requests without forwarding them to the endpoint handler.
+
+---
+
+## Summary
+
+Middleware lets you add shared API behavior without repeating the same logic in every endpoint. By composing middleware around your router, you can build a consistent request-processing pipeline.
+
+Key points to remember:
+
+- Middleware commonly uses the `func(http.Handler) http.Handler` pattern.
+- Middleware runs before and after the next handler.
+- The order of middleware composition determines execution order.
+- Request logging should capture the HTTP method, path, status code, and duration.
+- A wrapped `ResponseWriter` can record explicit and implicit response statuses.
+- Recovery middleware can catch panics in the same request goroutine and return a safe JSON `500` response.
+- Request ID middleware should generate one ID per request and store it in the request context.
+- CORS middleware should validate allowed origins, methods, and headers.
+- Browser preflight requests use `OPTIONS` and should be handled before normal route processing.
+- Credentialed CORS requests require explicit origins and should be enabled only when necessary.
+- Security headers provide additional browser protections but do not replace authentication or secure application design.
+- Global middleware handles behavior shared by the whole API.
+- Per-route middleware applies specific protections, such as authentication and admin authorization.
+- Response-writer wrappers should preserve optional interfaces when your API needs streaming or upgraded connections.
+- Use standard library packages such as `net/http`, `context`, `crypto/rand`, `encoding/hex`, and `time` to build middleware without external dependencies.
+
+Next: Compose request IDs, logging, recovery, CORS, and security headers around your REST API router to create a reusable middleware pipeline.

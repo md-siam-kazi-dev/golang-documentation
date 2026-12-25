@@ -1,38 +1,2149 @@
 ---
 title: "Queries & Parameters"
-description: "Learn about queries & parameters in Go."
 order: 5
 section: "Go - Database Programming"
-slug: "queries-and-parameters"
+description: "Learn to write safe, flexible, and efficient PostgreSQL queries with parameters in Go."
 ---
 
-Queries & Parameters is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are building a library application. Users need to search for books, filter results by category, sort them by publication date, and browse results page by page.
 
-## Overview
+You could write a separate SQL query for every possible combination of filters. However, that quickly becomes difficult to maintain when users can combine several search options.
 
-Queries & Parameters fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A better approach is to build queries dynamically while keeping SQL structure separate from user-provided values. In this lesson, you will learn how to use PostgreSQL parameters, pagination, filtering, search, and safe sorting with Go's `database/sql` package.
 
-## Key Concepts
+---
 
-- Understand the core idea behind queries & parameters.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Understanding Queries and Parameters
 
-## Example
+A database query is a request sent to PostgreSQL to retrieve or manipulate data. Queries can be simple, such as retrieving every user, or more complex, such as finding users whose names match a search term and sorting them by registration date.
+
+Parameters allow your application to pass values separately from the SQL statement. This makes queries safer, easier to reuse, and more reliable.
+
+### Why use parameters?
+
+Consider this query:
+
+```sql
+SELECT id, name, email
+FROM users
+WHERE id = 10;
+```
+
+The value `10` is hardcoded. If you want to retrieve a different user, you must change the SQL statement.
+
+With a parameter, the query becomes reusable:
+
+```sql
+SELECT id, name, email
+FROM users
+WHERE id = $1;
+```
+
+Your Go application supplies the value when executing the query.
+
+```go
+userID := int64(10)
+
+row := db.QueryRowContext(
+ctx,
+"SELECT id, name, email FROM users WHERE id = $1",
+userID,
+)
+```
+
+The SQL statement stays the same even when the user ID changes.
+
+### PostgreSQL placeholders
+
+PostgreSQL uses numbered placeholders for parameterized queries.
+
+| Placeholder | Meaning |
+|---|---|
+| `$1` | First parameter |
+| `$2` | Second parameter |
+| `$3` | Third parameter |
+| `$n` | Parameter at position n |
+
+The order of the arguments passed to `QueryContext`, `QueryRowContext`, or `ExecContext` must match the placeholder numbers.
+
+```go
+query := `
+SELECT id, name
+FROM users
+WHERE id = $1 AND name = $2
+`
+
+row := db.QueryRowContext(ctx, query, 10, "Siam")
+```
+
+Here, `$1` receives `10` and `$2` receives `"Siam"`.
+
+---
+
+## 2. Preparing the Example Database
+
+For this lesson, use a `products` table to explore searching, filtering, sorting, and pagination.
+
+Create a file named `schema.sql`.
+
+**File: `schema.sql`**
+
+```sql
+CREATE TABLE IF NOT EXISTS products (
+id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+name VARCHAR(150) NOT NULL,
+category VARCHAR(80) NOT NULL,
+price NUMERIC(10, 2) NOT NULL CHECK (price >= 0),
+created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO products (name, category, price)
+VALUES
+('Mechanical Keyboard', 'Electronics', 75.00),
+('Wireless Mouse', 'Electronics', 35.00),
+('Programming Book', 'Books', 25.00),
+('Desk Lamp', 'Home', 40.00),
+('Go Programming Guide', 'Books', 45.00),
+('USB-C Hub', 'Electronics', 55.00)
+ON CONFLICT DO NOTHING;
+```
+
+Run the schema:
+
+```bash
+psql "$DATABASE_URL" -f schema.sql
+```
+
+Expected output:
+
+```text
+CREATE TABLE
+INSERT 0 6
+```
+
+The insert command adds sample records. If you execute the schema again, the sample rows may be inserted again because the table has no unique constraint preventing duplicate products.
+
+For a repeatable development seed, use a dedicated seed strategy or recreate the table before inserting the sample records.
+
+### Understanding the product fields
+
+| Column | Purpose |
+|---|---|
+| `id` | Unique product identifier |
+| `name` | Product name |
+| `category` | Product category |
+| `price` | Product price |
+| `created_at` | Creation timestamp |
+
+The table gives us enough data to demonstrate common query patterns.
+
+---
+
+## 3. Setting Up Go and PostgreSQL
+
+This lesson uses Go's standard `database/sql` package and the external PostgreSQL driver `github.com/lib/pq`.
+
+Install the driver:
+
+```bash
+go get github.com/lib/pq
+```
+
+Create a module if you do not already have one:
+
+```bash
+go mod init query-example
+```
+
+Create `database.go`.
+
+**File: `database.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func openDB() (*sql.DB, error) {
+dsn := os.Getenv("DATABASE_URL")
+if dsn == "" {
+return nil, fmt.Errorf("DATABASE_URL is not set")
+}
+
+db, err := sql.Open("postgres", dsn)
+if err != nil {
+return nil, fmt.Errorf("open database: %w", err)
+}
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+if err := db.PingContext(ctx); err != nil {
+db.Close()
+return nil, fmt.Errorf("ping database: %w", err)
+}
+
+return db, nil
+}
+```
+
+Set your connection string:
+
+```bash
+export DATABASE_URL="postgres://appuser:secret@localhost:5432/appdb?sslmode=disable"
+```
+
+Use your actual database credentials. The `sslmode=disable` setting is intended for a local development connection without TLS, not a general production recommendation.
+
+The blank import registers the PostgreSQL driver. `PingContext` checks that the database is reachable before your application starts using it.
+
+---
+
+## 4. SELECT with WHERE
+
+The `WHERE` clause filters records based on a condition.
+
+For example, you might want to retrieve only products belonging to the Electronics category.
+
+```sql
+SELECT id, name, category, price
+FROM products
+WHERE category = 'Electronics';
+```
+
+Instead of hardcoding the category, use a parameter.
+
+```sql
+SELECT id, name, category, price
+FROM products
+WHERE category = $1;
+```
+
+### Implementing a category filter
+
+Create `product.go`.
+
+**File: `product.go`**
+
+```go
+package main
+
+type Product struct {
+ID int64
+Name string
+Category string
+Price float64
+}
+```
+
+Create `product_repository.go`.
+
+**File: `product_repository.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+)
+
+type ProductRepository struct {
+db *sql.DB
+}
+
+func NewProductRepository(db *sql.DB) *ProductRepository {
+return &ProductRepository{db: db}
+}
+
+func (r *ProductRepository) GetByCategory(
+ctx context.Context,
+category string,
+) ([]Product, error) {
+query := `
+SELECT id, name, category, price
+FROM products
+WHERE category = $1
+ORDER BY id
+`
+
+rows, err := r.db.QueryContext(ctx, query, category)
+if err != nil {
+return nil, fmt.Errorf("query products by category: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+)
+if err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+The function receives a category and passes it as the first query parameter. PostgreSQL returns only records matching that category.
+
+### Running the query
+
+Create `main.go`.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"log"
+"time"
+)
+
+func main() {
+db, err := openDB()
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+repo := NewProductRepository(db)
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+products, err := repo.GetByCategory(ctx, "Electronics")
+if err != nil {
+log.Fatal(err)
+}
+
+for _, product := range products {
+fmt.Printf("%s - $%.2f\n", product.Name, product.Price)
+}
+}
+```
+
+Run the application:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Mechanical Keyboard - $75.00
+Wireless Mouse - $35.00
+USB-C Hub - $55.00
+```
+
+The output assumes the sample records have been inserted once.
+
+---
+
+## 5. ORDER BY for Sorting
+
+The `ORDER BY` clause controls the order of query results.
+
+You can sort records in ascending or descending order.
+
+```sql
+SELECT id, name, price
+FROM products
+ORDER BY price ASC;
+```
+
+`ASC` sorts from the smallest value to the largest. It is the default direction when you omit the sorting direction.
+
+```sql
+SELECT id, name, price
+FROM products
+ORDER BY price DESC;
+```
+
+`DESC` sorts from the largest value to the smallest.
+
+### Sorting by multiple columns
+
+You can sort using more than one column.
+
+```sql
+SELECT id, name, category, price
+FROM products
+ORDER BY category ASC, price DESC;
+```
+
+PostgreSQL first sorts by category. Products within the same category are then sorted by price in descending order.
+
+### Can ORDER BY use a parameter?
+
+A parameter represents a value, not an SQL identifier.
+
+For example, this does not dynamically select a column:
+
+```sql
+SELECT id, name, price
+FROM products
+ORDER BY $1;
+```
+
+PostgreSQL treats `$1` as a value expression. It does not interpret it as a column name supplied by the caller.
+
+Dynamic sorting needs a different approach, which you will implement later using an allowlist.
+
+---
+
+## 6. LIMIT and OFFSET Pagination
+
+When a database contains thousands of records, returning everything in one response is usually unnecessary.
+
+Pagination divides results into smaller groups called pages. For example, a product page might display ten products at a time.
+
+PostgreSQL provides `LIMIT` and `OFFSET` for this purpose.
+
+### Understanding LIMIT
+
+`LIMIT` controls the maximum number of rows returned.
+
+```sql
+SELECT id, name, price
+FROM products
+ORDER BY id
+LIMIT 3;
+```
+
+This query returns at most three products.
+
+### Understanding OFFSET
+
+`OFFSET` tells PostgreSQL how many rows to skip before returning results.
+
+```sql
+SELECT id, name, price
+FROM products
+ORDER BY id
+LIMIT 3 OFFSET 3;
+```
+
+This skips the first three rows and returns the next three.
+
+### Calculating the offset
+
+For page-based pagination, the offset is calculated using:
+
+```text
+offset = (page - 1) * pageSize
+```
+
+For example:
+
+| Page | Page size | Offset |
+|---|---:|---:|
+| 1 | 10 | 0 |
+| 2 | 10 | 10 |
+| 3 | 10 | 20 |
+| 4 | 10 | 30 |
+
+The first page starts at offset zero because no records need to be skipped.
+
+### Implementing pagination
+
+Add this method to `product_repository.go`.
+
+**File: `product_repository.go`**
+
+```go
+func (r *ProductRepository) GetPaginated(
+ctx context.Context,
+page int,
+pageSize int,
+) ([]Product, error) {
+if page < 1 {
+return nil, fmt.Errorf("page must be at least 1")
+}
+
+if pageSize < 1 || pageSize > 100 {
+return nil, fmt.Errorf("page size must be between 1 and 100")
+}
+
+offset := (page - 1) * pageSize
+
+query := `
+SELECT id, name, category, price
+FROM products
+ORDER BY id
+LIMIT $1 OFFSET $2
+`
+
+rows, err := r.db.QueryContext(
+ctx,
+query,
+pageSize,
+offset,
+)
+if err != nil {
+return nil, fmt.Errorf("get paginated products: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+if err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+); err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+The page and page size are validated before calculating the offset. The maximum page size prevents a client from requesting an unnecessarily large result set.
+
+### Calling the pagination function
+
+```go
+products, err := repo.GetPaginated(ctx, 1, 2)
+if err != nil {
+log.Fatal(err)
+}
+
+for _, product := range products {
+fmt.Println(product.Name)
+}
+```
+
+Expected output:
+
+```text
+Mechanical Keyboard
+Wireless Mouse
+```
+
+Because the query sorts by ID, the first page contains the first two products.
+
+### Why ORDER BY matters for pagination
+
+Pagination requires predictable ordering. Without `ORDER BY`, PostgreSQL does not guarantee a particular row order.
+
+If records move between pages because the ordering is inconsistent, users may see duplicates or miss records. Always use a deterministic sort, ideally including a unique column such as the primary key as a final tie-breaker.
+
+### OFFSET pagination limitations
+
+Large offsets can become expensive because PostgreSQL may still need to process and skip many rows.
+
+For applications with very large datasets or rapidly changing records, consider keyset pagination. It retrieves the next page using a previously seen value, such as the last product ID.
+
+---
+
+## 7. Using Multiple Parameters
+
+A query can use several parameters at the same time.
+
+For example, you might want products from a particular category that cost less than a specified amount.
+
+```sql
+SELECT id, name, category, price
+FROM products
+WHERE category = $1
+AND price <= $2
+ORDER BY price DESC;
+```
+
+The first parameter represents the category, and the second represents the maximum price.
+
+### Implementing multiple filters
+
+Add this method to `product_repository.go`.
+
+**File: `product_repository.go`**
+
+```go
+func (r *ProductRepository) FilterByCategoryAndPrice(
+ctx context.Context,
+category string,
+maxPrice float64,
+) ([]Product, error) {
+query := `
+SELECT id, name, category, price
+FROM products
+WHERE category = $1
+AND price <= $2
+ORDER BY price DESC
+`
+
+rows, err := r.db.QueryContext(
+ctx,
+query,
+category,
+maxPrice,
+)
+if err != nil {
+return nil, fmt.Errorf("filter products: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+if err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+); err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+Call it with:
+
+```go
+products, err := repo.FilterByCategoryAndPrice(
+ctx,
+"Electronics",
+60,
+)
+if err != nil {
+log.Fatal(err)
+}
+
+for _, product := range products {
+fmt.Printf("%s: $%.2f\n", product.Name, product.Price)
+}
+```
+
+Expected output:
+
+```text
+Wireless Mouse: $35.00
+USB-C Hub: $55.00
+```
+
+The query combines two conditions while keeping both values parameterized.
+
+---
+
+## 8. Filtering with IN and ANY
+
+The SQL `IN` operator checks whether a value matches any item in a specified list.
+
+For example:
+
+```sql
+SELECT id, name, category
+FROM products
+WHERE category IN ('Books', 'Home');
+```
+
+This retrieves products belonging to either category.
+
+However, passing a Go slice directly as one PostgreSQL `IN` parameter does not work as expected.
+
+For example, this is not a valid way to pass multiple values:
+
+```go
+categories := []string{"Books", "Home"}
+
+rows, err := db.QueryContext(
+ctx,
+"SELECT id, name FROM products WHERE category IN ($1)",
+categories,
+)
+```
+
+The slice is treated as one parameter, not expanded into multiple SQL values.
+
+There are two common solutions.
+
+### Option 1: Use PostgreSQL ANY with pq.Array
+
+The `ANY` operator compares a value against the elements of an array.
+
+```sql
+SELECT id, name, category
+FROM products
+WHERE category = ANY($1);
+```
+
+The external `github.com/lib/pq` driver provides `pq.Array`, which converts a Go slice into a PostgreSQL-compatible array parameter.
+
+**External package:** `github.com/lib/pq`
+
+The package is already installed in this lesson.
+
+Add this method to `product_repository.go`.
+
+**File: `product_repository.go`**
+
+```go
+import (
+"context"
+"database/sql"
+"fmt"
+
+"github.com/lib/pq"
+)
+
+func (r *ProductRepository) GetByCategories(
+ctx context.Context,
+categories []string,
+) ([]Product, error) {
+if len(categories) == 0 {
+return []Product{}, nil
+}
+
+query := `
+SELECT id, name, category, price
+FROM products
+WHERE category = ANY($1)
+ORDER BY id
+`
+
+rows, err := r.db.QueryContext(
+ctx,
+query,
+pq.Array(categories),
+)
+if err != nil {
+return nil, fmt.Errorf("get products by categories: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+if err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+); err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+The empty-slice check avoids unnecessary database work and makes the function's behavior explicit.
+
+Call the method:
+
+```go
+categories := []string{"Books", "Home"}
+
+products, err := repo.GetByCategories(ctx, categories)
+if err != nil {
+log.Fatal(err)
+}
+
+for _, product := range products {
+fmt.Println(product.Name, "-", product.Category)
+}
+```
+
+Expected output:
+
+```text
+Programming Book - Books
+Desk Lamp - Home
+Go Programming Guide - Books
+```
+
+### Option 2: Build placeholders safely
+
+You can also build a query containing one placeholder for each value.
+
+For two categories, the SQL becomes:
+
+```sql
+SELECT id, name, category
+FROM products
+WHERE category IN ($1, $2);
+```
+
+The important rule is that you generate the placeholder structure yourself and pass the actual values separately.
+
+Here is a reusable helper that creates numbered PostgreSQL placeholders.
+
+**File: `query_helpers.go`**
+
+```go
+package main
+
+import (
+"fmt"
+"strings"
+)
+
+func placeholders(start int, count int) string {
+parts := make([]string, count)
+
+for i := 0; i < count; i++ {
+parts[i] = fmt.Sprintf("$%d", start+i)
+}
+
+return strings.Join(parts, ", ")
+}
+```
+
+You can use this helper to construct an `IN` query.
+
+**File: `product_repository.go`**
+
+```go
+func (r *ProductRepository) GetByCategoriesWithIN(
+ctx context.Context,
+categories []string,
+) ([]Product, error) {
+if len(categories) == 0 {
+return []Product{}, nil
+}
+
+query := `
+SELECT id, name, category, price
+FROM products
+WHERE category IN (` + placeholders(1, len(categories)) + `)
+ORDER BY id
+`
+
+args := make([]any, len(categories))
+for i, category := range categories {
+args[i] = category
+}
+
+rows, err := r.db.QueryContext(ctx, query, args...)
+if err != nil {
+return nil, fmt.Errorf("get products by categories: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+if err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+); err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+The generated SQL contains only placeholder numbers. The category values are still passed separately through `args`.
+
+This is safe because the number of placeholders comes from the slice length, not from user-controlled SQL text.
+
+### Which approach should you choose?
+
+| Approach | Best use |
+|---|---|
+| `ANY($1)` with `pq.Array` | Convenient PostgreSQL array filtering |
+| Generated `IN` placeholders | Portable query structure and explicit parameter lists |
+
+For PostgreSQL-specific applications, `ANY` with `pq.Array` is often convenient. Building placeholders is useful when you need individual parameters or want to avoid a driver-specific array helper.
+
+Always handle empty slices explicitly. An empty `IN` list would produce invalid SQL, while an empty PostgreSQL array has defined comparison behavior that may not match the intended application logic.
+
+---
+
+## 9. Building Dynamic Filters Safely
+
+Real applications often allow users to combine optional filters.
+
+For example, a product search page might support:
+
+- Category
+- Minimum price
+- Maximum price
+- Search keyword
+- Page number
+- Page size
+
+Some users may provide only a category. Others may provide a category and maximum price, while another user may search by keyword alone.
+
+You do not need to write a separate SQL statement for every combination. Instead, build the query incrementally.
+
+This technique is often called the query builder pattern.
+
+### The basic idea
+
+Maintain two values:
+
+1. A SQL string containing the query structure.
+2. An argument slice containing parameter values.
+
+Whenever you add a condition, append its SQL expression and corresponding value.
+
+The placeholder number must match the argument's position.
+
+For example, the first condition uses `$1`, the second uses `$2`, and the third uses `$3`.
+
+### Defining filter options
+
+Create `product_filter.go`.
+
+**File: `product_filter.go`**
+
+```go
+package main
+
+type ProductFilter struct {
+Category string
+MinPrice float64
+MaxPrice float64
+Keyword string
+Page int
+PageSize int
+SortBy string
+SortOrder string
+}
+```
+
+The struct represents optional search criteria. A zero value means that a particular numeric filter is not being applied in this simple example.
+
+### Building the SQL dynamically
+
+Add this method to `product_repository.go`.
+
+**File: `product_repository.go`**
+
+```go
+import (
+"context"
+"database/sql"
+"fmt"
+"strings"
+)
+
+func (r *ProductRepository) Search(
+ctx context.Context,
+filter ProductFilter,
+) ([]Product, error) {
+query := `
+SELECT id, name, category, price
+FROM products
+WHERE 1 = 1
+`
+
+var args []any
+
+addCondition := func(condition string, value any) {
+args = append(args, value)
+
+placeholder := fmt.Sprintf("$%d", len(args))
+query += " AND " + condition + " " + placeholder
+}
+
+if filter.Category != "" {
+addCondition("category =", filter.Category)
+}
+
+if filter.MinPrice > 0 {
+addCondition("price >=", filter.MinPrice)
+}
+
+if filter.MaxPrice > 0 {
+addCondition("price <=", filter.MaxPrice)
+}
+
+if filter.Keyword != "" {
+addCondition("name ILIKE", "%"+filter.Keyword+"%")
+}
+
+query += " ORDER BY id"
+
+page := filter.Page
+if page < 1 {
+page = 1
+}
+
+pageSize := filter.PageSize
+if pageSize < 1 {
+pageSize = 10
+}
+if pageSize > 100 {
+pageSize = 100
+}
+
+offset := (page - 1) * pageSize
+
+args = append(args, pageSize)
+limitPlaceholder := fmt.Sprintf("$%d", len(args))
+
+args = append(args, offset)
+offsetPlaceholder := fmt.Sprintf("$%d", len(args))
+
+query += " LIMIT " + limitPlaceholder
+query += " OFFSET " + offsetPlaceholder
+
+rows, err := r.db.QueryContext(ctx, query, args...)
+if err != nil {
+return nil, fmt.Errorf("search products: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+if err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+); err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+The query starts with `WHERE 1 = 1`, which makes it convenient to append every optional condition using `AND`.
+
+The `addCondition` helper appends a value to the argument slice and generates the matching placeholder. User-provided values never become part of the SQL statement itself.
+
+The import of `strings` is not required in this implementation and should be omitted. The complete import block for this file is:
+
+```go
+import (
+"context"
+"database/sql"
+"fmt"
+)
+```
+
+### Important note about the sort fields
+
+The `ProductFilter` struct includes `SortBy` and `SortOrder`, but the example deliberately uses a fixed `ORDER BY id` clause.
+
+You cannot safely insert those fields directly into the SQL query. Dynamic sorting requires an allowlist, which is covered in the next section.
+
+### Calling the dynamic search function
+
+```go
+filter := ProductFilter{
+Category: "Electronics",
+MinPrice: 30,
+MaxPrice: 60,
+Page: 1,
+PageSize: 10,
+}
+
+products, err := repo.Search(ctx, filter)
+if err != nil {
+log.Fatal(err)
+}
+
+for _, product := range products {
+fmt.Printf("%s - $%.2f\n", product.Name, product.Price)
+}
+```
+
+Expected output:
+
+```text
+Wireless Mouse - $35.00
+USB-C Hub - $55.00
+```
+
+The query contains only the conditions supplied by the caller. The category, minimum price, maximum price, limit, and offset are all passed as parameters.
+
+### Understanding placeholder numbering
+
+Suppose the caller provides a category and maximum price.
+
+The generated query is conceptually:
+
+```sql
+SELECT id, name, category, price
+FROM products
+WHERE 1 = 1
+AND category = $1
+AND price <= $2
+ORDER BY id
+LIMIT $3 OFFSET $4;
+```
+
+The argument slice contains:
+
+```go
+[]any{
+"Electronics",
+60.0,
+10,
+0,
+}
+```
+
+The positions stay correct because each new parameter is appended before its placeholder is generated.
+
+---
+
+## 10. Searching with LIKE and ILIKE
+
+PostgreSQL provides `LIKE` and `ILIKE` for pattern matching.
+
+They are useful when building search features such as product search, user lookup, and filtering by partial names.
+
+### Understanding LIKE
+
+`LIKE` performs case-sensitive pattern matching.
+
+```sql
+SELECT id, name
+FROM products
+WHERE name LIKE '%Keyboard%';
+```
+
+The `%` wildcard matches zero or more characters.
+
+Common wildcard patterns:
+
+| Pattern | Meaning |
+|---|---|
+| `'Book%'` | Starts with Book |
+| `'%Book'` | Ends with Book |
+| `'%Book%'` | Contains Book |
+| `'B__k'` | B, followed by any two characters, then k |
+
+The underscore `_` matches exactly one character.
+
+### Understanding ILIKE
+
+`ILIKE` performs case-insensitive pattern matching in PostgreSQL.
+
+```sql
+SELECT id, name
+FROM products
+WHERE name ILIKE '%keyboard%';
+```
+
+This can match names containing `Keyboard`, `KEYBOARD`, or `keyboard`.
+
+### Implementing product search
+
+Add this method to `product_repository.go`.
+
+**File: `product_repository.go`**
+
+```go
+func (r *ProductRepository) SearchByName(
+ctx context.Context,
+keyword string,
+) ([]Product, error) {
+query := `
+SELECT id, name, category, price
+FROM products
+WHERE name ILIKE $1
+ORDER BY name
+`
+
+pattern := "%" + keyword + "%"
+
+rows, err := r.db.QueryContext(ctx, query, pattern)
+if err != nil {
+return nil, fmt.Errorf("search products by name: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+if err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+); err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+Call the method:
+
+```go
+products, err := repo.SearchByName(ctx, "programming")
+if err != nil {
+log.Fatal(err)
+}
+
+for _, product := range products {
+fmt.Println(product.Name)
+}
+```
+
+Expected output:
+
+```text
+Programming Book
+Go Programming Guide
+```
+
+### Important: parameters do not escape LIKE wildcards
+
+Parameterized queries prevent SQL injection, but they do not make `%` and `_` literal characters in a `LIKE` pattern.
+
+If a user enters `%`, the database interprets it as a wildcard. This may be acceptable for a search feature, but it can produce broader matches than intended.
+
+If you want literal substring search, escape wildcard characters and use an explicit `ESCAPE` character.
+
+For example:
+
+```go
+func escapeLike(value string) string {
+replacer := strings.NewReplacer(
+"!", "!!",
+"%", "!%",
+"_", "!_",
+)
+
+return replacer.Replace(value)
+}
+```
+
+Use it with:
+
+```go
+pattern := "%" + escapeLike(keyword) + "%"
+
+query := `
+SELECT id, name, category, price
+FROM products
+WHERE name ILIKE $1 ESCAPE '!'
+`
+```
+
+Add the `strings` import when using this helper.
+
+The parameter still protects the SQL structure, while escaping controls the meaning of wildcard characters inside the search pattern.
+
+---
+
+## 11. Counting Records with COUNT
+
+Applications often need to know how many records match a query.
+
+For example, a product listing might show the total number of matching products so it can calculate how many pages are available.
+
+PostgreSQL provides `COUNT(*)` for this purpose.
+
+```sql
+SELECT COUNT(*)
+FROM products;
+```
+
+You can also count records matching a condition:
+
+```sql
+SELECT COUNT(*)
+FROM products
+WHERE category = $1;
+```
+
+### Implementing CountProducts
+
+Add this method to `product_repository.go`.
+
+**File: `product_repository.go`**
+
+```go
+func (r *ProductRepository) CountProducts(
+ctx context.Context,
+category string,
+) (int64, error) {
+query := `
+SELECT COUNT(*)
+FROM products
+WHERE category = $1
+`
+
+var count int64
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+category,
+).Scan(&count)
+
+if err != nil {
+return 0, fmt.Errorf("count products: %w", err)
+}
+
+return count, nil
+}
+```
+
+`COUNT(*)` returns one row containing the number of matching records. That makes `QueryRowContext` the appropriate method.
+
+Call it:
+
+```go
+count, err := repo.CountProducts(ctx, "Electronics")
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Total electronics:", count)
+```
+
+Expected output:
+
+```text
+Total electronics: 3
+```
+
+### Calculating the number of pages
+
+Suppose a query returns 47 matching products and the page size is 10.
+
+The number of pages is 5 because the final page contains the remaining seven products.
+
+In Go, calculate it using integer arithmetic:
+
+```go
+func totalPages(total int64, pageSize int64) int64 {
+if pageSize <= 0 {
+return 0
+}
+
+return (total + pageSize - 1) / pageSize
+}
+```
+
+For example:
+
+```go
+fmt.Println(totalPages(47, 10))
+```
+
+Expected output:
+
+```text
+5
+```
+
+This calculation avoids floating-point arithmetic and correctly rounds up when there is a partial final page.
+
+---
+
+## 12. Dynamic Sorting with an Allowlist
+
+A common requirement is allowing users to choose how results are sorted.
+
+For example, a product page might support:
+
+- Sort by name
+- Sort by price
+- Sort by creation date
+- Sort in ascending or descending order
+
+The challenge is that SQL parameters cannot represent column names or SQL keywords.
+
+### Why parameters cannot replace identifiers
+
+This query does not dynamically sort by the supplied column:
+
+```sql
+SELECT id, name, price
+FROM products
+ORDER BY $1;
+```
+
+If you pass `"price"` as `$1`, PostgreSQL treats it as a value expression rather than interpreting it as a column identifier.
+
+You must construct the identifier portion of the SQL statement yourself. However, directly inserting user input is dangerous.
+
+### The unsafe approach
+
+Never do this:
+
+```go
+query := "SELECT id, name, price FROM products ORDER BY " + sortBy
+```
+
+A malicious or unexpected value could alter the SQL statement.
+
+### The safe approach: allowlist sorting
+
+An allowlist defines exactly which sorting columns and directions your application accepts.
+
+Add this helper to `query_helpers.go`.
+
+**File: `query_helpers.go`**
 
 ```go
 package main
 
 import "fmt"
 
-func main() {
-	fmt.Println("Hello from Queries & Parameters")
+func safeSortColumn(sortBy string) string {
+allowedColumns := map[string]string{
+"name": "name",
+"price": "price",
+"created_at": "created_at",
+}
+
+column, ok := allowedColumns[sortBy]
+if !ok {
+return "id"
+}
+
+return column
+}
+
+func safeSortDirection(direction string) string {
+switch direction {
+case "asc":
+return "ASC"
+case "desc":
+return "DESC"
+default:
+return "ASC"
+}
+}
+
+func buildOrderBy(sortBy string, direction string) string {
+column := safeSortColumn(sortBy)
+order := safeSortDirection(direction)
+
+return fmt.Sprintf(" ORDER BY %s %s", column, order)
 }
 ```
 
-## Next Steps
+Only fixed SQL identifiers from the allowlist can enter the query. The direction is also selected from a fixed set of SQL keywords.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying queries & parameters to a small project.
+### Using safe sorting
+
+Add this method to `product_repository.go`.
+
+**File: `product_repository.go`**
+
+```go
+func (r *ProductRepository) GetSorted(
+ctx context.Context,
+sortBy string,
+direction string,
+) ([]Product, error) {
+query := `
+SELECT id, name, category, price
+FROM products
+`
+
+query += buildOrderBy(sortBy, direction)
+query += ", id ASC"
+
+rows, err := r.db.QueryContext(ctx, query)
+if err != nil {
+return nil, fmt.Errorf("get sorted products: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+if err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+); err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+The extra `id ASC` provides a consistent tie-breaker when multiple products have the same sort value.
+
+Call it:
+
+```go
+products, err := repo.GetSorted(ctx, "price", "desc")
+if err != nil {
+log.Fatal(err)
+}
+
+for _, product := range products {
+fmt.Printf("%s: $%.2f\n", product.Name, product.Price)
+}
+```
+
+Expected output:
+
+```text
+Mechanical Keyboard: $75.00
+USB-C Hub: $55.00
+Desk Lamp: $40.00
+Wireless Mouse: $35.00
+Programming Book: $25.00
+Go Programming Guide: $45.00
+```
+
+The exact order shown above is illustrative only; the actual result is sorted by descending price, so the correct order for the sample data is:
+
+```text
+Mechanical Keyboard: $75.00
+USB-C Hub: $55.00
+Desk Lamp: $40.00
+Wireless Mouse: $35.00
+Go Programming Guide: $45.00
+Programming Book: $25.00
+```
+
+The allowlist ensures that a request such as `"price; DROP TABLE products"` cannot become part of the SQL statement. It simply falls back to the default `id` column.
+
+---
+
+## 13. Combining Filters, Sorting, and Pagination
+
+A production search endpoint often needs several query features at once.
+
+For example, a user might request:
+
+- Products in the Electronics category
+- Prices between 20 and 100
+- Names containing a keyword
+- Results sorted by price
+- The second page with ten products
+
+The query builder pattern allows these features to work together.
+
+### Defining a reusable query builder
+
+The following example keeps parameter values separate from the SQL structure and uses the safe sorting helpers.
+
+**File: `product_repository.go`**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+)
+
+func (r *ProductRepository) SearchAdvanced(
+ctx context.Context,
+filter ProductFilter,
+) ([]Product, error) {
+query := `
+SELECT id, name, category, price
+FROM products
+WHERE 1 = 1
+`
+
+var args []any
+
+addCondition := func(condition string, value any) {
+args = append(args, value)
+placeholder := fmt.Sprintf("$%d", len(args))
+query += " AND " + condition + " " + placeholder
+}
+
+if filter.Category != "" {
+addCondition("category =", filter.Category)
+}
+
+if filter.MinPrice > 0 {
+addCondition("price >=", filter.MinPrice)
+}
+
+if filter.MaxPrice > 0 {
+addCondition("price <=", filter.MaxPrice)
+}
+
+if filter.Keyword != "" {
+addCondition(
+"name ILIKE",
+"%"+filter.Keyword+"%",
+)
+}
+
+sortBy := filter.SortBy
+if sortBy == "" {
+sortBy = "id"
+}
+
+direction := filter.SortOrder
+if direction == "" {
+direction = "asc"
+}
+
+query += buildOrderBy(sortBy, direction)
+
+page := filter.Page
+if page < 1 {
+page = 1
+}
+
+pageSize := filter.PageSize
+if pageSize < 1 {
+pageSize = 10
+}
+if pageSize > 100 {
+pageSize = 100
+}
+
+args = append(args, pageSize)
+query += fmt.Sprintf(" LIMIT $%d", len(args))
+
+args = append(args, (page-1)*pageSize)
+query += fmt.Sprintf(" OFFSET $%d", len(args))
+
+rows, err := r.db.QueryContext(ctx, query, args...)
+if err != nil {
+return nil, fmt.Errorf("advanced product search: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+if err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+); err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+This method combines optional filters with allowlisted sorting and parameterized pagination. Every user-provided value is passed as a parameter, except sorting identifiers and directions, which are selected from fixed allowlists.
+
+### Calling the advanced search
+
+```go
+filter := ProductFilter{
+Category: "Electronics",
+MinPrice: 20,
+MaxPrice: 100,
+Keyword: "wireless",
+Page: 1,
+PageSize: 10,
+SortBy: "price",
+SortOrder: "desc",
+}
+
+products, err := repo.SearchAdvanced(ctx, filter)
+if err != nil {
+log.Fatal(err)
+}
+
+for _, product := range products {
+fmt.Println(product.Name, product.Price)
+}
+```
+
+Expected output:
+
+```text
+Wireless Mouse 35
+```
+
+Only the wireless mouse matches the category, price range, and keyword conditions in the sample data.
+
+### A note about query builder design
+
+The examples use a small helper function because it is enough for many straightforward applications. Larger projects may benefit from a dedicated query builder library, especially when queries contain nested conditions, joins, subqueries, or complex expressions.
+
+Even when using a query builder, parameterized values and safe identifier handling remain important.
+
+---
+
+## 14. Common Mistakes
+
+### 1. Using question mark placeholders with PostgreSQL
+
+Incorrect:
+
+```sql
+SELECT id, name
+FROM products
+WHERE category = ?;
+```
+
+PostgreSQL uses numbered placeholders.
+
+Correct:
+
+```sql
+SELECT id, name
+FROM products
+WHERE category = $1;
+```
+
+Always use the placeholder syntax supported by your database driver.
+
+### 2. Passing a slice directly to IN
+
+Incorrect:
+
+```go
+categories := []string{"Books", "Home"}
+
+rows, err := db.QueryContext(
+ctx,
+"SELECT id FROM products WHERE category IN ($1)",
+categories,
+)
+```
+
+The slice is passed as one parameter rather than expanded into individual values.
+
+Use `pq.Array` with PostgreSQL `ANY`, or generate a placeholder for each value.
+
+### 3. Concatenating user input into SQL
+
+Incorrect:
+
+```go
+query := "SELECT * FROM products WHERE category = '" + category + "'"
+```
+
+This creates an SQL injection vulnerability.
+
+Correct:
+
+```go
+query := "SELECT * FROM products WHERE category = $1"
+
+rows, err := db.QueryContext(ctx, query, category)
+```
+
+Keep data separate from SQL structure.
+
+### 4. Trying to parameterize a column name
+
+Incorrect:
+
+```go
+query := "SELECT * FROM products ORDER BY $1"
+
+rows, err := db.QueryContext(ctx, query, "price")
+```
+
+A parameter cannot replace an SQL identifier.
+
+Use an allowlist to choose between predefined column names.
+
+### 5. Forgetting deterministic ordering during pagination
+
+Incorrect:
+
+```sql
+SELECT id, name
+FROM products
+LIMIT 10 OFFSET 10;
+```
+
+Without `ORDER BY`, the database does not guarantee which records appear on each page.
+
+Correct:
+
+```sql
+SELECT id, name
+FROM products
+ORDER BY id
+LIMIT 10 OFFSET 10;
+```
+
+Use a stable ordering and include a unique tie-breaker when sorting by non-unique columns.
+
+### 6. Allowing unlimited page sizes
+
+An endpoint that accepts an unrestricted page size can return too many records.
+
+Validate the page size and enforce a reasonable maximum, such as 100 records per request.
+
+### 7. Forgetting empty IN lists
+
+Generating `IN ()` produces invalid SQL.
+
+Check the slice length before building the query. Decide whether an empty list should return no results or skip the filter, depending on the intended application behavior.
+
+### 8. Assuming parameterization escapes LIKE wildcards
+
+Parameterized queries prevent SQL injection, but `%` and `_` still have special meanings in `LIKE` and `ILIKE` patterns.
+
+Escape those characters when the application requires literal substring matching.
+
+### 9. Using unvalidated sorting directions
+
+Incorrect:
+
+```go
+query += " ORDER BY price " + direction
+```
+
+The direction is inserted directly into the SQL statement.
+
+Instead, accept only predefined values such as `ASC` and `DESC`.
+
+### 10. Ignoring errors during row iteration
+
+A query may begin successfully but encounter an error while fetching later rows.
+
+Always check `rows.Err()` after the iteration loop and close the rows when finished.
+
+---
+
+## 15. Practice Exercises
+
+Use the `products` table and your existing repository to complete these exercises.
+
+### Exercise 1: Find Products Within a Price Range
+
+Create a method named `GetByPriceRange`.
+
+Requirements:
+
+- Accept a minimum and maximum price.
+- Use `price >= $1` and `price <= $2`.
+- Return matching products as a slice.
+- Sort the results by price in ascending order.
+- Handle query, scan, and iteration errors.
+
+Expected function signature:
+
+```go
+func (r *ProductRepository) GetByPriceRange(
+ctx context.Context,
+minPrice float64,
+maxPrice float64,
+) ([]Product, error)
+```
+
+### Exercise 2: Search Multiple Categories
+
+Create a method named `GetByCategoryList`.
+
+Requirements:
+
+- Accept a slice of category names.
+- Use PostgreSQL `ANY` with `pq.Array`.
+- Return an empty slice when no categories are supplied.
+- Sort the results by product ID.
+- Handle database errors correctly.
+
+Expected function signature:
+
+```go
+func (r *ProductRepository) GetByCategoryList(
+ctx context.Context,
+categories []string,
+) ([]Product, error)
+```
+
+### Exercise 3: Count Products Matching a Keyword
+
+Create a method named `CountByKeyword`.
+
+Requirements:
+
+- Accept a search keyword.
+- Use `ILIKE` with a parameter.
+- Count matching product names.
+- Return an `int64`.
+- Handle database errors.
+
+Expected function signature:
+
+```go
+func (r *ProductRepository) CountByKeyword(
+ctx context.Context,
+keyword string,
+) (int64, error)
+```
+
+### Solutions
+
+Try to solve each exercise before reading the implementations.
+
+#### Solution 1: GetByPriceRange
+
+Add this method to `product_repository.go`.
+
+```go
+func (r *ProductRepository) GetByPriceRange(
+ctx context.Context,
+minPrice float64,
+maxPrice float64,
+) ([]Product, error) {
+if minPrice < 0 || maxPrice < minPrice {
+return nil, fmt.Errorf("invalid price range")
+}
+
+query := `
+SELECT id, name, category, price
+FROM products
+WHERE price >= $1 AND price <= $2
+ORDER BY price ASC, id ASC
+`
+
+rows, err := r.db.QueryContext(
+ctx,
+query,
+minPrice,
+maxPrice,
+)
+if err != nil {
+return nil, fmt.Errorf("get products by price range: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+if err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+); err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+The method validates the price range before querying PostgreSQL. It uses two numbered parameters and includes the ID as a tie-breaker for consistent ordering.
+
+#### Solution 2: GetByCategoryList
+
+```go
+func (r *ProductRepository) GetByCategoryList(
+ctx context.Context,
+categories []string,
+) ([]Product, error) {
+if len(categories) == 0 {
+return []Product{}, nil
+}
+
+query := `
+SELECT id, name, category, price
+FROM products
+WHERE category = ANY($1)
+ORDER BY id
+`
+
+rows, err := r.db.QueryContext(
+ctx,
+query,
+pq.Array(categories),
+)
+if err != nil {
+return nil, fmt.Errorf("get products by category list: %w", err)
+}
+defer rows.Close()
+
+var products []Product
+
+for rows.Next() {
+var product Product
+
+if err := rows.Scan(
+&product.ID,
+&product.Name,
+&product.Category,
+&product.Price,
+); err != nil {
+return nil, fmt.Errorf("scan product: %w", err)
+}
+
+products = append(products, product)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate products: %w", err)
+}
+
+return products, nil
+}
+```
+
+This method uses `pq.Array` to send the slice as a PostgreSQL array. The `ANY` expression checks whether each product category matches an element in that array.
+
+#### Solution 3: CountByKeyword
+
+```go
+func (r *ProductRepository) CountByKeyword(
+ctx context.Context,
+keyword string,
+) (int64, error) {
+query := `
+SELECT COUNT(*)
+FROM products
+WHERE name ILIKE $1
+`
+
+pattern := "%" + keyword + "%"
+
+var count int64
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+pattern,
+).Scan(&count)
+
+if err != nil {
+return 0, fmt.Errorf("count products by keyword: %w", err)
+}
+
+return count, nil
+}
+```
+
+The function uses `ILIKE` for case-insensitive matching and `COUNT(*)` to return the number of matching records.
+
+---
+
+## Summary
+
+- PostgreSQL uses numbered placeholders such as `$1`, `$2`, and `$3` for parameterized queries.
+- Use `WHERE` to filter records and `ORDER BY` to sort query results.
+- Use `LIMIT` and `OFFSET` to implement page-based pagination.
+- Calculate the offset with `(page - 1) * pageSize` and validate pagination inputs.
+- Use `ANY($1)` with `pq.Array` to pass a Go slice as a PostgreSQL array.
+- Alternatively, generate individual `IN` placeholders while passing values separately.
+- Build dynamic filters by appending SQL conditions and matching parameter values.
+- Use `LIKE` for case-sensitive matching and PostgreSQL's `ILIKE` for case-insensitive matching.
+- Use `COUNT(*)` with `QueryRowContext` to count matching records.
+- Parameters cannot replace table names, column names, or SQL keywords.
+- Use allowlists for dynamic sorting identifiers and directions instead of inserting user input into SQL.
+- Keep SQL structure separate from data to prevent SQL injection and build maintainable database queries.

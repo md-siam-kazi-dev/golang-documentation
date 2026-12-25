@@ -1,36 +1,1626 @@
 ---
 title: "CRUD with PostgreSQL"
-description: "Learn about crud with postgresql in Go."
 order: 4
 section: "Go - Database Programming"
-slug: "crud-with-postgresql"
+description: "Learn how to create, read, update, and delete PostgreSQL records safely from Go using database/sql."
 ---
 
-## Overview
+Imagine you are building a user management system. People need to register, view their profiles, update their information, and delete their accounts when they no longer need them.
 
-CRUD with PostgreSQL fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+These four basic operations are known as CRUD: Create, Read, Update, and Delete. PostgreSQL handles the data, while Go uses the `database/sql` package to execute SQL statements and convert database results into Go values.
 
-## Key Concepts
+In this lesson, you will build reusable functions for these operations using a `users` table. You will also learn how to retrieve inserted IDs, handle missing records, check affected rows, and protect your application from SQL injection.
 
-- Understand the core idea behind crud with postgresql.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Understanding CRUD Operations
+
+CRUD represents the four fundamental operations performed on persistent data.
+
+| Operation | SQL command | Purpose |
+|---|---|---|
+| Create | `INSERT` | Add a new record |
+| Read | `SELECT` | Retrieve existing records |
+| Update | `UPDATE` | Modify an existing record |
+| Delete | `DELETE` | Remove a record |
+
+Consider a user management application. When someone registers, your application creates a user. When they open their profile, it reads their information. When they change their name or email, it updates the record.
+
+Deleting an account removes the corresponding record from the database.
+
+### The relationship between Go and SQL
+
+Go does not directly manipulate PostgreSQL tables. Instead, your Go application sends SQL statements through a database driver.
+
+The general flow is:
+
+1. Your Go function receives input.
+2. It prepares or executes an SQL statement.
+3. PostgreSQL processes the statement.
+4. The database driver returns the result.
+5. Go converts that result into a useful value or struct.
+
+The `database/sql` package provides the common interface for database operations. A PostgreSQL driver provides the actual communication with PostgreSQL.
+
+---
+
+## 2. Creating the Users Table
+
+Before writing Go functions, create a table to store user information.
+
+A user table might contain:
+
+- `id`: Unique identifier for each user.
+- `name`: User's full name.
+- `email`: User's email address.
+- `created_at`: When the user was registered.
+
+### SQL schema
+
+Create a file named `schema.sql`.
+
+**File: `schema.sql`**
+
+```sql
+CREATE TABLE IF NOT EXISTS users (
+id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+name VARCHAR(100) NOT NULL,
+email VARCHAR(255) NOT NULL UNIQUE,
+created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+Execute the SQL using PostgreSQL's command-line client:
+
+```bash
+psql "$DATABASE_URL" -f schema.sql
+```
+
+Expected result:
+
+```text
+CREATE TABLE
+```
+
+### Understanding the columns
+
+**`id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY`**
+
+PostgreSQL automatically generates an ID when a new user is inserted. The primary key guarantees that each user has a unique identifier.
+
+**`name VARCHAR(100) NOT NULL`**
+
+The user's name is required and can contain up to 100 characters.
+
+**`email VARCHAR(255) NOT NULL UNIQUE`**
+
+The email is required and must be unique. PostgreSQL rejects an insert that attempts to use an email already stored in the table.
+
+**`created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`**
+
+PostgreSQL automatically stores the creation timestamp when a record is inserted without an explicit value.
+
+### Why use database constraints?
+
+Validation in Go is useful, but database constraints provide another layer of protection. Your application might accidentally contain a bug, or another application might write to the same database.
+
+Constraints ensure important rules are enforced by PostgreSQL itself.
+
+---
+
+## 3. Connecting Go to PostgreSQL
+
+You need a PostgreSQL driver to connect your Go application to the database. This lesson uses `github.com/lib/pq` as the external PostgreSQL driver.
+
+Install it:
+
+```bash
+go get github.com/lib/pq
+```
+
+Create a Go module if you do not already have one:
+
+```bash
+go mod init crud-example
+```
+
+### Opening a database connection
+
+Create `database.go`.
+
+**File: `database.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+"context"
+"database/sql"
+"fmt"
+"os"
+"time"
 
-func main() {
-	fmt.Println("Hello from CRUD with PostgreSQL")
+_ "github.com/lib/pq"
+)
+
+func openDB() (*sql.DB, error) {
+dsn := os.Getenv("DATABASE_URL")
+if dsn == "" {
+return nil, fmt.Errorf("DATABASE_URL is not set")
+}
+
+db, err := sql.Open("postgres", dsn)
+if err != nil {
+return nil, fmt.Errorf("open database: %w", err)
+}
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+if err := db.PingContext(ctx); err != nil {
+db.Close()
+return nil, fmt.Errorf("connect to database: %w", err)
+}
+
+return db, nil
 }
 ```
 
-## Next Steps
+The blank import registers the PostgreSQL driver with `database/sql`. Without it, `sql.Open("postgres", dsn)` will not recognize the driver.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying crud with postgresql to a small project.
+`sql.Open` initializes a database handle, but it does not necessarily establish a network connection immediately. `PingContext` verifies that the database is reachable.
+
+### Setting the connection string
+
+Set your PostgreSQL connection string in an environment variable.
+
+For example:
+
+```bash
+export DATABASE_URL="postgres://appuser:secret@localhost:5432/appdb?sslmode=disable"
+```
+
+Replace the example credentials and database name with your own values. The `sslmode=disable` setting is appropriate only for a local development connection without TLS; use an appropriate secure configuration for production.
+
+### Closing the database handle
+
+Your application should close the database handle when it shuts down.
+
+For a small demonstration, you can use:
+
+```go
+db, err := openDB()
+if err != nil {
+panic(err)
+}
+defer db.Close()
+```
+
+A real application generally opens one database handle during startup and shares it across its repository functions. You should not open a new database handle for every CRUD operation.
+
+---
+
+## 4. Understanding SQL Parameters
+
+When sending values from Go to PostgreSQL, use parameter placeholders instead of building SQL statements with string concatenation.
+
+PostgreSQL uses numbered placeholders:
+
+- `$1` represents the first parameter.
+- `$2` represents the second parameter.
+- `$3` represents the third parameter.
+
+For example:
+
+```sql
+SELECT id, name, email
+FROM users
+WHERE id = $1;
+```
+
+The value supplied as the first argument to the Go query method replaces `$1`.
+
+### Using parameters in Go
+
+```go
+id := 10
+
+row := db.QueryRow(
+"SELECT id, name, email FROM users WHERE id = $1",
+id,
+)
+```
+
+The database driver sends the SQL statement and its parameters separately. This prevents a parameter value from being interpreted as part of the SQL command.
+
+### Why string concatenation is dangerous
+
+Consider this unsafe query:
+
+```go
+email := "user@example.com"
+
+query := "SELECT id FROM users WHERE email = '" + email + "'"
+
+row := db.QueryRow(query)
+```
+
+This approach mixes SQL code and user-provided data. A malicious value could change the meaning of the SQL statement.
+
+Instead, write:
+
+```go
+row := db.QueryRow(
+"SELECT id FROM users WHERE email = $1",
+email,
+)
+```
+
+This is called parameterized querying.
+
+**Important:** Parameter placeholders are for values, not SQL identifiers. You cannot safely use `$1` to represent a table name, column name, or SQL keyword. If a query needs a dynamic identifier, select it from a fixed allowlist and construct the SQL using only that trusted identifier.
+
+---
+
+## 5. Creating a User Struct
+
+Database rows are returned as individual column values. A Go struct provides a convenient way to represent a complete user.
+
+Create `user.go`.
+
+**File: `user.go`**
+
+```go
+package main
+
+import "time"
+
+type User struct {
+ID int64
+Name string
+Email string
+CreatedAt time.Time
+}
+```
+
+The fields correspond to the columns in the `users` table.
+
+We use `int64` because PostgreSQL's `BIGINT` is a signed 64-bit integer. The `time.Time` type represents the timestamp returned by PostgreSQL.
+
+### Mapping database columns to a struct
+
+The `Scan` method copies query results into the provided destination variables.
+
+For example:
+
+```go
+var user User
+
+err := db.QueryRow(
+"SELECT id, name, email, created_at FROM users WHERE id = $1",
+1,
+).Scan(
+&user.ID,
+&user.Name,
+&user.Email,
+&user.CreatedAt,
+)
+```
+
+The order of the destination arguments must match the order of the selected columns.
+
+Each destination is a pointer because `Scan` needs to write the database values into your Go variables.
+
+---
+
+## 6. Creating a User with INSERT and RETURNING
+
+The first CRUD operation is Create.
+
+PostgreSQL supports `RETURNING`, which allows an `INSERT` statement to return values from the newly created row. This is especially useful when the database generates an ID automatically.
+
+### Understanding INSERT RETURNING
+
+```sql
+INSERT INTO users (name, email)
+VALUES ('Siam', 'siam@example.com')
+RETURNING id;
+```
+
+PostgreSQL inserts the record and returns its generated ID.
+
+You could retrieve the ID using a separate query, but `RETURNING` makes the operation simpler and avoids an unnecessary extra query.
+
+### Implementing CreateUser
+
+Create `user_repository.go`.
+
+**File: `user_repository.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+)
+
+type UserRepository struct {
+db *sql.DB
+}
+
+func NewUserRepository(db *sql.DB) *UserRepository {
+return &UserRepository{
+db: db,
+}
+}
+
+func (r *UserRepository) CreateUser(
+ctx context.Context,
+name string,
+email string,
+) (int64, error) {
+query := `
+INSERT INTO users (name, email)
+VALUES ($1, $2)
+RETURNING id
+`
+
+var id int64
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+name,
+email,
+).Scan(&id)
+
+if err != nil {
+return 0, fmt.Errorf("create user: %w", err)
+}
+
+return id, nil
+}
+```
+
+The repository stores a reference to the shared database handle. Its methods use that handle to execute database operations.
+
+`QueryRowContext` is appropriate because the statement returns one row containing the generated ID. `Scan` copies that ID into the `id` variable.
+
+### Understanding the function
+
+The function accepts a context, name, and email. It returns the generated user ID and an error.
+
+The SQL statement uses `$1` and `$2` rather than inserting values directly into the query string. This keeps the operation parameterized.
+
+If PostgreSQL rejects the insert, such as when the email already exists, the function returns an error instead of pretending the operation succeeded.
+
+### Running the insert operation
+
+Create `main.go`.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"log"
+"time"
+)
+
+func main() {
+db, err := openDB()
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+repo := NewUserRepository(db)
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+id, err := repo.CreateUser(
+ctx,
+"Siam",
+"siam@example.com",
+)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Created user ID:", id)
+}
+```
+
+Run the program:
+
+```bash
+go run .
+```
+
+Expected output for a newly inserted record:
+
+```text
+Created user ID: 1
+```
+
+The actual ID depends on the identity sequence in your database. It might be higher if you have already inserted records.
+
+---
+
+## 7. Reading One User with SELECT
+
+The Read operation retrieves information from the database.
+
+To retrieve one user, use `QueryRowContext`. It returns a row that can be scanned into Go variables.
+
+### Understanding the query
+
+```sql
+SELECT id, name, email, created_at
+FROM users
+WHERE id = $1;
+```
+
+The `WHERE` condition filters the result to the user with the requested ID.
+
+### Implementing GetUserByID
+
+Add this method to `user_repository.go`.
+
+**File: `user_repository.go`**
+
+```go
+func (r *UserRepository) GetUserByID(
+ctx context.Context,
+id int64,
+) (*User, error) {
+query := `
+SELECT id, name, email, created_at
+FROM users
+WHERE id = $1
+`
+
+var user User
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+id,
+).Scan(
+&user.ID,
+&user.Name,
+&user.Email,
+&user.CreatedAt,
+)
+
+if err != nil {
+if err == sql.ErrNoRows {
+return nil, fmt.Errorf("user not found: %w", err)
+}
+
+return nil, fmt.Errorf("get user by ID: %w", err)
+}
+
+return &user, nil
+}
+```
+
+The method returns a pointer to a `User` because it returns one complete user record. If no matching record exists, it returns `nil` and a not-found error.
+
+### Understanding sql.ErrNoRows
+
+When `QueryRowContext` does not find a matching record, it does not return an error immediately. The error appears when you call `Scan`.
+
+The specific error is `sql.ErrNoRows`.
+
+For robust error handling, use `errors.Is` when checking wrapped errors. Add the `errors` import and replace the condition with:
+
+```go
+if errors.Is(err, sql.ErrNoRows) {
+return nil, fmt.Errorf("user not found: %w", err)
+}
+```
+
+The `errors.Is` function checks whether an error matches a particular error value, including when it has been wrapped.
+
+### Calling GetUserByID
+
+Add this example to `main.go` after creating the repository.
+
+```go
+user, err := repo.GetUserByID(ctx, 1)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("ID:", user.ID)
+fmt.Println("Name:", user.Name)
+fmt.Println("Email:", user.Email)
+```
+
+Expected output, assuming the record exists:
+
+```text
+ID: 1
+Name: Siam
+Email: siam@example.com
+```
+
+---
+
+## 8. Reading Multiple Users with SELECT
+
+Sometimes you need to retrieve many records instead of one.
+
+For example, an admin dashboard might display a list of registered users. Use `QueryContext` for queries that can return multiple rows.
+
+### Understanding the query
+
+```sql
+SELECT id, name, email, created_at
+FROM users
+ORDER BY id;
+```
+
+The `ORDER BY` clause sorts the returned users by their IDs.
+
+### Implementing GetAllUsers
+
+Add this method to `user_repository.go`.
+
+**File: `user_repository.go`**
+
+```go
+func (r *UserRepository) GetAllUsers(
+ctx context.Context,
+) ([]User, error) {
+query := `
+SELECT id, name, email, created_at
+FROM users
+ORDER BY id
+`
+
+rows, err := r.db.QueryContext(ctx, query)
+if err != nil {
+return nil, fmt.Errorf("query users: %w", err)
+}
+defer rows.Close()
+
+var users []User
+
+for rows.Next() {
+var user User
+
+err := rows.Scan(
+&user.ID,
+&user.Name,
+&user.Email,
+&user.CreatedAt,
+)
+if err != nil {
+return nil, fmt.Errorf("scan user: %w", err)
+}
+
+users = append(users, user)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate users: %w", err)
+}
+
+return users, nil
+}
+```
+
+### Understanding rows.Next
+
+The `Next` method moves to the next result row. It returns `true` when another row is available and `false` when there are no more rows or an iteration error occurs.
+
+Inside the loop, `Scan` copies the current row's values into the `User` struct. Each completed user is appended to the `users` slice.
+
+### Why close rows?
+
+Database rows hold resources associated with the database connection. Calling `rows.Close()` releases those resources when iteration finishes.
+
+Using `defer rows.Close()` ensures cleanup when the function returns. You should also check `rows.Err()` after the loop because an error can occur while retrieving later rows.
+
+### Calling GetAllUsers
+
+```go
+users, err := repo.GetAllUsers(ctx)
+if err != nil {
+log.Fatal(err)
+}
+
+for _, user := range users {
+fmt.Printf("%d: %s - %s\n", user.ID, user.Name, user.Email)
+}
+```
+
+Expected output for two records:
+
+```text
+1: Siam - siam@example.com
+2: Alex - alex@example.com
+```
+
+The exact output depends on the records stored in your database.
+
+### What happens when the table is empty?
+
+If there are no matching rows, the function returns an empty or nil slice with no error.
+
+This is normal behavior. An empty result is not the same as a database failure.
+
+---
+
+## 9. Updating a User with UPDATE
+
+The Update operation changes an existing record.
+
+For example, a user might change their name or email address. PostgreSQL uses the `UPDATE` statement to modify the selected record.
+
+### Understanding UPDATE
+
+```sql
+UPDATE users
+SET name = 'Siam Kazi'
+WHERE id = 1;
+```
+
+The `WHERE` clause is essential. Without it, PostgreSQL would update every row in the table.
+
+### Implementing UpdateUser
+
+Add this method to `user_repository.go`.
+
+**File: `user_repository.go`**
+
+```go
+func (r *UserRepository) UpdateUser(
+ctx context.Context,
+id int64,
+name string,
+email string,
+) error {
+query := `
+UPDATE users
+SET name = $1, email = $2
+WHERE id = $3
+`
+
+result, err := r.db.ExecContext(
+ctx,
+query,
+name,
+email,
+id,
+)
+if err != nil {
+return fmt.Errorf("update user: %w", err)
+}
+
+affected, err := result.RowsAffected()
+if err != nil {
+return fmt.Errorf("get affected rows: %w", err)
+}
+
+if affected == 0 {
+return fmt.Errorf("user with ID %d not found", id)
+}
+
+return nil
+}
+```
+
+### Why use ExecContext?
+
+`UPDATE` does not need to return a row in this example. Therefore, `ExecContext` is suitable.
+
+It returns a `sql.Result`, which provides information about the executed statement.
+
+### Understanding RowsAffected
+
+The `RowsAffected` method reports how many rows were affected by the statement.
+
+For this operation:
+
+- `0` means no row matched the requested ID.
+- `1` means one row was affected.
+- More than `1` would be unexpected because the ID is a primary key.
+
+Checking affected rows helps distinguish a successful update from an update that matched no records.
+
+A database driver may report affected rows according to database-specific behavior. For PostgreSQL, the command tag reports the number of rows updated, including rows whose assigned values were already equal to their existing values.
+
+### Calling UpdateUser
+
+```go
+err := repo.UpdateUser(
+ctx,
+1,
+"Siam Kazi",
+"siam.kazi@example.com",
+)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("User updated successfully")
+```
+
+Expected output:
+
+```text
+User updated successfully
+```
+
+If the ID does not exist:
+
+```text
+user with ID 999 not found
+```
+
+The exact error formatting may include additional context depending on how you wrap errors.
+
+---
+
+## 10. Deleting a User with DELETE
+
+The Delete operation removes a record from the database.
+
+For example, an administrator might delete an account that should no longer exist.
+
+### Understanding DELETE
+
+```sql
+DELETE FROM users
+WHERE id = 1;
+```
+
+The `WHERE` condition limits deletion to the user with ID `1`.
+
+Without the condition, the statement would delete every record in the table.
+
+### Implementing DeleteUser
+
+Add this method to `user_repository.go`.
+
+**File: `user_repository.go`**
+
+```go
+func (r *UserRepository) DeleteUser(
+ctx context.Context,
+id int64,
+) error {
+query := `
+DELETE FROM users
+WHERE id = $1
+`
+
+result, err := r.db.ExecContext(
+ctx,
+query,
+id,
+)
+if err != nil {
+return fmt.Errorf("delete user: %w", err)
+}
+
+affected, err := result.RowsAffected()
+if err != nil {
+return fmt.Errorf("get affected rows: %w", err)
+}
+
+if affected == 0 {
+return fmt.Errorf("user with ID %d not found", id)
+}
+
+return nil
+}
+```
+
+This function follows the same pattern as `UpdateUser`. It executes the statement, checks for database errors, and verifies that a record was affected.
+
+### Calling DeleteUser
+
+```go
+err := repo.DeleteUser(ctx, 1)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("User deleted successfully")
+```
+
+Expected output:
+
+```text
+User deleted successfully
+```
+
+If the user does not exist:
+
+```text
+user with ID 999 not found
+```
+
+### Why check affected rows?
+
+A successful SQL execution does not always mean that a record was deleted. If the requested ID does not exist, PostgreSQL can execute the statement successfully while deleting zero rows.
+
+The affected-row check lets your application report that situation clearly.
+
+---
+
+## 11. Handling Not-Found Errors Correctly
+
+Not-found handling is an important part of database programming.
+
+A query that returns no rows and an update that affects no rows are different situations, so they need slightly different checks.
+
+### QueryRowContext and sql.ErrNoRows
+
+For a single-row query, `Scan` returns `sql.ErrNoRows` when no record matches.
+
+Use `errors.Is` to identify it reliably, even when the error is wrapped.
+
+Add `errors` to the imports in `user_repository.go`.
+
+```go
+import (
+"context"
+"database/sql"
+"errors"
+"fmt"
+)
+```
+
+Then update the not-found condition in `GetUserByID`:
+
+```go
+if errors.Is(err, sql.ErrNoRows) {
+return nil, fmt.Errorf("user not found: %w", err)
+}
+```
+
+### Update and Delete with RowsAffected
+
+For update and delete operations, `ExecContext` generally does not return `sql.ErrNoRows`.
+
+Instead, inspect the result:
+
+```go
+affected, err := result.RowsAffected()
+if err != nil {
+return fmt.Errorf("get affected rows: %w", err)
+}
+
+if affected == 0 {
+return fmt.Errorf("user not found")
+}
+```
+
+### Choosing the right approach
+
+| Operation | Method | Not-found detection |
+|---|---|---|
+| Create | `QueryRowContext` | Usually a constraint or database error |
+| Read one | `QueryRowContext` | `errors.Is(err, sql.ErrNoRows)` |
+| Read many | `QueryContext` | Empty slice or nil slice |
+| Update | `ExecContext` | `RowsAffected() == 0` |
+| Delete | `ExecContext` | `RowsAffected() == 0` |
+
+These checks make your repository functions easier for the rest of your application to use.
+
+---
+
+## 12. Complete CRUD Repository
+
+You have now implemented all four CRUD operations. The following file combines them into one reusable repository.
+
+This version uses the `User` struct from `user.go` and the database connection from `database.go`.
+
+**File: `user_repository.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"errors"
+"fmt"
+)
+
+type UserRepository struct {
+db *sql.DB
+}
+
+func NewUserRepository(db *sql.DB) *UserRepository {
+return &UserRepository{db: db}
+}
+
+func (r *UserRepository) CreateUser(
+ctx context.Context,
+name string,
+email string,
+) (int64, error) {
+query := `
+INSERT INTO users (name, email)
+VALUES ($1, $2)
+RETURNING id
+`
+
+var id int64
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+name,
+email,
+).Scan(&id)
+
+if err != nil {
+return 0, fmt.Errorf("create user: %w", err)
+}
+
+return id, nil
+}
+
+func (r *UserRepository) GetUserByID(
+ctx context.Context,
+id int64,
+) (*User, error) {
+query := `
+SELECT id, name, email, created_at
+FROM users
+WHERE id = $1
+`
+
+var user User
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+id,
+).Scan(
+&user.ID,
+&user.Name,
+&user.Email,
+&user.CreatedAt,
+)
+
+if errors.Is(err, sql.ErrNoRows) {
+return nil, fmt.Errorf("user not found: %w", err)
+}
+
+if err != nil {
+return nil, fmt.Errorf("get user: %w", err)
+}
+
+return &user, nil
+}
+
+func (r *UserRepository) GetAllUsers(
+ctx context.Context,
+) ([]User, error) {
+query := `
+SELECT id, name, email, created_at
+FROM users
+ORDER BY id
+`
+
+rows, err := r.db.QueryContext(ctx, query)
+if err != nil {
+return nil, fmt.Errorf("query users: %w", err)
+}
+defer rows.Close()
+
+var users []User
+
+for rows.Next() {
+var user User
+
+if err := rows.Scan(
+&user.ID,
+&user.Name,
+&user.Email,
+&user.CreatedAt,
+); err != nil {
+return nil, fmt.Errorf("scan user: %w", err)
+}
+
+users = append(users, user)
+}
+
+if err := rows.Err(); err != nil {
+return nil, fmt.Errorf("iterate users: %w", err)
+}
+
+return users, nil
+}
+
+func (r *UserRepository) UpdateUser(
+ctx context.Context,
+id int64,
+name string,
+email string,
+) error {
+query := `
+UPDATE users
+SET name = $1, email = $2
+WHERE id = $3
+`
+
+result, err := r.db.ExecContext(
+ctx,
+query,
+name,
+email,
+id,
+)
+if err != nil {
+return fmt.Errorf("update user: %w", err)
+}
+
+affected, err := result.RowsAffected()
+if err != nil {
+return fmt.Errorf("get affected rows: %w", err)
+}
+
+if affected == 0 {
+return fmt.Errorf("user with ID %d not found", id)
+}
+
+return nil
+}
+
+func (r *UserRepository) DeleteUser(
+ctx context.Context,
+id int64,
+) error {
+query := `
+DELETE FROM users
+WHERE id = $1
+`
+
+result, err := r.db.ExecContext(
+ctx,
+query,
+id,
+)
+if err != nil {
+return fmt.Errorf("delete user: %w", err)
+}
+
+affected, err := result.RowsAffected()
+if err != nil {
+return fmt.Errorf("get affected rows: %w", err)
+}
+
+if affected == 0 {
+return fmt.Errorf("user with ID %d not found", id)
+}
+
+return nil
+}
+```
+
+### Understanding the repository pattern
+
+A repository groups database operations related to one type of data.
+
+Here, `UserRepository` contains all operations related to users. Other parts of your application can call its methods without knowing the details of the SQL statements.
+
+For example, an HTTP handler can call `CreateUser` without directly writing SQL. This separation makes the code easier to maintain, test, and extend.
+
+---
+
+## 13. Running the Complete CRUD Example
+
+Create the following project structure:
+
+```text
+crud-example/
+├── database.go
+├── main.go
+├── user.go
+├── user_repository.go
+├── schema.sql
+└── go.mod
+```
+
+Make sure the database exists, the `users` table has been created, and `DATABASE_URL` is configured.
+
+### Complete demonstration
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"log"
+"time"
+)
+
+func main() {
+db, err := openDB()
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+repo := NewUserRepository(db)
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+10*time.Second,
+)
+defer cancel()
+
+// CREATE
+id, err := repo.CreateUser(
+ctx,
+"Siam",
+"siam@example.com",
+)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Created user:", id)
+
+// READ ONE
+user, err := repo.GetUserByID(ctx, id)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Printf("Found user: %+v\n", *user)
+
+// UPDATE
+err = repo.UpdateUser(
+ctx,
+id,
+"Siam Kazi",
+"siam.kazi@example.com",
+)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("User updated")
+
+// READ MANY
+users, err := repo.GetAllUsers(ctx)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Total users:", len(users))
+
+// DELETE
+err = repo.DeleteUser(ctx, id)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("User deleted")
+}
+```
+
+Run the application:
+
+```bash
+go run .
+```
+
+Expected output for a fresh database:
+
+```text
+Created user: 1
+Found user: {ID:1 Name:Siam Email:siam@example.com CreatedAt:...}
+User updated
+Total users: 1
+User deleted
+```
+
+The ID and timestamp depend on your database. If other records already exist, the total user count will be different.
+
+The demonstration performs all four operations in sequence. After it finishes, the newly created user has been deleted.
+
+---
+
+## 14. Common Mistakes
+
+### 1. Building SQL with string concatenation
+
+Incorrect:
+
+```go
+query := "SELECT id FROM users WHERE email = '" + email + "'"
+```
+
+This mixes user input with SQL code and can introduce SQL injection vulnerabilities.
+
+Correct:
+
+```go
+query := "SELECT id FROM users WHERE email = $1"
+
+row := db.QueryRowContext(ctx, query, email)
+```
+
+Always use parameters for values.
+
+### 2. Forgetting the WHERE condition
+
+Incorrect:
+
+```sql
+UPDATE users
+SET name = 'Siam';
+```
+
+This updates every row in the table.
+
+Correct:
+
+```sql
+UPDATE users
+SET name = $1
+WHERE id = $2;
+```
+
+Always verify that update and delete statements target the intended records.
+
+### 3. Forgetting to check sql.ErrNoRows
+
+A query can execute without a database error but still return no matching record.
+
+Incorrect:
+
+```go
+var user User
+
+err := db.QueryRowContext(
+ctx,
+"SELECT id, name FROM users WHERE id = $1",
+id,
+).Scan(&user.ID, &user.Name)
+
+if err != nil {
+return err
+}
+```
+
+This returns an error, but it does not distinguish a missing user from other database failures.
+
+Better:
+
+```go
+if errors.Is(err, sql.ErrNoRows) {
+return fmt.Errorf("user not found")
+}
+```
+
+Specific error handling helps your application respond correctly.
+
+### 4. Forgetting to close rows
+
+Incorrect:
+
+```go
+rows, err := db.QueryContext(ctx, query)
+if err != nil {
+return err
+}
+
+for rows.Next() {
+// Process rows.
+}
+```
+
+The result set is never explicitly closed.
+
+Correct:
+
+```go
+rows, err := db.QueryContext(ctx, query)
+if err != nil {
+return err
+}
+defer rows.Close()
+```
+
+Close rows when you finish using them.
+
+### 5. Not checking rows.Err
+
+The `Next` method can stop because of an iteration error, not only because there are no more rows.
+
+Incorrect:
+
+```go
+for rows.Next() {
+if err := rows.Scan(&user.ID); err != nil {
+return err
+}
+}
+```
+
+Correct:
+
+```go
+for rows.Next() {
+// Scan the current row.
+}
+
+if err := rows.Err(); err != nil {
+return err
+}
+```
+
+Always check the iteration error after the loop.
+
+### 6. Using the wrong placeholder syntax
+
+PostgreSQL uses numbered placeholders such as `$1` and `$2`.
+
+Incorrect:
+
+```sql
+SELECT id FROM users WHERE email = ?;
+```
+
+Correct:
+
+```sql
+SELECT id FROM users WHERE email = $1;
+```
+
+Placeholder syntax depends on the database driver and database system.
+
+### 7. Ignoring RowsAffected
+
+An update or delete statement can execute successfully while matching zero records.
+
+If your application needs to report missing records, inspect `RowsAffected()` instead of assuming that a successful `ExecContext` means a record changed.
+
+### 8. Ignoring database errors
+
+Incorrect:
+
+```go
+repo.CreateUser(ctx, "Siam", "siam@example.com")
+```
+
+The returned ID and error are ignored.
+
+Correct:
+
+```go
+id, err := repo.CreateUser(
+ctx,
+"Siam",
+"siam@example.com",
+)
+if err != nil {
+log.Println("create user:", err)
+return
+}
+
+fmt.Println("Created:", id)
+```
+
+Database operations can fail because of duplicate values, unavailable connections, invalid data, or other database problems. Always handle returned errors.
+
+---
+
+## 15. Practice Exercises
+
+Practice these exercises using your existing `users` table and repository.
+
+### Exercise 1: Find a User by Email
+
+Create a function named `GetUserByEmail`.
+
+Requirements:
+
+- Accept a context and an email address.
+- Use a parameterized `SELECT` query.
+- Return a pointer to a `User`.
+- Handle `sql.ErrNoRows`.
+- Wrap other database errors with useful context.
+
+Expected function signature:
+
+```go
+func (r *UserRepository) GetUserByEmail(
+ctx context.Context,
+email string,
+) (*User, error)
+```
+
+### Exercise 2: Update Only the User's Name
+
+Create a function named `UpdateUserName`.
+
+Requirements:
+
+- Accept a context, user ID, and new name.
+- Update only the `name` column.
+- Use parameterized SQL.
+- Check `RowsAffected`.
+- Return an error when the user does not exist.
+
+Expected function signature:
+
+```go
+func (r *UserRepository) UpdateUserName(
+ctx context.Context,
+id int64,
+name string,
+) error
+```
+
+### Exercise 3: Count All Users
+
+Create a function named `CountUsers`.
+
+Requirements:
+
+- Use SQL's `COUNT(*)`.
+- Return the total number of users as `int64`.
+- Use `QueryRowContext`.
+- Handle database errors.
+
+Expected function signature:
+
+```go
+func (r *UserRepository) CountUsers(
+ctx context.Context,
+) (int64, error)
+```
+
+### Solutions
+
+Try implementing each exercise before reading the solutions.
+
+#### Solution 1: GetUserByEmail
+
+Add this method to `user_repository.go`.
+
+```go
+func (r *UserRepository) GetUserByEmail(
+ctx context.Context,
+email string,
+) (*User, error) {
+query := `
+SELECT id, name, email, created_at
+FROM users
+WHERE email = $1
+`
+
+var user User
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+email,
+).Scan(
+&user.ID,
+&user.Name,
+&user.Email,
+&user.CreatedAt,
+)
+
+if errors.Is(err, sql.ErrNoRows) {
+return nil, fmt.Errorf("user not found: %w", err)
+}
+
+if err != nil {
+return nil, fmt.Errorf("get user by email: %w", err)
+}
+
+return &user, nil
+}
+```
+
+This function uses the email as a parameter and maps the returned columns into a `User` struct.
+
+#### Solution 2: UpdateUserName
+
+```go
+func (r *UserRepository) UpdateUserName(
+ctx context.Context,
+id int64,
+name string,
+) error {
+query := `
+UPDATE users
+SET name = $1
+WHERE id = $2
+`
+
+result, err := r.db.ExecContext(
+ctx,
+query,
+name,
+id,
+)
+if err != nil {
+return fmt.Errorf("update user name: %w", err)
+}
+
+affected, err := result.RowsAffected()
+if err != nil {
+return fmt.Errorf("get affected rows: %w", err)
+}
+
+if affected == 0 {
+return fmt.Errorf("user with ID %d not found", id)
+}
+
+return nil
+}
+```
+
+This function changes only the name and leaves the email unchanged.
+
+#### Solution 3: CountUsers
+
+```go
+func (r *UserRepository) CountUsers(
+ctx context.Context,
+) (int64, error) {
+query := "SELECT COUNT(*) FROM users"
+
+var count int64
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+).Scan(&count)
+
+if err != nil {
+return 0, fmt.Errorf("count users: %w", err)
+}
+
+return count, nil
+}
+```
+
+`COUNT(*)` returns one row containing the total number of records. Therefore, `QueryRowContext` is appropriate.
+
+---
+
+## Summary
+
+- CRUD stands for Create, Read, Update, and Delete.
+- PostgreSQL uses `INSERT`, `SELECT`, `UPDATE`, and `DELETE` for these operations.
+- `RETURNING id` retrieves the ID generated by PostgreSQL after an insert.
+- `QueryRowContext` retrieves one row, while `QueryContext` retrieves multiple rows.
+- `ExecContext` is suitable for statements that do not need to return result rows.
+- Use `$1`, `$2`, and other numbered placeholders to pass values safely and prevent SQL injection.
+- Map database results into Go structs using `Scan`.
+- Use `errors.Is(err, sql.ErrNoRows)` to detect missing records in single-row queries.
+- Check `RowsAffected()` to determine whether an update or delete matched any records.
+- Always close query rows and check `rows.Err()` after iteration.
+- Organize database operations into reusable repository functions to keep application code clean and maintainable.

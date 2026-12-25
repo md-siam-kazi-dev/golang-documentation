@@ -1,36 +1,2063 @@
 ---
 title: "pgx"
-description: "Learn about pgx in Go."
 order: 12
 section: "Go - Database Programming"
-slug: "pgx"
+description: "Learn how to connect Go applications to PostgreSQL using pgx, including connection pooling, queries, transactions, batches, and bulk inserts."
 ---
 
-## Overview
+Imagine your application needs to communicate with a PostgreSQL database. `database/sql` provides a standard interface, much like a universal adapter that allows different database drivers to work through the same API. However, PostgreSQL also has features that can be accessed more directly through a PostgreSQL-specific library.
 
-pgx fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+pgx is a PostgreSQL driver and toolkit for Go that provides direct access to PostgreSQL features, efficient connection pooling, and convenient query helpers. It can work independently or integrate with `database/sql`, giving you more control over PostgreSQL-specific operations.
 
-## Key Concepts
+In this lesson, you will learn how to use pgx to connect to PostgreSQL, execute queries, scan results, manage transactions, perform bulk inserts, and decide when pgx is the right choice for your application.
 
-- Understand the core idea behind pgx.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is pgx?
+
+pgx is an external PostgreSQL driver and toolkit for Go.
+
+**External package:** `github.com/jackc/pgx/v5`
+
+Unlike a database-agnostic interface, pgx is designed specifically for PostgreSQL. It supports PostgreSQL data types, protocol features, connection pooling, batch operations, and bulk data transfer.
+
+Install it:
+
+```bash
+go get github.com/jackc/pgx/v5
+```
+
+For connection pooling, you will also use:
+
+```bash
+go get github.com/jackc/pgx/v5/pgxpool
+```
+
+The `pgxpool` package is included in the same module. You do not need to install a separate pooling library.
+
+### What Makes pgx Useful?
+
+Important pgx features include:
+
+- Direct PostgreSQL connections.
+- Connection pooling through `pgxpool`.
+- Context-aware query execution.
+- Convenient row scanning.
+- PostgreSQL-specific data type support.
+- Batch execution for multiple operations.
+- Efficient bulk inserts with `CopyFrom`.
+- Transaction management.
+- Optional integration with `database/sql`.
+
+pgx is particularly useful for applications that depend heavily on PostgreSQL and want access to its native capabilities.
+
+---
+
+## 2. pgx vs database/sql and lib/pq
+
+In earlier lessons, you used `database/sql` with the external driver `github.com/lib/pq`.
+
+Both approaches can connect Go applications to PostgreSQL, but their APIs are different.
+
+### database/sql with lib/pq
+
+The `database/sql` package provides a standard database interface. The external `lib/pq` package implements the PostgreSQL driver required by that interface.
+
+Example:
+
+```go
+db, err := sql.Open("postgres", databaseURL)
+if err != nil {
+    log.Fatal(err)
+}
+
+defer db.Close()
+
+err = db.PingContext(ctx)
+if err != nil {
+    log.Fatal(err)
+}
+```
+
+You execute queries using methods such as:
+
+- `db.ExecContext`
+- `db.QueryContext`
+- `db.QueryRowContext`
+- `db.BeginTx`
+
+This approach is useful when you want a consistent API across different database drivers.
+
+### Direct pgx
+
+With pgx, you use PostgreSQL-specific methods directly.
+
+```go
+conn, err := pgx.Connect(ctx, databaseURL)
+if err != nil {
+    log.Fatal(err)
+}
+
+defer conn.Close(ctx)
+```
+
+You can execute queries using:
+
+- `conn.Exec`
+- `conn.Query`
+- `conn.QueryRow`
+- `conn.Begin`
+
+Direct pgx provides access to features such as `CopyFrom` and `SendBatch`.
+
+### Comparison
+
+| Feature | database/sql + lib/pq | Direct pgx |
+|---|---|---|
+| API | Standard Go database API | PostgreSQL-specific API |
+| Database portability | Better | PostgreSQL-focused |
+| Connection pooling | sql.DB | pgxpool.Pool |
+| Bulk inserts | Driver-dependent | Native CopyFrom |
+| Batch operations | No standard batch API | Built-in batch support |
+| PostgreSQL features | Depends on driver | Direct PostgreSQL support |
+| Integration | Standard library interface | Native pgx API |
+
+You do not need to replace `database/sql` in every project. Choose the API based on your application requirements.
+
+---
+
+## 3. Connecting to PostgreSQL with pgx
+
+The simplest way to connect directly to PostgreSQL is `pgx.Connect`.
+
+It creates a single connection, not a connection pool. This is useful for understanding the API and for short-lived scripts, but web applications usually need a pool.
+
+### Create a PostgreSQL Database
+
+For this lesson, assume you have a PostgreSQL database named `appdb`.
+
+You can create a table:
+
+**File: `setup.sql`**
+
+```sql
+CREATE TABLE users (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(255) NOT NULL UNIQUE
+);
+```
+
+Run it:
+
+```bash
+psql -U postgres -d appdb -f setup.sql
+```
+
+Expected output:
+
+```text
+CREATE TABLE
+```
+
+### Create a Direct Connection
+
+**File: `main.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+    "time"
+
+    "github.com/jackc/pgx/v5"
+)
 
 func main() {
-	fmt.Println("Hello from pgx")
+    databaseURL := os.Getenv("DATABASE_URL")
+    if databaseURL == "" {
+        log.Fatal("DATABASE_URL is required")
+    }
+
+    ctx, cancel := context.WithTimeout(
+        context.Background(),
+        5*time.Second,
+    )
+    defer cancel()
+
+    conn, err := pgx.Connect(ctx, databaseURL)
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer conn.Close(context.Background())
+
+    var databaseName string
+
+    err = conn.QueryRow(
+        ctx,
+        "SELECT current_database()",
+    ).Scan(&databaseName)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Connected to:", databaseName)
 }
 ```
 
-## Next Steps
+Set the connection string and run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying pgx to a small project.
+```bash
+export DATABASE_URL="postgres://postgres:password@localhost:5432/appdb?sslmode=disable"
+go mod init pgx-demo
+go get github.com/jackc/pgx/v5
+go run main.go
+```
+
+Expected output:
+
+```text
+Connected to: appdb
+```
+
+Replace the connection string with your actual PostgreSQL credentials.
+
+### Understanding the Connection
+
+`pgx.Connect` establishes a direct PostgreSQL connection using the supplied context.
+
+```go
+conn, err := pgx.Connect(ctx, databaseURL)
+```
+
+The connection should be closed when it is no longer needed:
+
+```go
+defer conn.Close(context.Background())
+```
+
+A single connection is not suitable for handling many concurrent web requests. For that, use `pgxpool`.
+
+---
+
+## 4. Connection Pooling with pgxpool
+
+A connection pool manages multiple database connections so your application can reuse them instead of opening a new connection for every query.
+
+The `pgxpool` package provides a pool designed for concurrent use.
+
+Import it:
+
+```go
+import "github.com/jackc/pgx/v5/pgxpool"
+```
+
+### Create a Connection Pool
+
+**File: `pool.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+    "time"
+
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+    databaseURL := os.Getenv("DATABASE_URL")
+    if databaseURL == "" {
+        log.Fatal("DATABASE_URL is required")
+    }
+
+    ctx, cancel := context.WithTimeout(
+        context.Background(),
+        5*time.Second,
+    )
+    defer cancel()
+
+    pool, err := pgxpool.New(ctx, databaseURL)
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    if err := pool.Ping(ctx); err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("PostgreSQL pool is ready")
+
+    var databaseName string
+
+    err = pool.QueryRow(
+        ctx,
+        "SELECT current_database()",
+    ).Scan(&databaseName)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Database:", databaseName)
+}
+```
+
+Run it:
+
+```bash
+go run pool.go
+```
+
+Expected output:
+
+```text
+PostgreSQL pool is ready
+Database: appdb
+```
+
+### Why Use a Pool?
+
+A pool provides several benefits:
+
+- Reuses database connections.
+- Supports concurrent requests.
+- Limits the number of open connections.
+- Avoids repeatedly establishing new connections.
+- Manages connection acquisition and release.
+
+Create one pool during application startup and share it across your application. Do not create a new pool for every HTTP request.
+
+### Configuring the Pool
+
+You can customize pool settings using `pgxpool.ParseConfig`.
+
+**File: `pool-config.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "log"
+    "os"
+    "time"
+
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+    databaseURL := os.Getenv("DATABASE_URL")
+
+    config, err := pgxpool.ParseConfig(databaseURL)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    config.MaxConns = 20
+    config.MinConns = 2
+    config.MaxConnLifetime = time.Hour
+    config.MaxConnIdleTime = 15 * time.Minute
+
+    ctx, cancel := context.WithTimeout(
+        context.Background(),
+        5*time.Second,
+    )
+    defer cancel()
+
+    pool, err := pgxpool.NewWithConfig(ctx, config)
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    if err := pool.Ping(ctx); err != nil {
+        log.Fatal(err)
+    }
+
+    log.Println("Configured PostgreSQL pool is ready")
+}
+```
+
+Run:
+
+```bash
+go run pool-config.go
+```
+
+Expected output:
+
+```text
+Configured PostgreSQL pool is ready
+```
+
+### Important Pool Settings
+
+| Setting | Purpose |
+|---|---|
+| MaxConns | Maximum number of connections |
+| MinConns | Minimum number of connections maintained |
+| MaxConnLifetime | Maximum connection lifetime |
+| MaxConnIdleTime | Maximum idle connection duration |
+
+Do not set `MaxConns` without considering PostgreSQL's `max_connections` setting and the number of application instances.
+
+For example, five application instances with a maximum of twenty connections each could request up to one hundred connections.
+
+---
+
+## 5. Executing INSERT, UPDATE, and DELETE with Exec
+
+Use `Exec` when a query does not need to return rows.
+
+It is commonly used for:
+
+- INSERT statements without returned values.
+- UPDATE statements.
+- DELETE statements.
+- Other commands that do not return result rows.
+
+### Insert a User
+
+**File: `insert.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    tag, err := pool.Exec(
+        ctx,
+        `
+        INSERT INTO users (name, email)
+        VALUES ($1, $2)
+        `,
+        "Siam",
+        "siam@example.com",
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Rows inserted:", tag.RowsAffected())
+}
+```
+
+Run:
+
+```bash
+go run insert.go
+```
+
+Expected output:
+
+```text
+Rows inserted: 1
+```
+
+The example assumes the email does not already exist.
+
+### Understanding CommandTag
+
+`Exec` returns a `pgconn.CommandTag`, which contains information about the executed command.
+
+For example:
+
+```go
+tag, err := pool.Exec(ctx, query, args...)
+```
+
+You can inspect the number of affected rows:
+
+```go
+fmt.Println(tag.RowsAffected())
+```
+
+This is useful when checking whether an update or delete actually changed any records.
+
+### Update a User
+
+```go
+tag, err := pool.Exec(
+    ctx,
+    `
+    UPDATE users
+    SET name = $1
+    WHERE id = $2
+    `,
+    "Siam Kazi",
+    1,
+)
+if err != nil {
+    log.Fatal(err)
+}
+
+fmt.Println("Rows updated:", tag.RowsAffected())
+```
+
+### Delete a User
+
+```go
+tag, err := pool.Exec(
+    ctx,
+    `
+    DELETE FROM users
+    WHERE id = $1
+    `,
+    1,
+)
+if err != nil {
+    log.Fatal(err)
+}
+
+fmt.Println("Rows deleted:", tag.RowsAffected())
+```
+
+Always use parameterized queries for values. Never build SQL by concatenating untrusted user input.
+
+---
+
+## 6. QueryRow and Query
+
+pgx provides two main methods for retrieving database records:
+
+- `QueryRow` for a single row.
+- `Query` for multiple rows.
+
+### Using QueryRow
+
+Suppose you want to retrieve one user by email.
+
+**File: `query-row.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+type User struct {
+    ID    int64
+    Name  string
+    Email string
+}
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    var user User
+
+    err = pool.QueryRow(
+        ctx,
+        `
+        SELECT id, name, email
+        FROM users
+        WHERE email = $1
+        `,
+        "siam@example.com",
+    ).Scan(
+        &user.ID,
+        &user.Name,
+        &user.Email,
+    )
+
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Printf("%+v\n", user)
+}
+```
+
+Run:
+
+```bash
+go run query-row.go
+```
+
+Example output:
+
+```text
+{ID:1 Name:Siam Email:siam@example.com}
+```
+
+The output depends on the actual database records.
+
+### Handling No Rows
+
+If the query returns no matching row, `QueryRow` does not return an error immediately. The error appears when you call `Scan`.
+
+Check for `pgx.ErrNoRows`:
+
+```go
+var user User
+
+err := pool.QueryRow(
+    ctx,
+    "SELECT id, name, email FROM users WHERE id = $1",
+    999,
+).Scan(
+    &user.ID,
+    &user.Name,
+    &user.Email,
+)
+
+if errors.Is(err, pgx.ErrNoRows) {
+    fmt.Println("User not found")
+    return
+}
+
+if err != nil {
+    log.Fatal(err)
+}
+```
+
+Import the standard library `errors` package:
+
+```go
+import "errors"
+```
+
+This distinction is important when building HTTP handlers. A missing record may be a normal application outcome rather than an unexpected database failure.
+
+### Using Query for Multiple Rows
+
+Use `Query` when you expect multiple records.
+
+**File: `query.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    rows, err := pool.Query(
+        ctx,
+        `
+        SELECT id, name, email
+        FROM users
+        ORDER BY id
+        `,
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer rows.Close()
+
+    for rows.Next() {
+        var id int64
+        var name string
+        var email string
+
+        if err := rows.Scan(&id, &name, &email); err != nil {
+            log.Fatal(err)
+        }
+
+        fmt.Printf("%d | %s | %s\n", id, name, email)
+    }
+
+    if err := rows.Err(); err != nil {
+        log.Fatal(err)
+    }
+}
+```
+
+Run:
+
+```bash
+go run query.go
+```
+
+Example output:
+
+```text
+1 | Siam | siam@example.com
+2 | Alex | alex@example.com
+```
+
+Always close rows and check `rows.Err()` after iteration. This helps release the connection back to the pool and detect errors that occur while reading results.
+
+---
+
+## 7. Scanning Rows into Structs
+
+In the previous example, you scanned each database column into a separate variable. This works, but repeating the same scanning logic throughout a large application can make your code difficult to maintain.
+
+pgx provides helper functions for collecting rows directly into Go structs.
+
+### Using pgx.CollectRows
+
+`pgx.CollectRows` reads all rows and converts them into a slice using a row-mapping function.
+
+**File: `collect-rows.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5"
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+type User struct {
+    ID    int64  `db:"id"`
+    Name  string `db:"name"`
+    Email string `db:"email"`
+}
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    rows, err := pool.Query(
+        ctx,
+        `
+        SELECT id, name, email
+        FROM users
+        ORDER BY id
+        `,
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    users, err := pgx.CollectRows(
+        rows,
+        pgx.RowToStructByName[User],
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    for _, user := range users {
+        fmt.Printf("%+v\n", user)
+    }
+}
+```
+
+Run:
+
+```bash
+go run collect-rows.go
+```
+
+Example output:
+
+```text
+{ID:1 Name:Siam Email:siam@example.com}
+{ID:2 Name:Alex Email:alex@example.com}
+```
+
+`CollectRows` manages closing the rows after collection. You do not need an additional `defer rows.Close()` in this example.
+
+### Understanding RowToStructByName
+
+`pgx.RowToStructByName` maps selected database columns to struct fields by name.
+
+For example:
+
+```sql
+SELECT id, name, email
+FROM users;
+```
+
+Matches:
+
+```go
+type User struct {
+    ID    int64  `db:"id"`
+    Name  string `db:"name"`
+    Email string `db:"email"`
+}
+```
+
+Column names and struct field names must match according to the mapper's naming rules. The `db` tags make the mapping explicit.
+
+The helper expects the selected columns to match the destination struct fields. If your query selects additional columns or omits required fields, use a different mapping strategy or select only the columns needed.
+
+### Mapping a Single Row
+
+You can also use `pgx.RowToStructByName` with `QueryRow`:
+
+```go
+var user User
+
+user, err := pgx.RowToStructByName[User](
+    pool.QueryRow(
+        ctx,
+        `
+        SELECT id, name, email
+        FROM users
+        WHERE id = $1
+        `,
+        1,
+    ),
+)
+if err != nil {
+    log.Fatal(err)
+}
+
+fmt.Printf("%+v\n", user)
+```
+
+This is useful when you want a concise mapping without manually passing every field to `Scan`.
+
+### When to Use Struct Mapping
+
+Struct mapping is convenient for application models and read operations. For special queries, nullable columns, calculated values, or custom transformations, manual scanning may give you more control.
+
+---
+
+## 8. Batch Operations
+
+Sometimes an application needs to execute several database statements in sequence.
+
+For example, creating an order might involve inserting an order record and then inserting several related order items.
+
+Executing every statement separately can require multiple network round trips. pgx provides `SendBatch` to send multiple operations together.
+
+### Creating Tables for the Example
+
+**File: `batch-setup.sql`**
+
+```sql
+CREATE TABLE IF NOT EXISTS orders (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    total NUMERIC(10, 2) NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS order_items (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    order_id BIGINT NOT NULL REFERENCES orders(id),
+    product_name VARCHAR(150) NOT NULL,
+    quantity INT NOT NULL
+);
+```
+
+Run:
+
+```bash
+psql -U postgres -d appdb -f batch-setup.sql
+```
+
+Expected output:
+
+```text
+CREATE TABLE
+CREATE TABLE
+```
+
+### Using SendBatch
+
+**File: `batch.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5"
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    batch := &pgx.Batch{}
+
+    batch.Queue(
+        `
+        INSERT INTO orders (user_id, total)
+        VALUES ($1, $2)
+        `,
+        10,
+        250.00,
+    )
+
+    batch.Queue(
+        `
+        INSERT INTO order_items (order_id, product_name, quantity)
+        VALUES ($1, $2, $3)
+        `,
+        1,
+        "Keyboard",
+        1,
+    )
+
+    batch.Queue(
+        `
+        INSERT INTO order_items (order_id, product_name, quantity)
+        VALUES ($1, $2, $3)
+        `,
+        1,
+        "Mouse",
+        2,
+    )
+
+    results := pool.SendBatch(ctx, batch)
+    defer results.Close()
+
+    for range 3 {
+        tag, err := results.Exec()
+        if err != nil {
+            log.Fatal(err)
+        }
+
+        fmt.Println("Rows affected:", tag.RowsAffected())
+    }
+}
+```
+
+Run:
+
+```bash
+go run batch.go
+```
+
+Example output:
+
+```text
+Rows affected: 1
+Rows affected: 1
+Rows affected: 1
+```
+
+The example assumes the order ID is 1 and that the tables are empty or contain compatible records. In a real application, do not assume an automatically generated ID. Use a returned ID or another reliable way to associate the order items with the order.
+
+### Understanding Batch Results
+
+`SendBatch` queues operations and sends them together.
+
+```go
+batch := &pgx.Batch{}
+```
+
+Each call to `Queue` adds a statement:
+
+```go
+batch.Queue(query, args...)
+```
+
+Then the pool sends the batch:
+
+```go
+results := pool.SendBatch(ctx, batch)
+```
+
+You must consume the results in the same order as the queued operations and close the batch results when finished.
+
+For statements returning rows, use `Query` or `QueryRow` on the batch results instead of `Exec`.
+
+### Batch Operations and Transactions
+
+Batch execution is not automatically a substitute for explicit transaction design.
+
+If several statements must succeed or fail as one logical operation, use a transaction. pgx batch execution has transaction behavior that depends on how the batch is executed and the connection state, so make atomicity explicit when it matters.
+
+---
+
+## 9. Bulk Inserts with CopyFrom
+
+When you need to insert a large number of records, executing one INSERT statement per row can be inefficient.
+
+PostgreSQL supports the COPY protocol for efficient bulk data transfer. pgx exposes this functionality through `CopyFrom`.
+
+This is particularly useful for:
+
+- Importing CSV data.
+- Loading product catalogs.
+- Inserting large event batches.
+- Processing analytics data.
+- Importing records from another system.
+
+### Create a Products Table
+
+**File: `copy-setup.sql`**
+
+```sql
+CREATE TABLE IF NOT EXISTS products (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(150) NOT NULL,
+    price NUMERIC(10, 2) NOT NULL
+);
+```
+
+Run:
+
+```bash
+psql -U postgres -d appdb -f copy-setup.sql
+```
+
+Expected output:
+
+```text
+CREATE TABLE
+```
+
+### Insert Multiple Rows with CopyFrom
+
+**File: `copy-from.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5"
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    rows := [][]any{
+        {"Keyboard", 75.50},
+        {"Mouse", 25.00},
+        {"Monitor", 220.00},
+        {"Headphones", 45.00},
+    }
+
+    count, err := pool.CopyFrom(
+        ctx,
+        pgx.Identifier{"products"},
+        []string{"name", "price"},
+        pgx.CopyFromRows(rows),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Rows copied:", count)
+}
+```
+
+Run:
+
+```bash
+go run copy-from.go
+```
+
+Expected output:
+
+```text
+Rows copied: 4
+```
+
+### Understanding CopyFrom
+
+The method accepts four important arguments:
+
+```go
+pool.CopyFrom(
+    ctx,
+    pgx.Identifier{"products"},
+    []string{"name", "price"},
+    pgx.CopyFromRows(rows),
+)
+```
+
+- `ctx`: controls cancellation and deadlines.
+- `pgx.Identifier`: identifies the destination table.
+- Column names: specify which columns receive the values.
+- `pgx.CopyFromSource`: provides the rows to copy.
+
+The `id` column is omitted because PostgreSQL generates it automatically.
+
+### Using CopyFromSlice
+
+For large datasets, you may prefer to generate rows dynamically rather than keeping every row in memory.
+
+**File: `copy-from-slice.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5"
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Product struct {
+    Name  string
+    Price float64
+}
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    products := []Product{
+        {Name: "Keyboard", Price: 75.50},
+        {Name: "Mouse", Price: 25.00},
+        {Name: "Monitor", Price: 220.00},
+    }
+
+    count, err := pool.CopyFrom(
+        ctx,
+        pgx.Identifier{"products"},
+        []string{"name", "price"},
+        pgx.CopyFromSlice(len(products), func(i int) ([]any, error) {
+            return []any{
+                products[i].Name,
+                products[i].Price,
+            }, nil
+        }),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Products copied:", count)
+}
+```
+
+Run:
+
+```bash
+go run copy-from-slice.go
+```
+
+Expected output:
+
+```text
+Products copied: 3
+```
+
+`CopyFromSlice` generates each row through a callback. This avoids constructing a second complete slice of row values.
+
+### Important CopyFrom Details
+
+`CopyFrom` is designed for bulk data transfer, not for every insert operation.
+
+Remember:
+
+- The destination table and columns must exist.
+- The supplied values must match the destination column types.
+- PostgreSQL constraints still apply.
+- A failed copy operation returns an error.
+- Use a transaction when the bulk import must be part of a larger atomic operation.
+
+For financial data, avoid using `float64` as your application's money representation. Prefer integer minor units or an appropriate decimal representation. The simple product example uses floating-point values only to keep the database API example focused.
+
+---
+
+## 10. Transactions with pgx.Tx
+
+A transaction groups multiple database operations into one logical unit of work.
+
+For example, when a customer places an order, your application may need to:
+
+- Create the order.
+- Insert its order items.
+- Update product inventory.
+
+If one operation fails, you may need to undo all previous operations.
+
+pgx provides the `pgx.Tx` interface for managing transactions.
+
+### Creating a Transaction
+
+**File: `transaction.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    tx, err := pool.Begin(ctx)
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer tx.Rollback(ctx)
+
+    var orderID int64
+
+    err = tx.QueryRow(
+        ctx,
+        `
+        INSERT INTO orders (user_id, total)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        10,
+        250.00,
+    ).Scan(&orderID)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    _, err = tx.Exec(
+        ctx,
+        `
+        INSERT INTO order_items (order_id, product_name, quantity)
+        VALUES ($1, $2, $3)
+        `,
+        orderID,
+        "Keyboard",
+        1,
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    _, err = tx.Exec(
+        ctx,
+        `
+        INSERT INTO order_items (order_id, product_name, quantity)
+        VALUES ($1, $2, $3)
+        `,
+        orderID,
+        "Mouse",
+        2,
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    if err := tx.Commit(ctx); err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Order created:", orderID)
+}
+```
+
+Run:
+
+```bash
+go run transaction.go
+```
+
+Example output:
+
+```text
+Order created: 1
+```
+
+The actual ID depends on the database.
+
+### Understanding the Transaction
+
+Start the transaction:
+
+```go
+tx, err := pool.Begin(ctx)
+```
+
+Execute queries through `tx`, not through the pool:
+
+```go
+tx.Exec(ctx, query, args...)
+```
+
+If an operation fails, the deferred rollback attempts to undo the uncommitted changes:
+
+```go
+defer tx.Rollback(ctx)
+```
+
+When every operation succeeds, commit the transaction:
+
+```go
+if err := tx.Commit(ctx); err != nil {
+    log.Fatal(err)
+}
+```
+
+After a successful commit, the deferred rollback has no effect because the transaction has already finished.
+
+### Using BeginTx
+
+You can also use `BeginTx` to provide transaction options.
+
+```go
+tx, err := pool.BeginTx(
+    ctx,
+    pgx.TxOptions{
+        IsoLevel:   pgx.Serializable,
+        AccessMode: pgx.ReadWrite,
+    },
+)
+if err != nil {
+    log.Fatal(err)
+}
+defer tx.Rollback(ctx)
+```
+
+PostgreSQL supports several transaction isolation levels, including Read Committed, Repeatable Read, and Serializable.
+
+Higher isolation levels can provide stronger consistency guarantees but may introduce serialization failures that your application must handle. Choose an isolation level based on the correctness requirements of the operation.
+
+### Transactions and Connection Pools
+
+A transaction uses one connection from the pool until it finishes.
+
+This means you should keep transactions reasonably short. Do not leave transactions open while waiting for user input, calling external APIs, or performing unrelated work.
+
+A long-running transaction can hold locks, delay cleanup, and reduce the number of connections available to other requests.
+
+---
+
+## 11. When Should You Choose pgx?
+
+Both `database/sql` with a PostgreSQL driver and direct pgx are valid choices.
+
+The right decision depends on your application's database requirements.
+
+### Choose database/sql When
+
+`database/sql` may be a good choice when:
+
+- You want a standard Go database interface.
+- Your application may support multiple database systems.
+- Your project already uses `database/sql` extensively.
+- Your existing libraries expect `*sql.DB` or `*sql.Tx`.
+- You do not need many PostgreSQL-specific features.
+
+You can continue using `lib/pq` or another compatible PostgreSQL driver through the standard interface.
+
+### Choose pgx When
+
+Direct pgx may be a better choice when:
+
+- PostgreSQL is your primary or only database.
+- You want a PostgreSQL-specific API.
+- You need `pgxpool` connection pooling.
+- You frequently perform bulk inserts using `CopyFrom`.
+- You need batch operations.
+- You want convenient row-to-struct mapping.
+- You need direct access to PostgreSQL-specific capabilities.
+
+### Can You Use pgx with database/sql?
+
+Yes. pgx provides a compatibility package that allows it to work through `database/sql`.
+
+**External package:** `github.com/jackc/pgx/v5/stdlib`
+
+Install the module if you have not already:
+
+```bash
+go get github.com/jackc/pgx/v5
+```
+
+Example:
+
+**File: `database-sql-pgx.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "database/sql"
+    "fmt"
+    "log"
+    "os"
+
+    _ "github.com/jackc/pgx/v5/stdlib"
+)
+
+func main() {
+    db, err := sql.Open(
+        "pgx",
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer db.Close()
+
+    ctx := context.Background()
+
+    if err := db.PingContext(ctx); err != nil {
+        log.Fatal(err)
+    }
+
+    var databaseName string
+
+    err = db.QueryRowContext(
+        ctx,
+        "SELECT current_database()",
+    ).Scan(&databaseName)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Connected to:", databaseName)
+}
+```
+
+Run:
+
+```bash
+go run database-sql-pgx.go
+```
+
+Expected output:
+
+```text
+Connected to: appdb
+```
+
+This uses pgx as the PostgreSQL driver while retaining the standard `database/sql` API.
+
+It does not give you the direct pgx API on `*sql.DB`. Features such as `CopyFrom` and native pgx batch operations require using the appropriate pgx interfaces.
+
+### A Practical Recommendation
+
+For a new Go backend that uses PostgreSQL as its primary database, direct pgx with `pgxpool` is a strong choice.
+
+For an existing project built around `database/sql`, you do not need to rewrite everything just to use pgx. You can continue using the standard interface or migrate selected database operations when PostgreSQL-specific functionality becomes valuable.
+
+---
+
+## 12. Common Mistakes
+
+### 1. Creating a New Pool for Every Request
+
+A connection pool should be created once and shared across the application.
+
+Creating a pool for every HTTP request wastes resources and defeats connection reuse.
+
+### 2. Forgetting to Close Rows
+
+Queries that return multiple rows hold a connection while their results are being consumed.
+
+Always close rows, either explicitly or through `defer`, and check `rows.Err()` after iteration.
+
+### 3. Ignoring pgx.ErrNoRows
+
+`QueryRow` reports a missing result when `Scan` is called.
+
+Check for `pgx.ErrNoRows` and handle missing records separately from unexpected database errors.
+
+### 4. Using Exec When You Need Returned Data
+
+`Exec` is designed for commands that do not return rows.
+
+If you need an automatically generated ID, use `QueryRow` with PostgreSQL's `RETURNING` clause.
+
+```go
+var id int64
+
+err := pool.QueryRow(
+    ctx,
+    `
+    INSERT INTO users (name, email)
+    VALUES ($1, $2)
+    RETURNING id
+    `,
+    "Siam",
+    "siam@example.com",
+).Scan(&id)
+```
+
+### 5. Forgetting to Close Batch Results
+
+After calling `SendBatch`, consume the expected results and close the returned batch results.
+
+Failing to do so can prevent the connection from being returned to the pool promptly.
+
+### 6. Assuming Batch Operations Are Automatically Atomic
+
+Batch execution is not a substitute for understanding transaction boundaries.
+
+If several operations must succeed together, use an explicit transaction and perform the operations through that transaction.
+
+### 7. Leaving Transactions Open Too Long
+
+Transactions hold database resources and a connection from the pool.
+
+Keep them short, commit successful work, and roll back failed work.
+
+### 8. Using Direct Connections for Concurrent Web Requests
+
+`pgx.Connect` creates a single connection, not a pool.
+
+For a concurrent web application, use `pgxpool` instead of sharing one direct connection across unrelated requests.
+
+### 9. Using CopyFrom for Every Insert
+
+`CopyFrom` is useful for bulk data transfer, but it is not always the best choice for a single row.
+
+Use `Exec` or `QueryRow` for ordinary inserts and reserve `CopyFrom` for workloads that benefit from bulk transfer.
+
+---
+
+## 13. Practice Exercises
+
+### Exercise 1: Build a User Repository
+
+Create a Go application using pgx and PostgreSQL.
+
+Your users table contains:
+
+- `id`: generated primary key.
+- `name`: required text.
+- `email`: unique email address.
+
+Tasks:
+
+- Connect using `pgxpool`.
+- Create a `User` struct.
+- Write a function that inserts a user using `Exec`.
+- Write a function that retrieves a user by ID using `QueryRow`.
+- Handle `pgx.ErrNoRows`.
+- Write a function that retrieves all users using `pgx.CollectRows`.
+
+### Exercise 2: Import Products with CopyFrom
+
+Your application needs to import a large list of products.
+
+Each product contains:
+
+- Name.
+- Price.
+
+Tasks:
+
+- Create a products table.
+- Define a Go `Product` struct.
+- Use `pgx.CopyFromSlice` to insert multiple products.
+- Print the number of copied rows.
+- Verify the inserted records with a SQL query.
+- Explain why `CopyFrom` can be more efficient than executing one insert per product.
+
+### Exercise 3: Create an Order Transaction
+
+You are building an e-commerce application.
+
+When a customer creates an order, your application must:
+
+- Insert an order into `orders`.
+- Retrieve the generated order ID.
+- Insert two related records into `order_items`.
+- Commit the transaction if everything succeeds.
+- Roll back if an operation fails.
+
+Use `pgx.Tx` and PostgreSQL's `RETURNING` clause.
+
+Explain why all operations should use the same transaction rather than executing them independently through the connection pool.
+
+### Solutions
+
+#### Solution 1: Build a User Repository
+
+The following example demonstrates a repository with insertion, single-record lookup, and collection retrieval.
+
+**File: `user-repository.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "errors"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5"
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+type User struct {
+    ID    int64  `db:"id"`
+    Name  string `db:"name"`
+    Email string `db:"email"`
+}
+
+type UserRepository struct {
+    pool *pgxpool.Pool
+}
+
+func (r *UserRepository) Create(
+    ctx context.Context,
+    name string,
+    email string,
+) (int64, error) {
+    var id int64
+
+    err := r.pool.QueryRow(
+        ctx,
+        `
+        INSERT INTO users (name, email)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        name,
+        email,
+    ).Scan(&id)
+
+    return id, err
+}
+
+func (r *UserRepository) FindByID(
+    ctx context.Context,
+    id int64,
+) (User, error) {
+    var user User
+
+    err := r.pool.QueryRow(
+        ctx,
+        `
+        SELECT id, name, email
+        FROM users
+        WHERE id = $1
+        `,
+        id,
+    ).Scan(
+        &user.ID,
+        &user.Name,
+        &user.Email,
+    )
+
+    return user, err
+}
+
+func (r *UserRepository) FindAll(
+    ctx context.Context,
+) ([]User, error) {
+    rows, err := r.pool.Query(
+        ctx,
+        `
+        SELECT id, name, email
+        FROM users
+        ORDER BY id
+        `,
+    )
+    if err != nil {
+        return nil, err
+    }
+
+    return pgx.CollectRows(
+        rows,
+        pgx.RowToStructByName[User],
+    )
+}
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    repo := UserRepository{pool: pool}
+
+    id, err := repo.Create(
+        ctx,
+        "Siam",
+        "siam@example.com",
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    user, err := repo.FindByID(ctx, id)
+    if errors.Is(err, pgx.ErrNoRows) {
+        log.Fatal("user not found")
+    }
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Printf("Created user: %+v\n", user)
+
+    users, err := repo.FindAll(ctx)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Total users:", len(users))
+}
+```
+
+Run:
+
+```bash
+go run user-repository.go
+```
+
+Example output:
+
+```text
+Created user: {ID:1 Name:Siam Email:siam@example.com}
+Total users: 1
+```
+
+The actual output depends on the database. The `FindAll` method uses `CollectRows` to convert query results into a slice of `User` structs.
+
+#### Solution 2: Import Products with CopyFrom
+
+Create the table:
+
+```sql
+CREATE TABLE products (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(150) NOT NULL,
+    price NUMERIC(10, 2) NOT NULL
+);
+```
+
+Use a struct and `CopyFromSlice`:
+
+**File: `product-import.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5"
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+type Product struct {
+    Name  string
+    Price float64
+}
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    products := []Product{
+        {"Keyboard", 75.50},
+        {"Mouse", 25.00},
+        {"Monitor", 220.00},
+    }
+
+    count, err := pool.CopyFrom(
+        ctx,
+        pgx.Identifier{"products"},
+        []string{"name", "price"},
+        pgx.CopyFromSlice(len(products), func(i int) ([]any, error) {
+            return []any{
+                products[i].Name,
+                products[i].Price,
+            }, nil
+        }),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Imported products:", count)
+}
+```
+
+Run:
+
+```bash
+go run product-import.go
+```
+
+Expected output:
+
+```text
+Imported products: 3
+```
+
+Verify the records:
+
+```sql
+SELECT id, name, price
+FROM products
+ORDER BY id;
+```
+
+`CopyFrom` uses PostgreSQL's bulk data transfer functionality. This avoids the overhead of separately executing an insert statement for every product.
+
+#### Solution 3: Create an Order Transaction
+
+The important part is to use the same transaction for every operation.
+
+**File: `create-order.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "fmt"
+    "log"
+    "os"
+
+    "github.com/jackc/pgx/v5/pgxpool"
+)
+
+type OrderItem struct {
+    ProductName string
+    Quantity    int
+}
+
+func createOrder(
+    ctx context.Context,
+    pool *pgxpool.Pool,
+    userID int64,
+    total float64,
+    items []OrderItem,
+) (int64, error) {
+    tx, err := pool.Begin(ctx)
+    if err != nil {
+        return 0, err
+    }
+    defer tx.Rollback(ctx)
+
+    var orderID int64
+
+    err = tx.QueryRow(
+        ctx,
+        `
+        INSERT INTO orders (user_id, total)
+        VALUES ($1, $2)
+        RETURNING id
+        `,
+        userID,
+        total,
+    ).Scan(&orderID)
+    if err != nil {
+        return 0, err
+    }
+
+    for _, item := range items {
+        _, err := tx.Exec(
+            ctx,
+            `
+            INSERT INTO order_items (
+                order_id,
+                product_name,
+                quantity
+            )
+            VALUES ($1, $2, $3)
+            `,
+            orderID,
+            item.ProductName,
+            item.Quantity,
+        )
+        if err != nil {
+            return 0, err
+        }
+    }
+
+    if err := tx.Commit(ctx); err != nil {
+        return 0, err
+    }
+
+    return orderID, nil
+}
+
+func main() {
+    ctx := context.Background()
+
+    pool, err := pgxpool.New(
+        ctx,
+        os.Getenv("DATABASE_URL"),
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+
+    items := []OrderItem{
+        {"Keyboard", 1},
+        {"Mouse", 2},
+    }
+
+    orderID, err := createOrder(
+        ctx,
+        pool,
+        10,
+        125.50,
+        items,
+    )
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Order created:", orderID)
+}
+```
+
+Run:
+
+```bash
+go run create-order.go
+```
+
+Example output:
+
+```text
+Order created: 1
+```
+
+The transaction ensures that the order and its items are committed together. If inserting an item fails, the deferred rollback prevents the order from being left in the database without all its required items.
+
+---
+
+## Summary
+
+- pgx is an external PostgreSQL driver and toolkit for Go, available at `github.com/jackc/pgx/v5`.
+- `database/sql` provides a standard database interface, while direct pgx provides PostgreSQL-specific functionality.
+- `pgx.Connect` creates a direct connection, while `pgxpool` manages reusable connections for concurrent applications.
+- Configure pool limits and connection lifetimes according to your application's workload and PostgreSQL capacity.
+- Use `Exec` for commands that do not return rows, `QueryRow` for a single row, and `Query` for multiple rows.
+- Handle missing records with `pgx.ErrNoRows` and always check errors from database operations.
+- Use `pgx.CollectRows` and `pgx.RowToStructByName` to map query results into Go structs.
+- Use `SendBatch` to execute multiple queued operations efficiently and close the batch results when finished.
+- Use `CopyFrom` and `CopyFromSlice` for efficient bulk data insertion.
+- Use `pgx.Tx` to group related database operations into an atomic transaction.
+- Keep transactions short and commit successful work or roll back failed work.
+- pgx can also integrate with `database/sql` through its external `stdlib` compatibility package.
+- Choose direct pgx when you want PostgreSQL-specific features and choose `database/sql` when a standard database interface better fits your application.

@@ -1,36 +1,1360 @@
 ---
 title: "database/sql"
-description: "Learn about database/sql in Go."
 order: 2
 section: "Go - Database Programming"
-slug: "database-sql"
+description: "Learn how to use Go's database/sql package to connect to databases, manage connection pools, execute queries, scan results, and handle database operations safely."
 ---
 
-## Overview
+Imagine your application is a restaurant, your Go code is the waiter, and PostgreSQL is the kitchen. The waiter receives an order, communicates it to the kitchen, waits for the result, and brings the response back to the customer. However, the waiter does not need to understand every internal detail of how the kitchen works.
 
-database/sql fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Go's `database/sql` package works similarly. It provides a common interface for communicating with SQL databases, while a separate database driver handles the actual communication with a specific database system.
 
-## Key Concepts
+In the previous lesson, you learned database fundamentals and how Go applications communicate with databases. Now you will learn how to use `database/sql` to establish connections, execute SQL statements, retrieve records, handle NULL values, and manage query timeouts.
 
-- Understand the core idea behind database/sql.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Understanding database/sql
+
+The `database/sql` package is part of Go's standard library. It provides a consistent API for working with relational databases without requiring your application to depend directly on one database implementation.
+
+You can use the same general database operations with PostgreSQL, MySQL, SQLite, and other supported databases, provided an appropriate driver is available.
+
+### What database/sql Is
+
+The package provides:
+
+- Database connection management.
+- Connection pooling.
+- SQL query execution.
+- Result iteration.
+- Transaction management.
+- Context-aware database operations.
+- Common interfaces for database drivers.
+
+For example:
+
+```go
+db, err := sql.Open("postgres", connectionString)
+```
+
+This code uses the `database/sql` API to create a database handle.
+
+### What database/sql Is Not
+
+An important distinction is that `database/sql` is not a database driver.
+
+It does not independently understand PostgreSQL's communication protocol or connect to a PostgreSQL server without an appropriate driver.
+
+A driver implements the functionality required to communicate with a particular database.
+
+The relationship looks like this:
+
+```text
+Go Application
+|
+v
+database/sql
+|
+v
+Database Driver
+|
+v
+Database Server
+```
+
+The `database/sql` package provides the common interface, while the driver implements the database-specific communication.
+
+This separation makes it easier to change database drivers without rewriting all your database-related application code.
+
+---
+
+## 2. Installing and Registering a Database Driver
+
+To communicate with PostgreSQL, your application needs a PostgreSQL driver.
+
+There are several PostgreSQL drivers available for Go. In this lesson, we will use `github.com/lib/pq` because its API works directly with `database/sql`.
+
+### Installing the Driver
+
+Create a project:
+
+```bash
+mkdir database-sql
+cd database-sql
+go mod init database-sql
+```
+
+Install the external package:
+
+```bash
+go get github.com/lib/pq
+```
+
+**External package:** `github.com/lib/pq`
+
+This driver allows Go's `database/sql` package to communicate with PostgreSQL.
+
+### Understanding Blank Imports
+
+Consider this import:
+
+```go
+import (
+"database/sql"
+
+_ "github.com/lib/pq"
+)
+```
+
+The underscore is called a blank import.
+
+It imports the package for its initialization side effects without making its exported identifiers directly available in your source file.
+
+The PostgreSQL driver registers itself with `database/sql` during package initialization.
+
+Internally, the driver performs registration equivalent to:
+
+```go
+sql.Register("postgres", &pq.Driver{})
+```
+
+You do not need to register it manually when using the blank import.
+
+After registration, you can use the driver name `postgres` when opening a database handle.
+
+### Understanding Driver Registration
+
+The driver name is important because `sql.Open` uses it to find the registered driver.
+
+For example:
+
+```go
+db, err := sql.Open("postgres", connectionString)
+```
+
+If the driver has not been registered, `sql.Open` returns an error indicating that the driver is unknown.
+
+You can also use the PostgreSQL driver from `github.com/jackc/pgx/v5/stdlib`, which provides a `database/sql` compatibility layer.
+
+The important idea is that the application uses the `database/sql` interface while the selected driver handles PostgreSQL-specific communication.
+
+---
+
+## 3. Understanding sql.DB and Connection Pools
+
+The `sql.DB` type is one of the most important parts of database programming in Go.
+
+Despite its name, `sql.DB` does not represent one physical database connection. It represents a database handle that manages a pool of connections.
+
+A connection pool allows multiple parts of your application to reuse existing database connections instead of creating a new connection for every query.
+
+### Why Connection Pooling Matters
+
+Imagine an API receiving 100 requests simultaneously.
+
+Without connection pooling, the application might attempt to establish a separate database connection for every request.
+
+This creates unnecessary overhead and can overwhelm the database server.
+
+With a connection pool, Go manages reusable connections and makes them available to operations as needed.
+
+### Configuring the Connection Pool
+
+You can configure the pool using methods provided by `sql.DB`.
+
+```go
+db.SetMaxOpenConns(25)
+db.SetMaxIdleConns(10)
+db.SetConnMaxLifetime(5 * time.Minute)
+db.SetConnMaxIdleTime(2 * time.Minute)
+```
+
+Understanding these settings:
+
+**SetMaxOpenConns**
+
+Sets the maximum number of open connections, including connections currently in use and idle connections.
+
+**SetMaxIdleConns**
+
+Sets the maximum number of connections that can remain idle in the pool.
+
+**SetConnMaxLifetime**
+
+Sets the maximum duration a connection can be reused before being closed.
+
+**SetConnMaxIdleTime**
+
+Sets how long an unused connection can remain idle before being closed.
+
+These values should be configured according to your application's workload and the database server's connection capacity.
+
+### Sharing sql.DB
+
+A common application design is to initialize one database handle and share it across your application.
+
+For example:
+
+```go
+type Application struct {
+DB *sql.DB
+}
+```
+
+Your HTTP handlers and other application components can access the same database handle.
+
+You generally do not need to create a separate `sql.DB` for every HTTP request or database operation.
+
+---
+
+## 4. Opening and Checking Database Connections
+
+The `sql.Open` function initializes a database handle using a registered driver.
+
+Its function signature is:
+
+```go
+func Open(driverName, dataSourceName string) (*DB, error)
+```
+
+The first argument is the registered driver name. The second argument contains the connection configuration required by that driver.
+
+### Understanding sql.Open
+
+Example:
+
+```go
+db, err := sql.Open("postgres", connectionString)
+if err != nil {
+log.Fatal(err)
+}
+```
+
+A successful call does not necessarily mean that PostgreSQL is reachable.
+
+The function can return a database handle without establishing a physical connection immediately.
+
+### Checking Connections With Ping
+
+Use `db.Ping()` to verify that the database is reachable.
+
+```go
+if err := db.Ping(); err != nil {
+log.Fatal("Database connection failed:", err)
+}
+```
+
+If the database is available, the operation succeeds.
+
+### PingContext
+
+For applications that need timeout control, use `PingContext`.
+
+It accepts a context that controls how long the operation can continue.
+
+**File: `main.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+"context"
+"database/sql"
+"fmt"
+"log"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
 
 func main() {
-	fmt.Println("Hello from database/sql")
+connectionString := os.Getenv("DATABASE_URL")
+if connectionString == "" {
+log.Fatal("DATABASE_URL is required")
+}
+
+db, err := sql.Open("postgres", connectionString)
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+db.SetMaxOpenConns(25)
+db.SetMaxIdleConns(10)
+db.SetConnMaxLifetime(5 * time.Minute)
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+if err := db.PingContext(ctx); err != nil {
+log.Fatal("Database unavailable:", err)
+}
+
+fmt.Println("Connected to PostgreSQL!")
 }
 ```
 
-## Next Steps
+Set your connection string:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying database/sql to a small project.
+```bash
+export DATABASE_URL="postgres://postgres:your_password@localhost:5432/shop?sslmode=disable"
+```
+
+Run the application:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Connected to PostgreSQL!
+```
+
+Replace the password with your actual PostgreSQL password.
+
+Notice that `defer db.Close()` releases the database handle's resources when the application exits.
+
+The timeout context limits how long the connection check can take before cancellation.
+
+For a long-running server, initialize the database handle once during application startup and share it across handlers.
+
+---
+
+## 5. Executing SQL With Exec and ExecContext
+
+The `Exec` method executes SQL statements that do not return rows.
+
+It is commonly used for:
+
+- INSERT
+- UPDATE
+- DELETE
+- CREATE TABLE
+- ALTER TABLE
+
+Its general usage is:
+
+```go
+result, err := db.Exec(query, arguments...)
+```
+
+The returned `sql.Result` provides information about the execution result.
+
+### Using Exec
+
+Suppose your database contains a users table.
+
+You can insert a user using:
+
+```go
+result, err := db.Exec(
+"INSERT INTO users (name, email) VALUES ($1, $2)",
+"Siam",
+"siam@example.com",
+)
+```
+
+The `$1` and `$2` placeholders are PostgreSQL positional parameters.
+
+They allow you to provide values separately from the SQL statement.
+
+This is important for preventing SQL injection.
+
+### Understanding sql.Result
+
+The returned result provides two commonly used methods:
+
+**LastInsertId**
+
+Attempts to return the automatically generated ID of the last inserted record.
+
+However, support depends on the database driver. The PostgreSQL driver `lib/pq` does not support this method.
+
+**RowsAffected**
+
+Returns the number of rows affected by the statement.
+
+For example:
+
+```go
+affected, err := result.RowsAffected()
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Affected rows:", affected)
+```
+
+### Using ExecContext
+
+The `ExecContext` method accepts a context, allowing an operation to be canceled or limited by a deadline.
+
+Its usage is:
+
+```go
+result, err := db.ExecContext(
+ctx,
+"UPDATE users SET name = $1 WHERE id = $2",
+"Siam Kazi",
+1,
+)
+```
+
+This is especially useful in HTTP applications because database operations should not continue indefinitely after a request is canceled or times out.
+
+### Complete Insert Example
+
+**File: `exec-example.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+"log"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+if err := db.PingContext(ctx); err != nil {
+log.Fatal(err)
+}
+
+result, err := db.ExecContext(
+ctx,
+`INSERT INTO users (name, email)
+VALUES ($1, $2)`,
+"Siam",
+"siam@example.com",
+)
+if err != nil {
+log.Fatal(err)
+}
+
+affected, err := result.RowsAffected()
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Rows inserted:", affected)
+}
+```
+
+Run:
+
+```bash
+go run exec-example.go
+```
+
+Expected output:
+
+```text
+Rows inserted: 1
+```
+
+The users table must already exist, and the email address must not violate an existing unique constraint.
+
+---
+
+## 6. Retrieving Multiple Records With Query and QueryContext
+
+When a SQL statement returns multiple records, use `Query` or `QueryContext`.
+
+For example, retrieving every user:
+
+```go
+rows, err := db.Query(
+"SELECT id, name, email FROM users",
+)
+```
+
+The returned `rows` value has type `*sql.Rows`.
+
+You use it to iterate through the result set and retrieve individual records.
+
+### Understanding rows.Next
+
+The `Next()` method advances to the next row.
+
+It returns `true` when another row is available and `false` when no more rows remain or an error has occurred.
+
+You can use it inside a loop:
+
+```go
+for rows.Next() {
+// Read the current row.
+}
+```
+
+### Understanding rows.Scan
+
+The `Scan` method copies the values from the current row into the supplied variables.
+
+The destination variables must be compatible with the corresponding database column types.
+
+For example:
+
+```go
+var id int64
+var name string
+var email string
+
+err := rows.Scan(&id, &name, &email)
+```
+
+The order of the variables must match the order of the selected columns.
+
+### Complete Query Example
+
+**File: `query-example.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+"log"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+rows, err := db.QueryContext(
+ctx,
+"SELECT id, name, email FROM users ORDER BY id",
+)
+if err != nil {
+log.Fatal(err)
+}
+defer rows.Close()
+
+for rows.Next() {
+var id int64
+var name string
+var email string
+
+if err := rows.Scan(&id, &name, &email); err != nil {
+log.Fatal(err)
+}
+
+fmt.Printf("%d | %s | %s\n", id, name, email)
+}
+
+if err := rows.Err(); err != nil {
+log.Fatal(err)
+}
+}
+```
+
+Run:
+
+```bash
+go run query-example.go
+```
+
+Expected output, assuming these records exist:
+
+```text
+1 | Siam | siam@example.com
+2 | Rahim | rahim@example.com
+```
+
+Notice three important details.
+
+First, `rows.Close()` releases resources associated with the result set. Using `defer` ensures it is called when the function exits.
+
+Second, `rows.Err()` checks whether an error occurred while iterating through the results.
+
+Third, `QueryContext` allows the operation to respect the supplied context's cancellation and deadline.
+
+Always check the iteration error after the loop.
+
+---
+
+## 7. Retrieving a Single Record With QueryRow and QueryRowContext
+
+When you expect a query to return one record, use `QueryRow` or `QueryRowContext`.
+
+For example, retrieving a user by ID:
+
+```go
+row := db.QueryRow(
+"SELECT id, name, email FROM users WHERE id = $1",
+1,
+)
+```
+
+Unlike `Query`, this method does not return an error directly.
+
+The actual query error is reported when you call `Scan`.
+
+### Using QueryRow
+
+**File: `query-row-example.go`**
+
+```go
+package main
+
+import (
+"database/sql"
+"fmt"
+"log"
+"os"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+var id int64
+var name string
+var email string
+
+err = db.QueryRow(
+"SELECT id, name, email FROM users WHERE id = $1",
+1,
+).Scan(&id, &name, &email)
+
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("ID:", id)
+fmt.Println("Name:", name)
+fmt.Println("Email:", email)
+}
+```
+
+Run:
+
+```bash
+go run query-row-example.go
+```
+
+Expected output:
+
+```text
+ID: 1
+Name: Siam
+Email: siam@example.com
+```
+
+This example assumes a user with ID 1 exists.
+
+### Understanding sql.ErrNoRows
+
+What happens when the requested record does not exist?
+
+`QueryRow` does not immediately return an error. Instead, calling `Scan` returns the special error `sql.ErrNoRows`.
+
+You should handle this case separately.
+
+```go
+err := db.QueryRow(
+"SELECT name FROM users WHERE id = $1",
+999,
+).Scan(&name)
+
+if errors.Is(err, sql.ErrNoRows) {
+fmt.Println("User not found")
+} else if err != nil {
+log.Fatal(err)
+}
+```
+
+Using `errors.Is` is a reliable way to check for this specific error.
+
+This distinction is especially important when building REST APIs.
+
+For example, your application can return an HTTP 404 response when a requested user does not exist instead of treating it as an internal server error.
+
+---
+
+## 8. Handling NULL Values
+
+Database columns can contain NULL values.
+
+NULL means that a value is missing or unknown. It is different from an empty string, zero, or false.
+
+Consider a users table with an optional phone number.
+
+| id | name | phone |
+|---|---|---|
+| 1 | Siam | 01700000000 |
+| 2 | Rahim | NULL |
+
+If you scan the nullable phone column directly into a Go `string`, the operation can fail when the database returns NULL.
+
+Go's `database/sql` package provides nullable types for handling these values.
+
+### Common Nullable Types
+
+| Go type | Database value |
+|---|---|
+| sql.NullString | Nullable text |
+| sql.NullInt64 | Nullable integer |
+| sql.NullFloat64 | Nullable floating-point number |
+| sql.NullBool | Nullable boolean |
+| sql.NullTime | Nullable timestamp |
+
+Each nullable type contains a value and a `Valid` field.
+
+When `Valid` is false, the database value was NULL.
+
+### Using sql.NullString
+
+**File: `null-example.go`**
+
+```go
+package main
+
+import (
+"database/sql"
+"fmt"
+"log"
+"os"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+var name string
+var phone sql.NullString
+
+err = db.QueryRow(
+"SELECT name, phone FROM users WHERE id = $1",
+2,
+).Scan(&name, &phone)
+
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Name:", name)
+
+if phone.Valid {
+fmt.Println("Phone:", phone.String)
+} else {
+fmt.Println("Phone: Not provided")
+}
+}
+```
+
+Run:
+
+```bash
+go run null-example.go
+```
+
+Expected output, assuming user 2 has a NULL phone:
+
+```text
+Name: Rahim
+Phone: Not provided
+```
+
+The `Valid` field tells you whether a real database value exists.
+
+If the value is NULL, `Valid` is false. If the value is present, `Valid` is true and the actual string is available through `String`.
+
+### Alternative: Pointer Values
+
+You can also scan nullable values into pointer destinations when the database driver supports the conversion.
+
+However, `sql.NullString` and the other nullable types provide an explicit and convenient way to represent database NULL values.
+
+Use the approach that makes your application's data model easiest to understand.
+
+---
+
+## 9. Understanding Context and Database Timeouts
+
+A database query can sometimes take longer than expected.
+
+For example, a complicated query might scan a large table, wait for a locked resource, or become slow because of insufficient indexing.
+
+Go's `context` package provides a standard way to control the lifetime of database operations.
+
+The `database/sql` package supports context-aware methods for this purpose.
+
+### Why Context Matters
+
+Imagine a user sends an HTTP request to retrieve their account information.
+
+Your server starts a database query, but the user closes the browser before the query finishes.
+
+Without cancellation handling, unnecessary database work may continue.
+
+A context helps propagate cancellation and deadlines through application operations.
+
+### Creating a Timeout Context
+
+Use `context.WithTimeout` to define a maximum duration.
+
+```go
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+```
+
+This creates a context with a five-second deadline.
+
+When the deadline expires, the context is canceled.
+
+Always call the returned cancellation function to release associated resources.
+
+### Using QueryContext
+
+**File: `timeout-example.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+"log"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+3*time.Second,
+)
+defer cancel()
+
+var currentTime time.Time
+
+err = db.QueryRowContext(
+ctx,
+"SELECT NOW()",
+).Scan(&currentTime)
+
+if err != nil {
+log.Fatal("Query failed:", err)
+}
+
+fmt.Println("Database time:", currentTime)
+}
+```
+
+Run:
+
+```bash
+go run timeout-example.go
+```
+
+Expected output:
+
+```text
+Database time: 2026-12-26 02:44:00.123456 +0600 +06
+```
+
+The timestamp will depend on the database server's actual time and timezone configuration.
+
+If the operation exceeds the deadline, the query can be canceled and return an error.
+
+### Context-Aware Database Methods
+
+Several methods have context-aware alternatives.
+
+| Without context | With context |
+|---|---|
+| Ping | PingContext |
+| Exec | ExecContext |
+| Query | QueryContext |
+| QueryRow | QueryRowContext |
+| Begin | BeginTx |
+
+For new application code, prefer context-aware operations when you need cancellation and timeout propagation.
+
+### Using Context in HTTP Handlers
+
+Go's HTTP request already contains a context.
+
+You can pass it directly to database operations.
+
+```go
+func getUser(w http.ResponseWriter, r *http.Request) {
+ctx := r.Context()
+
+var name string
+
+err := db.QueryRowContext(
+ctx,
+"SELECT name FROM users WHERE id = $1",
+1,
+).Scan(&name)
+
+if err != nil {
+http.Error(
+w,
+"Unable to retrieve user",
+http.StatusInternalServerError,
+)
+return
+}
+
+fmt.Fprintln(w, name)
+}
+```
+
+This allows the database operation to observe request cancellation.
+
+In a production application, you should also distinguish between missing records, canceled requests, timeouts, and genuine database failures rather than returning the same response for every error.
+
+---
+
+## 10. Common Mistakes
+
+Understanding the API is only part of database programming. You must also know how to avoid mistakes that cause resource leaks, incorrect data handling, and unreliable applications.
+
+### 1. Assuming database/sql Includes a Driver
+
+The standard library provides database interfaces, not database-specific communication implementations.
+
+Import and register an appropriate driver before using `sql.Open`.
+
+### 2. Assuming sql.Open Establishes a Connection
+
+A successful `sql.Open` call does not guarantee that the database is available.
+
+Use `Ping` or `PingContext` to check connectivity.
+
+### 3. Creating a New sql.DB for Every Request
+
+`sql.DB` manages a connection pool and is designed to be reused.
+
+Initialize one shared database handle and use it throughout your application.
+
+### 4. Forgetting to Close Query Rows
+
+The `Query` and `QueryContext` methods return `*sql.Rows`.
+
+Always close the result set when finished:
+
+```go
+defer rows.Close()
+```
+
+Failing to close rows can prevent connections from returning to the pool.
+
+### 5. Forgetting rows.Err
+
+`rows.Next()` returning false does not necessarily mean iteration completed successfully.
+
+Always check:
+
+```go
+if err := rows.Err(); err != nil {
+log.Fatal(err)
+}
+```
+
+This detects errors that occur while retrieving subsequent records.
+
+### 6. Ignoring sql.ErrNoRows
+
+A missing record is not necessarily a database failure.
+
+Use `errors.Is(err, sql.ErrNoRows)` to distinguish missing records from other errors.
+
+### 7. Scanning NULL Into Incompatible Types
+
+A database NULL cannot always be scanned into an ordinary Go string or integer.
+
+Use nullable types such as `sql.NullString` and `sql.NullInt64` when database columns can contain NULL.
+
+### 8. Ignoring Query Timeouts
+
+Database operations should not continue indefinitely.
+
+Use `context.WithTimeout` and context-aware database methods when operations need deadlines or cancellation.
+
+### 9. Using String Formatting for SQL Parameters
+
+Avoid constructing SQL statements by concatenating user input.
+
+Unsafe example:
+
+```go
+query := "SELECT * FROM users WHERE email = '" + email + "'"
+```
+
+Use parameterized queries instead:
+
+```go
+row := db.QueryRow(
+"SELECT id FROM users WHERE email = $1",
+email,
+)
+```
+
+Parameterized queries separate SQL instructions from supplied values and help prevent SQL injection.
+
+---
+
+## 11. Practice Exercises
+
+Complete these exercises to strengthen your understanding of Go's `database/sql` package.
+
+### Exercise 1: Connect to PostgreSQL
+
+Create a Go program that:
+
+1. Opens a PostgreSQL database using `sql.Open`.
+2. Reads the connection string from an environment variable.
+3. Configures maximum open and idle connections.
+4. Uses `PingContext` with a five-second timeout.
+5. Prints a success message when the database is available.
+6. Closes the database handle when the application exits.
+
+**Expected skills:** Driver registration, `sql.Open`, connection pooling, and context timeouts.
+
+### Exercise 2: Insert and Retrieve Users
+
+Create a program that:
+
+1. Inserts a user using `ExecContext`.
+2. Checks the number of affected rows.
+3. Retrieves all users using `QueryContext`.
+4. Scans each result into Go variables.
+5. Closes the result set.
+6. Checks `rows.Err()` after iteration.
+
+**Expected skills:** SQL execution, parameterized queries, scanning, and resource management.
+
+### Exercise 3: Handle Missing and NULL Values
+
+Create a program that:
+
+1. Retrieves a user by ID using `QueryRowContext`.
+2. Handles `sql.ErrNoRows`.
+3. Retrieves an optional phone number using `sql.NullString`.
+4. Checks the `Valid` field before accessing the phone number.
+5. Uses a context timeout for the database operation.
+
+**Expected skills:** Single-row queries, nullable types, error handling, and context management.
+
+### Solutions
+
+Try solving the exercises independently before reviewing the following implementations.
+
+#### Solution 1: PostgreSQL Connection
+
+**File: `solution-1.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+"log"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+connectionString := os.Getenv("DATABASE_URL")
+if connectionString == "" {
+log.Fatal("DATABASE_URL is required")
+}
+
+db, err := sql.Open("postgres", connectionString)
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+db.SetMaxOpenConns(20)
+db.SetMaxIdleConns(5)
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+if err := db.PingContext(ctx); err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Database connection successful!")
+}
+```
+
+Run:
+
+```bash
+export DATABASE_URL="postgres://postgres:your_password@localhost:5432/shop?sslmode=disable"
+go run solution-1.go
+```
+
+Expected output:
+
+```text
+Database connection successful!
+```
+
+#### Solution 2: Insert and Retrieve Users
+
+**File: `solution-2.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+"log"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+result, err := db.ExecContext(
+ctx,
+`INSERT INTO users (name, email)
+VALUES ($1, $2)`,
+"Siam",
+"siam@example.com",
+)
+if err != nil {
+log.Fatal(err)
+}
+
+affected, err := result.RowsAffected()
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Inserted:", affected)
+
+rows, err := db.QueryContext(
+ctx,
+"SELECT id, name, email FROM users ORDER BY id",
+)
+if err != nil {
+log.Fatal(err)
+}
+defer rows.Close()
+
+for rows.Next() {
+var id int64
+var name string
+var email string
+
+if err := rows.Scan(&id, &name, &email); err != nil {
+log.Fatal(err)
+}
+
+fmt.Printf("%d | %s | %s\n", id, name, email)
+}
+
+if err := rows.Err(); err != nil {
+log.Fatal(err)
+}
+}
+```
+
+Run:
+
+```bash
+go run solution-2.go
+```
+
+Expected output, assuming the email is new:
+
+```text
+Inserted: 1
+1 | Siam | siam@example.com
+```
+
+The displayed ID and number of retrieved users depend on the existing database records.
+
+If you run the program again with the same email, the UNIQUE constraint will reject the duplicate insertion.
+
+#### Solution 3: Missing and NULL Values
+
+**File: `solution-3.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"errors"
+"fmt"
+"log"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+db, err := sql.Open("postgres", os.Getenv("DATABASE_URL"))
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+var name string
+var phone sql.NullString
+
+err = db.QueryRowContext(
+ctx,
+`SELECT name, phone
+FROM users
+WHERE id = $1`,
+2,
+).Scan(&name, &phone)
+
+if errors.Is(err, sql.ErrNoRows) {
+fmt.Println("User not found")
+return
+}
+
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Name:", name)
+
+if phone.Valid {
+fmt.Println("Phone:", phone.String)
+} else {
+fmt.Println("Phone: Not provided")
+}
+}
+```
+
+Run:
+
+```bash
+go run solution-3.go
+```
+
+Expected output, assuming user 2 exists and has a NULL phone:
+
+```text
+Name: Rahim
+Phone: Not provided
+```
+
+This solution assumes the users table contains a nullable `phone` column. If it does not, add one before running the program:
+
+```sql
+ALTER TABLE users ADD COLUMN phone VARCHAR(20);
+```
+
+---
+
+## Summary
+
+- `database/sql` is Go's standard library package for working with SQL databases.
+- It provides database interfaces but does not include a database-specific driver.
+- External drivers register themselves with `database/sql`, commonly through blank imports.
+- `sql.DB` represents a database handle that manages a connection pool.
+- `sql.Open` initializes a database handle, while `Ping` and `PingContext` verify connectivity.
+- `SetMaxOpenConns`, `SetMaxIdleConns`, `SetConnMaxLifetime`, and `SetConnMaxIdleTime` configure connection pooling.
+- `Exec` and `ExecContext` execute SQL statements that do not return result rows.
+- `Query` and `QueryContext` retrieve multiple records through `sql.Rows`.
+- `QueryRow` and `QueryRowContext` retrieve a single record.
+- `Scan` copies database values into Go variables.
+- `sql.ErrNoRows` indicates that a single-row query did not find a matching record.
+- Nullable types such as `sql.NullString`, `sql.NullInt64`, and `sql.NullTime` handle SQL NULL values.
+- Always close query rows and check `rows.Err()` after iteration.
+- Context timeouts and cancellation help control database operations and prevent unnecessary work.
+- Parameterized SQL queries help protect your application against SQL injection.
+
+**Next lesson:** Executing Queries — learn how to build reusable database functions, perform INSERT, SELECT, UPDATE, and DELETE operations, and retrieve generated IDs safely using PostgreSQL and Go.

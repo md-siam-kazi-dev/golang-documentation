@@ -1,38 +1,1415 @@
 ---
 title: "Joins"
-description: "Learn about joins in Go."
 order: 9
 section: "Go - Database Programming"
-slug: "joins"
+description: "Learn how to combine related database records with SQL joins in Go, scan joined rows into structs, group one-to-many results, and avoid N+1 queries."
 ---
 
-Joins is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine a shop that stores customer information in one notebook and order information in another. If you want to know which customers placed orders, you need to connect the records using a shared identifier.
 
-## Overview
+Relational databases solve this problem with SQL joins. A join combines rows from multiple tables using related columns, allowing your application to retrieve connected information in one query.
 
-Joins fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In Go, you execute join queries using the same `database/sql` methods you already know, such as `QueryContext` and `QueryRowContext`. The important part is understanding the SQL result and scanning its columns into appropriate Go structs.
 
-## Key Concepts
+---
 
-- Understand the core idea behind joins.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Understanding SQL Joins
 
-## Example
+A relational database usually separates information into multiple tables to avoid unnecessary duplication.
+
+For example, an e-commerce application might have:
+
+- A users table containing customer information.
+- An orders table containing orders placed by customers.
+
+Each order belongs to a user. Instead of repeating the customer's name and email in every order record, the orders table stores the user's ID.
+
+A simplified relationship looks like this:
+
+```text
+users
++----+--------+-------------------+
+| id | name | email |
++----+--------+-------------------+
+| 1 | Siam | siam@example.com |
+| 2 | Rahim | rahim@example.com |
+| 3 | Karim | karim@example.com |
++----+--------+-------------------+
+
+orders
++----+---------+--------+--------+
+| id | user_id | amount | status |
++----+---------+--------+--------+
+| 1 | 1 | 500 | paid |
+| 2 | 1 | 800 | pending|
+| 3 | 2 | 1200 | paid |
++----+---------+--------+--------+
+```
+
+The `orders.user_id` column references `users.id`.
+
+This relationship allows SQL to connect an order with the user who placed it.
+
+### What Is a JOIN?
+
+A JOIN combines rows from two or more tables based on a relationship between their columns.
+
+For example:
+
+```sql
+SELECT
+    users.id,
+    users.name,
+    orders.id AS order_id,
+    orders.amount
+FROM users
+INNER JOIN orders
+    ON users.id = orders.user_id;
+```
+
+The database matches each user with their related orders.
+
+The result contains information from both tables:
+
+```text
++---------+--------+----------+--------+
+| id      | name   | order_id | amount |
++---------+--------+----------+--------+
+| 1       | Siam   | 1        | 500    |
+| 1       | Siam   | 2        | 800    |
+| 2       | Rahim  | 3        | 1200   |
++---------+--------+----------+--------+
+```
+
+Notice that Siam appears twice because Siam has two orders.
+
+This is normal behavior for a one-to-many relationship.
+
+---
+
+## 2. Preparing the Example Database
+
+Before learning different joins, create two related tables in PostgreSQL.
+
+The users table stores customers, while the orders table stores their orders.
+
+### Creating the Tables
+
+```sql
+CREATE TABLE users (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(150) UNIQUE NOT NULL
+);
+
+CREATE TABLE orders (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount INTEGER NOT NULL,
+    status VARCHAR(30) NOT NULL
+);
+```
+
+The foreign key ensures that every order references an existing user.
+
+### Inserting Sample Data
+
+```sql
+INSERT INTO users (name, email) VALUES
+    ('Siam', 'siam@example.com'),
+    ('Rahim', 'rahim@example.com'),
+    ('Karim', 'karim@example.com'),
+    ('Nadia', 'nadia@example.com');
+
+INSERT INTO orders (user_id, amount, status) VALUES
+    (1, 500, 'paid'),
+    (1, 800, 'pending'),
+    (2, 1200, 'paid'),
+    (3, 300, 'cancelled');
+```
+
+The sample data has four users and four orders.
+
+Nadia has no orders. This will help demonstrate the difference between INNER JOIN and LEFT JOIN.
+
+---
+
+## 3. INNER JOIN
+
+An INNER JOIN returns only rows that have matching values in both tables.
+
+If a user has no matching order, that user does not appear in the result.
+
+### Basic Syntax
+
+```sql
+SELECT columns
+FROM table_a
+INNER JOIN table_b
+    ON table_a.id = table_b.foreign_id;
+```
+
+For the users and orders example:
+
+```sql
+SELECT
+    users.id,
+    users.name,
+    orders.id AS order_id,
+    orders.amount,
+    orders.status
+FROM users
+INNER JOIN orders
+    ON users.id = orders.user_id;
+```
+
+The ON condition tells PostgreSQL how to match the records.
+
+### Understanding the Result
+
+```text
++---------+--------+----------+--------+-----------+
+| user_id | name | order_id | amount | status |
++---------+--------+----------+--------+-----------+
+| 1 | Siam | 1 | 500 | paid |
+| 1 | Siam | 2 | 800 | pending |
+| 2 | Rahim | 3 | 1200 | paid |
+| 3 | Karim | 4 | 300 | cancelled |
++---------+--------+----------+--------+-----------+
+```
+
+Nadia does not appear because no order references her user ID.
+
+Siam appears twice because two orders match the same user.
+
+### Filtering an INNER JOIN
+
+You can combine joins with WHERE to filter the returned rows.
+
+For example, retrieve only paid orders:
+
+```sql
+SELECT
+    users.name,
+    orders.id AS order_id,
+    orders.amount
+FROM users
+INNER JOIN orders
+    ON users.id = orders.user_id
+WHERE orders.status = 'paid';
+```
+
+You can also use parameter placeholders from Go:
+
+```go
+rows, err := db.QueryContext(
+	ctx,
+	`SELECT users.name, orders.amount
+	FROM users
+	INNER JOIN orders
+	    ON users.id = orders.user_id
+	WHERE orders.status = $1`,
+	"paid",
+)
+```
+
+Using placeholders keeps user-supplied values separate from the SQL statement.
+
+---
+
+## 4. LEFT JOIN
+
+A LEFT JOIN returns every row from the left table, even when there is no matching row in the right table.
+
+When a match does not exist, the columns from the right table contain SQL NULL values.
+
+This is useful when you need to retrieve users who have never placed an order.
+
+### Basic Syntax
+
+```sql
+SELECT columns
+FROM table_a
+LEFT JOIN table_b
+    ON table_a.id = table_b.foreign_id;
+```
+
+### Example: All Users and Their Orders
+
+```sql
+SELECT
+    users.id,
+    users.name,
+    orders.id AS order_id,
+    orders.amount,
+    orders.status
+FROM users
+LEFT JOIN orders
+    ON users.id = orders.user_id
+ORDER BY users.id, orders.id;
+```
+
+The result includes Nadia even though she has no orders.
+
+```text
++---------+--------+----------+--------+-----------+
+| user_id | name | order_id | amount | status |
++---------+--------+----------+--------+-----------+
+| 1 | Siam | 1 | 500 | paid |
+| 1 | Siam | 2 | 800 | pending |
+| 2 | Rahim | 3 | 1200 | paid |
+| 3 | Karim | 4 | 300 | cancelled |
+| 4 | Nadia | NULL | NULL | NULL |
++---------+--------+----------+--------+-----------+
+```
+
+The left table is users, so every user is preserved.
+
+### Finding Users Without Orders
+
+You can use IS NULL to find users whose joined order does not exist.
+
+```sql
+SELECT
+    users.id,
+    users.name,
+    users.email
+FROM users
+LEFT JOIN orders
+    ON users.id = orders.user_id
+WHERE orders.id IS NULL;
+```
+
+Expected result:
+
+```text
++----+-------+-------------------+
+| id | name  | email             |
++----+-------+-------------------+
+| 4  | Nadia | nadia@example.com |
++----+-------+-------------------+
+```
+
+This pattern is useful for finding customers without purchases, products without sales, or categories without items.
+
+---
+
+## 5. Handling NULL Values in Go
+
+One important difference between SQL and Go is how they represent missing values.
+
+Go's ordinary types such as `int`, `string`, and `float64` cannot directly represent SQL NULL.
+
+For example, a LEFT JOIN may return NULL for `orders.id` when a user has no order.
+
+Scanning that value directly into an `int` can produce an error.
+
+### Using sql.NullInt64
+
+The `database/sql` package provides nullable types for handling SQL NULL.
+
+Common types include:
+
+| Go type | SQL-compatible value |
+|---|---|
+| `sql.NullInt64` | Nullable integer |
+| `sql.NullString` | Nullable string |
+| `sql.NullFloat64` | Nullable floating-point number |
+| `sql.NullBool` | Nullable boolean |
+| `sql.NullTime` | Nullable time |
+
+Each type contains a Valid field.
+
+`Valid == true` means the database returned a non-NULL value.
+
+`Valid == false` means the database returned SQL NULL.
+
+### Example: Scanning a LEFT JOIN
+
+**File: `main.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"database/sql"
+	"fmt"
+	"log"
+
+	_ "github.com/lib/pq"
+)
 
 func main() {
-	fmt.Println("Hello from Joins")
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	query := `
+		SELECT
+			users.id,
+			users.name,
+			orders.id,
+			orders.amount
+		FROM users
+		LEFT JOIN orders
+			ON users.id = orders.user_id
+		ORDER BY users.id, orders.id
+	`
+
+	rows, err := db.Query(query)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var userID int
+		var userName string
+		var orderID sql.NullInt64
+		var amount sql.NullInt64
+
+		err := rows.Scan(
+			&userID,
+			&userName,
+			&orderID,
+			&amount,
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		if orderID.Valid {
+			fmt.Printf(
+				"User: %s, Order: %d, Amount: %d\n",
+				userName,
+				orderID.Int64,
+				amount.Int64,
+			)
+		} else {
+			fmt.Printf("User: %s, No orders\n", userName)
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		log.Fatal(err)
+	}
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying joins to a small project.
+```bash
+go mod init joins
+go get github.com/lib/pq
+go run .
+```
+
+Expected output:
+
+```text
+User: Siam, Order: 1, Amount: 500
+User: Siam, Order: 2, Amount: 800
+User: Rahim, Order: 3, Amount: 1200
+User: Karim, Order: 4, Amount: 300
+User: Nadia, No orders
+```
+
+The exact IDs depend on the database contents.
+
+The Valid field prevents your application from treating a missing order as an actual order with ID zero.
+
+---
+
+## 6. RIGHT JOIN and FULL OUTER JOIN
+
+SQL provides additional join types for different relationship requirements.
+
+Two of them are RIGHT JOIN and FULL OUTER JOIN.
+
+### RIGHT JOIN
+
+A RIGHT JOIN returns every row from the right table and matching rows from the left table.
+
+When no matching left-side row exists, the left-side columns contain NULL.
+
+Example:
+
+```sql
+SELECT
+    users.name,
+    orders.id AS order_id,
+    orders.amount
+FROM users
+RIGHT JOIN orders
+    ON users.id = orders.user_id;
+```
+
+Because orders is the right table, every order is included.
+
+With the current schema, the foreign key ensures that every order has a valid user, so this result includes all orders and their users.
+
+A RIGHT JOIN can often be rewritten as a LEFT JOIN by reversing the table order. Many developers prefer LEFT JOIN because it makes the preserved table easier to identify.
+
+### FULL OUTER JOIN
+
+A FULL OUTER JOIN returns all matching rows and all unmatched rows from both tables.
+
+If a row has no match, the columns from the other table contain NULL.
+
+```sql
+SELECT
+    users.name,
+    orders.id AS order_id,
+    orders.amount
+FROM users
+FULL OUTER JOIN orders
+    ON users.id = orders.user_id;
+```
+
+This includes users without orders and orders without matching users.
+
+In the current schema, the foreign key prevents orders without valid users. However, a full outer join is useful when combining datasets that may contain unmatched records on either side.
+
+### Quick Comparison
+
+| Join type | Rows preserved |
+|---|---|
+| INNER JOIN | Only matching rows |
+| LEFT JOIN | All left-side rows |
+| RIGHT JOIN | All right-side rows |
+| FULL OUTER JOIN | All rows from both sides |
+
+Choose the join based on which records you need to preserve.
+
+---
+
+## 7. Using WHERE and ORDER BY with Joins
+
+Joins work with other SQL clauses just like ordinary queries.
+
+You can filter joined records using WHERE and sort them using ORDER BY.
+
+### Filtering Orders by Status
+
+Retrieve users and their paid orders:
+
+```sql
+SELECT
+    users.name,
+    orders.id AS order_id,
+    orders.amount,
+    orders.status
+FROM users
+INNER JOIN orders
+    ON users.id = orders.user_id
+WHERE orders.status = 'paid'
+ORDER BY orders.amount DESC;
+```
+
+The result contains only paid orders, sorted from highest amount to lowest.
+
+### Understanding WHERE with LEFT JOIN
+
+Be careful when using WHERE with a LEFT JOIN.
+
+Consider this query:
+
+```sql
+SELECT
+    users.name,
+    orders.id AS order_id
+FROM users
+LEFT JOIN orders
+    ON users.id = orders.user_id
+WHERE orders.status = 'paid';
+```
+
+Although it uses LEFT JOIN, users without orders are removed because their `orders.status` value is NULL, which does not satisfy the WHERE condition.
+
+This effectively removes unmatched users from the result.
+
+If you want every user while matching only paid orders, put the condition in the ON clause instead:
+
+```sql
+SELECT
+    users.name,
+    orders.id AS order_id,
+    orders.amount
+FROM users
+LEFT JOIN orders
+    ON users.id = orders.user_id
+    AND orders.status = 'paid'
+ORDER BY users.id;
+```
+
+Now all users remain in the result, but only paid orders are joined.
+
+This distinction is important when writing queries that must preserve unmatched rows.
+
+---
+
+## 8. Scanning Joined Rows into Go Structs
+
+A join can return columns from multiple tables.
+
+You can scan those columns into a Go struct designed to represent the combined result.
+
+For example, create a `UserOrder` struct:
+
+```go
+type UserOrder struct {
+	UserID    int
+	UserName  string
+	OrderID   int
+	Amount    int
+	OrderStatus string
+}
+```
+
+For an INNER JOIN, all selected order columns have matching records, so ordinary Go fields may be sufficient when the database columns are non-NULL.
+
+For a LEFT JOIN, nullable order columns need nullable Go types or pointers.
+
+### Example: UserOrder Struct
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"log"
+
+	_ "github.com/lib/pq"
+)
+
+type UserOrder struct {
+	UserID      int
+	UserName    string
+	OrderID     sql.NullInt64
+	Amount      sql.NullInt64
+	OrderStatus sql.NullString
+}
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	query := `
+		SELECT
+			users.id,
+			users.name,
+			orders.id,
+			orders.amount,
+			orders.status
+		FROM users
+		LEFT JOIN orders
+			ON users.id = orders.user_id
+		ORDER BY users.id, orders.id
+	`
+
+	rows, err := db.Query(query)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var item UserOrder
+
+		err := rows.Scan(
+			&item.UserID,
+			&item.UserName,
+			&item.OrderID,
+			&item.Amount,
+			&item.OrderStatus,
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		if item.OrderID.Valid {
+			fmt.Printf(
+				"%s placed order %d for %d (%s)\n",
+				item.UserName,
+				item.OrderID.Int64,
+				item.Amount.Int64,
+				item.OrderStatus.String,
+			)
+		} else {
+			fmt.Printf("%s has no orders\n", item.UserName)
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Siam placed order 1 for 500 (paid)
+Siam placed order 2 for 800 (pending)
+Rahim placed order 3 for 1200 (paid)
+Karim placed order 4 for 300 (cancelled)
+Nadia has no orders
+```
+
+The `UserOrder` struct represents one joined row, not one user with a collection of orders.
+
+This distinction becomes important when handling one-to-many relationships.
+
+---
+
+## 9. Handling One-to-Many Relationships in Go
+
+A one-to-many relationship means one record in a table can be associated with multiple records in another table.
+
+In our example:
+
+One user can place many orders.
+
+Each order belongs to one user.
+
+A join returns one row for every matching user-order pair.
+
+If Siam has three orders, Siam appears three times.
+
+However, an application may need a response like this:
+
+```json
+{
+  "id": 1,
+  "name": "Siam",
+  "orders": [
+    {
+      "id": 1,
+      "amount": 500,
+      "status": "paid"
+    },
+    {
+      "id": 2,
+      "amount": 800,
+      "status": "pending"
+    }
+  ]
+}
+```
+
+To create this structure, you need to group the joined rows in Go.
+
+### Creating Nested Structs
+
+First, define separate structs for users and orders.
+
+```go
+type Order struct {
+	ID     int
+	Amount int
+	Status string
+}
+
+type User struct {
+	ID     int
+	Name   string
+	Email  string
+	Orders []Order
+}
+```
+
+The Orders field is a slice because one user can have multiple orders.
+
+### Grouping Joined Rows
+
+You can use a map keyed by user ID to find an existing user while processing each row.
+
+The following implementation handles users without orders by using nullable order fields.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log"
+
+	_ "github.com/lib/pq"
+)
+
+type Order struct {
+	ID     int    `json:"id"`
+	Amount int    `json:"amount"`
+	Status string `json:"status"`
+}
+
+type User struct {
+	ID     int     `json:"id"`
+	Name   string  `json:"name"`
+	Email  string  `json:"email"`
+	Orders []Order `json:"orders"`
+}
+
+func GetUsersWithOrders(db *sql.DB) ([]User, error) {
+	query := `
+		SELECT
+			users.id,
+			users.name,
+			users.email,
+			orders.id,
+			orders.amount,
+			orders.status
+		FROM users
+		LEFT JOIN orders
+			ON users.id = orders.user_id
+		ORDER BY users.id, orders.id
+	`
+
+	rows, err := db.Query(query)
+	if err != nil {
+		return nil, fmt.Errorf("query users and orders: %w", err)
+	}
+	defer rows.Close()
+
+	users := make([]User, 0)
+	userIndexes := make(map[int]int)
+
+	for rows.Next() {
+		var userID int
+		var userName string
+		var userEmail string
+
+		var orderID sql.NullInt64
+		var amount sql.NullInt64
+		var status sql.NullString
+
+		err := rows.Scan(
+			&userID,
+			&userName,
+			&userEmail,
+			&orderID,
+			&amount,
+			&status,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan joined row: %w", err)
+		}
+
+		index, exists := userIndexes[userID]
+
+		if !exists {
+			users = append(users, User{
+				ID:     userID,
+				Name:   userName,
+				Email:  userEmail,
+				Orders: make([]Order, 0),
+			})
+
+			index = len(users) - 1
+			userIndexes[userID] = index
+		}
+
+		if orderID.Valid {
+			users[index].Orders = append(
+				users[index].Orders,
+				Order{
+					ID:     int(orderID.Int64),
+					Amount: int(amount.Int64),
+					Status: status.String,
+				},
+			)
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate joined rows: %w", err)
+	}
+
+	return users, nil
+}
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	users, err := GetUsersWithOrders(db)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	output, err := json.MarshalIndent(users, "", "  ")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println(string(output))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```json
+[
+  {
+    "id": 1,
+    "name": "Siam",
+    "email": "siam@example.com",
+    "orders": [
+      {
+        "id": 1,
+        "amount": 500,
+        "status": "paid"
+      },
+      {
+        "id": 2,
+        "amount": 800,
+        "status": "pending"
+      }
+    ]
+  },
+  {
+    "id": 2,
+    "name": "Rahim",
+    "email": "rahim@example.com",
+    "orders": [
+      {
+        "id": 3,
+        "amount": 1200,
+        "status": "paid"
+      }
+    ]
+  },
+  {
+    "id": 3,
+    "name": "Karim",
+    "email": "karim@example.com",
+    "orders": [
+      {
+        "id": 4,
+        "amount": 300,
+        "status": "cancelled"
+      }
+    ]
+  },
+  {
+    "id": 4,
+    "name": "Nadia",
+    "email": "nadia@example.com",
+    "orders": []
+  }
+]
+```
+
+The map stores each user's index in the users slice.
+
+When another joined row contains the same user ID, the code finds the existing user instead of appending a duplicate.
+
+When the joined order ID is NULL, the user is still included but no order is appended.
+
+This is a common pattern when building nested API responses from relational database records.
+
+---
+
+## 10. Avoiding the N+1 Query Problem
+
+The N+1 query problem occurs when an application executes one query to retrieve a collection of records and then executes another query for each record.
+
+For example, suppose an API needs to return all users with their orders.
+
+A common but inefficient approach is:
+
+1. Execute one query to retrieve all users.
+2. Loop over the users.
+3. Execute another query to retrieve each user's orders.
+
+If there are 100 users, the application performs 101 queries.
+
+That is why it is called the N+1 query problem.
+
+### An N+1 Query Example
+
+```go
+users, err := getAllUsers(db)
+if err != nil {
+	return err
+}
+
+for _, user := range users {
+	orders, err := getOrdersByUserID(db, user.ID)
+	if err != nil {
+		return err
+	}
+
+	user.Orders = orders
+}
+```
+
+The code looks simple, but each call to `getOrdersByUserID` requires another database round trip.
+
+As the number of users increases, the number of queries increases too.
+
+### Why N+1 Queries Can Be Expensive
+
+Every database query introduces overhead.
+
+Even if each query is individually fast, repeatedly communicating with the database can increase:
+
+- Network round trips.
+- Query execution overhead.
+- Database connection usage.
+- Application response time.
+- Database load under concurrent traffic.
+
+The problem becomes more noticeable when retrieving large collections or when the database is hosted on another server.
+
+### Replacing N+1 Queries with a JOIN
+
+Instead of querying orders inside a loop, retrieve users and orders together.
+
+```sql
+SELECT
+    users.id,
+    users.name,
+    orders.id AS order_id,
+    orders.amount,
+    orders.status
+FROM users
+LEFT JOIN orders
+    ON users.id = orders.user_id
+ORDER BY users.id, orders.id;
+```
+
+This query retrieves the related records in one database round trip.
+
+Your Go code can then group the joined rows into nested structs, as demonstrated in the previous section.
+
+### Does One JOIN Always Solve Everything?
+
+Not necessarily.
+
+A join can produce many rows when multiple one-to-many relationships are combined.
+
+For example, joining users, orders, and reviews may multiply rows because each user can have multiple orders and multiple reviews.
+
+This can create duplicate combinations and make aggregation more complicated.
+
+For larger or more complex data structures, another option is to retrieve the parent records once and retrieve all related child records in a separate query using a safe parameterized IN list or another suitable filtering strategy.
+
+The goal is to avoid executing one query for every parent record.
+
+---
+
+## 11. Common Mistakes
+
+### 1. Forgetting the JOIN Condition
+
+A join without the correct relationship condition can produce a Cartesian product.
+
+For example, joining every user with every order can create far more rows than expected.
+
+Better approach: Always specify the correct relationship in the ON clause.
+
+```sql
+ON users.id = orders.user_id
+```
+
+### 2. Scanning SQL NULL into Ordinary Go Types
+
+A LEFT JOIN can return NULL for columns from the right table.
+
+Scanning those values directly into an ordinary `int` or `string` can fail.
+
+Better approach: Use nullable types such as `sql.NullInt64` and `sql.NullString`, or appropriate pointer-based representations.
+
+### 3. Confusing WHERE and ON Conditions
+
+Putting a right-table condition in WHERE can remove unmatched rows from a LEFT JOIN.
+
+Better approach: Put conditions in ON when you want to control which right-side rows match while preserving all left-side rows.
+
+### 4. Returning Duplicate Parent Objects
+
+A one-to-many join returns multiple rows for the same parent record.
+
+Appending a new user for every row creates duplicate users in your API response.
+
+Better approach: Group rows using a map keyed by the parent ID.
+
+### 5. Forgetting to Close Rows
+
+Leaving query rows open can keep database resources occupied.
+
+Better approach: Call `defer rows.Close()` immediately after a successful query and check `rows.Err()` after iteration.
+
+### 6. Creating N+1 Queries
+
+Executing a child query inside a loop can produce one query for every parent record.
+
+Better approach: Use a join or retrieve related records in batches.
+
+### 7. Using SELECT * in Complex Joins
+
+Selecting every column from multiple tables can create duplicate column names and return unnecessary data.
+
+Better approach: Select only the columns your application needs and use aliases for ambiguous names.
+
+```sql
+SELECT
+    users.id AS user_id,
+    orders.id AS order_id
+FROM users
+INNER JOIN orders
+    ON users.id = orders.user_id;
+```
+
+### 8. Forgetting That JOINs Can Increase Row Counts
+
+A user with multiple orders appears multiple times in a joined result.
+
+Better approach: Understand the relationship cardinality and group results when building one parent object with a collection of children.
+
+---
+
+## 12. Practice Exercises
+
+### Exercise 1: Retrieve Users with Paid Orders
+
+Write a Go program that retrieves users and their paid orders using an INNER JOIN.
+
+Requirements:
+
+- Join users and orders.
+- Select the user name, order ID, amount, and status.
+- Filter using `orders.status = $1`.
+- Sort by order amount in descending order.
+- Scan the results into a Go struct.
+- Print every matching order.
+
+### Exercise 2: Find Users Without Orders
+
+Write a Go function named `GetUsersWithoutOrders`.
+
+Requirements:
+
+- Use LEFT JOIN.
+- Find users with no matching order using `WHERE orders.id IS NULL`.
+- Return a slice of User structs.
+- Handle query and scanning errors.
+- Close the returned rows.
+
+### Exercise 3: Build Nested User and Order Data
+
+Write a function named `GetUsersWithOrders` that returns users with their orders grouped inside each user.
+
+Requirements:
+
+- Use one LEFT JOIN query.
+- Define separate User and Order structs.
+- Handle nullable order columns.
+- Use a map keyed by user ID to avoid duplicate users.
+- Include users without orders.
+- Check `rows.Err()` after iteration.
+
+### Solutions
+
+#### Solution 1: Retrieve Users with Paid Orders
+
+```go
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"log"
+
+	_ "github.com/lib/pq"
+)
+
+type PaidOrder struct {
+	UserName string
+	OrderID  int
+	Amount   int
+	Status   string
+}
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	query := `
+		SELECT
+			users.name,
+			orders.id,
+			orders.amount,
+			orders.status
+		FROM users
+		INNER JOIN orders
+			ON users.id = orders.user_id
+		WHERE orders.status = $1
+		ORDER BY orders.amount DESC
+	`
+
+	rows, err := db.Query(query, "paid")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var order PaidOrder
+
+		err := rows.Scan(
+			&order.UserName,
+			&order.OrderID,
+			&order.Amount,
+			&order.Status,
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		fmt.Printf(
+			"%s: order %d, amount %d\n",
+			order.UserName,
+			order.OrderID,
+			order.Amount,
+		)
+	}
+
+	if err := rows.Err(); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+#### Solution 2: Find Users Without Orders
+
+```go
+package main
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+type User struct {
+	ID    int
+	Name  string
+	Email string
+}
+
+func GetUsersWithoutOrders(db *sql.DB) ([]User, error) {
+	query := `
+		SELECT
+			users.id,
+			users.name,
+			users.email
+		FROM users
+		LEFT JOIN orders
+			ON users.id = orders.user_id
+		WHERE orders.id IS NULL
+		ORDER BY users.id
+	`
+
+	rows, err := db.Query(query)
+	if err != nil {
+		return nil, fmt.Errorf("query users: %w", err)
+	}
+	defer rows.Close()
+
+	users := make([]User, 0)
+
+	for rows.Next() {
+		var user User
+
+		if err := rows.Scan(
+			&user.ID,
+			&user.Name,
+			&user.Email,
+		); err != nil {
+			return nil, fmt.Errorf("scan user: %w", err)
+		}
+
+		users = append(users, user)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate users: %w", err)
+	}
+
+	return users, nil
+}
+```
+
+#### Solution 3: Build Nested User and Order Data
+
+```go
+package main
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+type Order struct {
+	ID     int
+	Amount int
+	Status string
+}
+
+type User struct {
+	ID     int
+	Name   string
+	Email  string
+	Orders []Order
+}
+
+func GetUsersWithOrders(db *sql.DB) ([]User, error) {
+	query := `
+		SELECT
+			users.id,
+			users.name,
+			users.email,
+			orders.id,
+			orders.amount,
+			orders.status
+		FROM users
+		LEFT JOIN orders
+			ON users.id = orders.user_id
+		ORDER BY users.id, orders.id
+	`
+
+	rows, err := db.Query(query)
+	if err != nil {
+		return nil, fmt.Errorf("query joined data: %w", err)
+	}
+	defer rows.Close()
+
+	users := make([]User, 0)
+	indexes := make(map[int]int)
+
+	for rows.Next() {
+		var userID int
+		var name string
+		var email string
+
+		var orderID sql.NullInt64
+		var amount sql.NullInt64
+		var status sql.NullString
+
+		err := rows.Scan(
+			&userID,
+			&name,
+			&email,
+			&orderID,
+			&amount,
+			&status,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("scan joined data: %w", err)
+		}
+
+		index, exists := indexes[userID]
+
+		if !exists {
+			users = append(users, User{
+				ID:     userID,
+				Name:   name,
+				Email:  email,
+				Orders: make([]Order, 0),
+			})
+
+			index = len(users) - 1
+			indexes[userID] = index
+		}
+
+		if orderID.Valid {
+			users[index].Orders = append(
+				users[index].Orders,
+				Order{
+					ID:     int(orderID.Int64),
+					Amount: int(amount.Int64),
+					Status: status.String,
+				},
+			)
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate joined data: %w", err)
+	}
+
+	return users, nil
+}
+```
+
+The solution returns each user once, with all matching orders grouped in the Orders slice. Users without orders remain in the result with an empty slice.
+
+---
+
+## Summary
+
+- SQL joins combine related records from multiple tables using matching columns.
+- INNER JOIN returns only rows with matching records in both tables.
+- LEFT JOIN preserves every row from the left table and returns NULL for unmatched right-side columns.
+- RIGHT JOIN preserves every row from the right table, while FULL OUTER JOIN preserves unmatched rows from both tables.
+- Use `sql.NullInt64`, `sql.NullString`, and other nullable types when joined columns may contain SQL NULL.
+- Use WHERE to filter final results and understand how filtering a right-side column can affect a LEFT JOIN.
+- Scan joined results into structs that represent the returned columns.
+- Group one-to-many results using a map keyed by the parent record's ID.
+- A single join can replace many individual queries and help prevent the N+1 query problem.
+- Avoid selecting unnecessary columns, forgetting to close rows, and creating duplicate parent objects.
+- Choose the join type based on which records your application needs to preserve.

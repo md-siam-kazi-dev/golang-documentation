@@ -1,38 +1,1227 @@
 ---
 title: "Connecting PostgreSQL"
-description: "Learn about connecting postgresql in Go."
 order: 3
 section: "Go - Database Programming"
-slug: "connecting-postgresql"
+description: "Learn how to configure PostgreSQL, manage database credentials, establish connections from Go, and build a reusable database initialization helper."
 ---
 
-Connecting PostgreSQL is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine your Go application is a restaurant and PostgreSQL is its kitchen. Before the restaurant can serve customers, it needs to know where the kitchen is, have permission to enter, and establish a reliable communication channel. If the kitchen is unavailable, the restaurant should detect the problem before accepting orders.
 
-## Overview
+Connecting Go to PostgreSQL follows the same idea. You need a running PostgreSQL server, a database, valid credentials, a connection configuration, and a registered database driver. Once everything is configured, Go's `database/sql` package can manage database connections through a reusable connection pool.
 
-Connecting PostgreSQL fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In this lesson, you will configure PostgreSQL locally and with Docker, create database credentials, understand connection strings, and build a reusable `openDB` helper for your Go applications.
 
-## Key Concepts
+---
 
-- Understand the core idea behind connecting postgresql.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Installing and Running PostgreSQL
 
-## Example
+Before connecting Go to PostgreSQL, you need a running PostgreSQL server.
+
+You can install PostgreSQL directly on your operating system or run it inside a Docker container. Both approaches provide the same database functionality, but Docker makes it easier to manage isolated development environments.
+
+### Option 1: Installing PostgreSQL Locally
+
+On Ubuntu, install PostgreSQL using:
+
+```bash
+sudo apt update
+sudo apt install postgresql postgresql-contrib
+```
+
+Check the PostgreSQL service:
+
+```bash
+sudo systemctl status postgresql
+```
+
+If the service is not running, start it:
+
+```bash
+sudo systemctl start postgresql
+```
+
+Enable automatic startup:
+
+```bash
+sudo systemctl enable postgresql
+```
+
+Open the PostgreSQL terminal:
+
+```bash
+sudo -u postgres psql
+```
+
+Expected output:
+
+```text
+psql (17.x)
+Type "help" for help.
+
+postgres=#
+```
+
+The exact PostgreSQL version depends on your Ubuntu repositories.
+
+### Option 2: Running PostgreSQL With Docker
+
+If Docker is installed, you can run PostgreSQL without installing it directly on your operating system.
+
+Start a PostgreSQL container:
+
+```bash
+docker run --name go-postgres \
+-e POSTGRES_USER=appuser \
+-e POSTGRES_PASSWORD=secret123 \
+-e POSTGRES_DB=shop \
+-p 5432:5432 \
+-d postgres:17
+```
+
+This command:
+
+- Creates a container named `go-postgres`.
+- Creates a database user named `appuser`.
+- Sets the initial password.
+- Creates a database named `shop`.
+- Exposes PostgreSQL on port `5432`.
+- Runs PostgreSQL in the background.
+
+Check the container:
+
+```bash
+docker ps
+```
+
+View PostgreSQL logs:
+
+```bash
+docker logs go-postgres
+```
+
+Connect to PostgreSQL inside the container:
+
+```bash
+docker exec -it go-postgres psql -U appuser -d shop
+```
+
+Expected output:
+
+```text
+shop=#
+```
+
+To stop the container:
+
+```bash
+docker stop go-postgres
+```
+
+To start it again:
+
+```bash
+docker start go-postgres
+```
+
+The container's database files remain available when you stop and restart it. However, removing the container without persistent storage can destroy its database data.
+
+For development environments that need persistent data, configure a Docker volume.
+
+---
+
+## 2. Creating a Database and User
+
+PostgreSQL separates database users from databases.
+
+A database user, also called a role, determines which operations someone can perform. A database is where your application's tables, indexes, and other database objects are stored.
+
+For application security, create a dedicated database user instead of connecting your Go application using the default PostgreSQL superuser.
+
+### Creating a Database User
+
+Open the PostgreSQL terminal:
+
+```bash
+sudo -u postgres psql
+```
+
+Create an application user:
+
+```sql
+CREATE USER appuser WITH PASSWORD 'secret123';
+```
+
+Expected output:
+
+```text
+CREATE ROLE
+```
+
+This creates a PostgreSQL role that can authenticate using the supplied password.
+
+### Creating a Database
+
+Create a database named `shop`:
+
+```sql
+CREATE DATABASE shop OWNER appuser;
+```
+
+Expected output:
+
+```text
+CREATE DATABASE
+```
+
+Assigning ownership to `appuser` allows that role to manage the database it owns.
+
+### Granting Permissions
+
+If you created the database with a different owner, you can grant database privileges:
+
+```sql
+GRANT CONNECT, CREATE, TEMPORARY ON DATABASE shop TO appuser;
+```
+
+For an existing application schema, permissions on database objects may also need to be granted separately.
+
+Connect to the application database:
+
+```sql
+\c shop
+```
+
+Grant access to existing tables and sequences in the public schema:
+
+```sql
+GRANT USAGE, CREATE ON SCHEMA public TO appuser;
+
+GRANT SELECT, INSERT, UPDATE, DELETE
+ON ALL TABLES IN SCHEMA public
+TO appuser;
+
+GRANT USAGE, SELECT, UPDATE
+ON ALL SEQUENCES IN SCHEMA public
+TO appuser;
+```
+
+For future objects created by the role running these statements, configure default privileges as appropriate:
+
+```sql
+ALTER DEFAULT PRIVILEGES
+IN SCHEMA public
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO appuser;
+```
+
+Default privileges apply to objects created by the role that executes the ALTER DEFAULT PRIVILEGES statement. They do not automatically apply to objects created by every other role.
+
+For a simple development database where `appuser` owns the database and creates its own tables, additional grants are generally unnecessary.
+
+### Verifying the Database
+
+List databases:
+
+```sql
+\l
+```
+
+List database roles:
+
+```sql
+\du
+```
+
+Exit PostgreSQL:
+
+```sql
+\q
+```
+
+You now have a dedicated database and application user.
+
+---
+
+## 3. Understanding PostgreSQL Connection Strings
+
+A connection string contains the information required to connect to PostgreSQL.
+
+It typically includes:
+
+- Database host.
+- Database port.
+- Database name.
+- Username.
+- Password.
+- Connection parameters.
+
+PostgreSQL supports URI-style connection strings.
+
+The general structure is:
+
+```text
+postgres://username:password@host:port/database?options
+```
+
+For example:
+
+```text
+postgres://appuser:secret123@localhost:5432/shop?sslmode=disable
+```
+
+Understanding each component:
+
+| Component | Value | Purpose |
+|---|---|---|
+| Scheme | postgres | Identifies PostgreSQL |
+| Username | appuser | Database account |
+| Password | secret123 | Authentication credential |
+| Host | localhost | Database server address |
+| Port | 5432 | PostgreSQL port |
+| Database | shop | Database name |
+| sslmode | disable | SSL connection behavior |
+
+### Understanding sslmode
+
+The `sslmode` parameter controls how the PostgreSQL client handles TLS encryption.
+
+Common PostgreSQL SSL modes include:
+
+| Mode | Behavior |
+|---|---|
+| disable | Never use TLS |
+| allow | Try a non-TLS connection first |
+| prefer | Try TLS first, then allow non-TLS |
+| require | Require TLS encryption |
+| verify-ca | Require TLS and verify the certificate authority |
+| verify-full | Require TLS and verify the certificate authority and server hostname |
+
+For local development, `sslmode=disable` is commonly used when PostgreSQL is configured without TLS.
+
+For production, use the security configuration required by your database provider. Prefer certificate verification, such as `verify-full`, when supported and correctly configured.
+
+Do not assume that `require` verifies the server's identity. Encryption and certificate verification are separate concerns.
+
+### Connection Strings for Different Environments
+
+A local PostgreSQL connection might look like:
+
+```text
+postgres://appuser:secret123@localhost:5432/shop?sslmode=disable
+```
+
+A hosted PostgreSQL provider may supply a connection string containing TLS requirements.
+
+For example:
+
+```text
+postgres://appuser:secret123@db.example.com:5432/shop?sslmode=require
+```
+
+The hostname, credentials, and SSL configuration must match the actual database provider.
+
+Never copy a connection string containing real credentials into public repositories.
+
+---
+
+## 4. Using DATABASE_URL and Environment Variables
+
+Database credentials should not be hardcoded directly into your Go source code.
+
+Consider this example:
+
+```go
+connectionString := "postgres://appuser:secret123@localhost:5432/shop?sslmode=disable"
+```
+
+This is unsuitable for production because anyone who can access the source code can potentially access your database credentials.
+
+Instead, store the connection string in an environment variable.
+
+### Setting DATABASE_URL
+
+On Linux:
+
+```bash
+export DATABASE_URL="postgres://appuser:secret123@localhost:5432/shop?sslmode=disable"
+```
+
+Verify that it exists:
+
+```bash
+printenv DATABASE_URL
+```
+
+Expected output:
+
+```text
+postgres://appuser:secret123@localhost:5432/shop?sslmode=disable
+```
+
+Avoid sharing terminal output containing real passwords.
+
+### Reading Environment Variables in Go
+
+Go's standard library provides `os.Getenv` and `os.LookupEnv`.
+
+The `os.Getenv` function returns an empty string when an environment variable does not exist.
+
+The `os.LookupEnv` function additionally tells you whether the variable was actually defined.
+
+**File: `config.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+"errors"
+"os"
+)
 
-func main() {
-	fmt.Println("Hello from Connecting PostgreSQL")
+func getDatabaseURL() (string, error) {
+databaseURL, exists := os.LookupEnv("DATABASE_URL")
+
+if !exists || databaseURL == "" {
+return "", errors.New("DATABASE_URL is not configured")
+}
+
+return databaseURL, nil
 }
 ```
 
-## Next Steps
+You can use it in your application:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying connecting postgresql to a small project.
+```go
+databaseURL, err := getDatabaseURL()
+if err != nil {
+log.Fatal(err)
+}
+```
+
+Run your application after setting the environment variable:
+
+```bash
+go run .
+```
+
+If the variable is missing, the application should fail with a clear configuration error.
+
+### Using a .env File
+
+During development, you may prefer storing environment variables in a local `.env` file.
+
+Example:
+
+**File: `.env`**
+
+```env
+DATABASE_URL=postgres://appuser:secret123@localhost:5432/shop?sslmode=disable
+```
+
+The operating system does not automatically load `.env` files into your Go process.
+
+You can export variables from a trusted local file using:
+
+```bash
+set -a
+source .env
+set +a
+```
+
+Then run:
+
+```bash
+go run .
+```
+
+The `.env` file should be excluded from version control.
+
+**File: `.gitignore`**
+
+```gitignore
+.env
+.env.*
+!.env.example
+```
+
+An `.env.example` file can document required variable names without containing real credentials.
+
+---
+
+## 5. Installing the PostgreSQL Driver
+
+Go's `database/sql` package provides the common database API, but PostgreSQL communication requires an external driver.
+
+We will use `github.com/lib/pq` in this lesson.
+
+**External package:** `github.com/lib/pq`
+
+Install it:
+
+```bash
+go mod init connecting-postgresql
+go get github.com/lib/pq
+```
+
+Import the required packages:
+
+```go
+import (
+"database/sql"
+
+_ "github.com/lib/pq"
+)
+```
+
+The blank import registers the PostgreSQL driver during package initialization.
+
+After registration, the driver name `postgres` becomes available to `sql.Open`.
+
+You can also use `github.com/jackc/pgx/v5/stdlib`, which provides a PostgreSQL driver compatible with `database/sql`. Choose one driver for your application rather than registering multiple drivers unnecessarily.
+
+---
+
+## 6. Opening and Verifying the Database Connection
+
+Now that PostgreSQL is running and the driver is installed, you can establish a database handle.
+
+The `sql.Open` function initializes the handle, but it does not necessarily establish a physical connection immediately.
+
+Use `PingContext` to verify that the database is reachable.
+
+### Basic Connection Example
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"database/sql"
+"fmt"
+"log"
+"os"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+databaseURL := os.Getenv("DATABASE_URL")
+
+if databaseURL == "" {
+log.Fatal("DATABASE_URL is required")
+}
+
+db, err := sql.Open("postgres", databaseURL)
+if err != nil {
+log.Fatal("Unable to initialize database:", err)
+}
+defer db.Close()
+
+if err := db.Ping(); err != nil {
+log.Fatal("Unable to connect to PostgreSQL:", err)
+}
+
+fmt.Println("PostgreSQL connection successful!")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+PostgreSQL connection successful!
+```
+
+The application initializes the database handle, checks connectivity, and closes the handle when the program exits.
+
+### Why PingContext Is Better for Production
+
+The `Ping` method does not accept a context.
+
+For applications where database operations must have deadlines, prefer `PingContext`.
+
+```go
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+if err := db.PingContext(ctx); err != nil {
+log.Fatal(err)
+}
+```
+
+This prevents the connection check from waiting indefinitely.
+
+You should use context-aware operations consistently in applications that need cancellation and timeout control.
+
+---
+
+## 7. Configuring Connection Pool Settings
+
+After creating the database handle, configure its connection pool.
+
+Go's `database/sql` package manages reusable connections through `sql.DB`.
+
+You can configure the pool using four important methods.
+
+### SetMaxOpenConns
+
+Defines the maximum number of open connections.
+
+```go
+db.SetMaxOpenConns(25)
+```
+
+This includes connections currently being used and connections sitting idle in the pool.
+
+### SetMaxIdleConns
+
+Defines how many connections can remain idle.
+
+```go
+db.SetMaxIdleConns(10)
+```
+
+Idle connections can be reused by future queries.
+
+### SetConnMaxLifetime
+
+Defines the maximum lifetime of a connection.
+
+```go
+db.SetConnMaxLifetime(5 * time.Minute)
+```
+
+After this duration, a connection becomes eligible for replacement.
+
+### SetConnMaxIdleTime
+
+Defines how long an unused connection can remain idle.
+
+```go
+db.SetConnMaxIdleTime(2 * time.Minute)
+```
+
+This helps remove connections that are no longer needed.
+
+### Understanding Pool Configuration
+
+A typical starting configuration might be:
+
+```go
+db.SetMaxOpenConns(25)
+db.SetMaxIdleConns(10)
+db.SetConnMaxLifetime(5 * time.Minute)
+db.SetConnMaxIdleTime(2 * time.Minute)
+```
+
+These are example values, not universal production settings.
+
+The correct configuration depends on your application traffic, database resources, hosting limits, and number of application instances.
+
+For example, if five application instances each allow 25 open connections, they can collectively request up to 125 database connections.
+
+Always consider the database server's connection limit when configuring application pools.
+
+---
+
+## 8. Retrying Database Connections at Startup
+
+Sometimes PostgreSQL takes longer to become available than your Go application.
+
+This is common when using Docker Compose, cloud database services, or applications that start several services simultaneously.
+
+If your application tries to connect before PostgreSQL is ready, the initial connection check may fail.
+
+One solution is to retry the connection check for a limited period.
+
+### Understanding Retry Logic
+
+A retry mechanism generally follows these steps:
+
+1. Attempt to connect to the database.
+2. Check whether the operation succeeded.
+3. If successful, continue application startup.
+4. If unsuccessful, wait briefly.
+5. Try again until the maximum startup duration is reached.
+6. Return a clear error if the database remains unavailable.
+
+Retries should be limited. An application should not continue waiting forever when its required database is unavailable.
+
+### Implementing Startup Retries
+
+**File: `retry.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+"time"
+)
+
+func waitForDatabase(
+ctx context.Context,
+db *sql.DB,
+) error {
+ticker := time.NewTicker(2 * time.Second)
+defer ticker.Stop()
+
+for {
+err := db.PingContext(ctx)
+if err == nil {
+return nil
+}
+
+if ctx.Err() != nil {
+return fmt.Errorf(
+"database unavailable after retries: %w",
+err,
+)
+}
+
+select {
+case <-ctx.Done():
+return fmt.Errorf(
+"database startup timeout: %w",
+ctx.Err(),
+)
+
+case <-ticker.C:
+}
+}
+}
+```
+
+This function checks the database immediately and then retries at two-second intervals.
+
+The context determines how long the retry process is allowed to continue.
+
+Use it during application startup:
+
+```go
+ctx, cancel := context.WithTimeout(
+context.Background(),
+30*time.Second,
+)
+defer cancel()
+
+if err := waitForDatabase(ctx, db); err != nil {
+log.Fatal(err)
+}
+```
+
+If PostgreSQL becomes available within the allowed duration, startup continues.
+
+Otherwise, the application exits with an error.
+
+For production systems, you can add exponential backoff and jitter when many application instances might retry simultaneously.
+
+---
+
+## 9. Building a Reusable openDB Helper
+
+Database initialization should not be repeated throughout your application.
+
+Instead, create one reusable function that:
+
+- Reads the connection string.
+- Validates the configuration.
+- Opens the database handle.
+- Configures the connection pool.
+- Verifies database connectivity.
+- Retries startup connection failures.
+- Returns a clear error when initialization fails.
+
+This makes your application easier to maintain and test.
+
+### Designing openDB
+
+A useful function signature is:
+
+```go
+func openDB(ctx context.Context) (*sql.DB, error)
+```
+
+It accepts a context so that startup can be canceled or limited by a deadline.
+
+It returns a database handle on success or a descriptive error on failure.
+
+### Complete Implementation
+
+**File: `database.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"errors"
+"fmt"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func openDB(ctx context.Context) (*sql.DB, error) {
+databaseURL, exists := os.LookupEnv("DATABASE_URL")
+
+if !exists || databaseURL == "" {
+return nil, errors.New(
+"DATABASE_URL environment variable is required",
+)
+}
+
+db, err := sql.Open("postgres", databaseURL)
+if err != nil {
+return nil, fmt.Errorf(
+"initialize PostgreSQL: %w",
+err,
+)
+}
+
+db.SetMaxOpenConns(25)
+db.SetMaxIdleConns(10)
+db.SetConnMaxLifetime(5 * time.Minute)
+db.SetConnMaxIdleTime(2 * time.Minute)
+
+if err := waitForDatabase(ctx, db); err != nil {
+db.Close()
+
+return nil, fmt.Errorf(
+"connect to PostgreSQL: %w",
+err,
+)
+}
+
+return db, nil
+}
+```
+
+This function uses the retry helper from the previous section.
+
+Notice that the database handle is closed if connectivity verification fails. This prevents leaking resources during unsuccessful initialization.
+
+### Using openDB in main
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"log"
+"time"
+)
+
+func main() {
+ctx, cancel := context.WithTimeout(
+context.Background(),
+30*time.Second,
+)
+defer cancel()
+
+db, err := openDB(ctx)
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+fmt.Println("Application database initialized!")
+
+// Start the application here.
+}
+```
+
+Run:
+
+```bash
+export DATABASE_URL="postgres://appuser:secret123@localhost:5432/shop?sslmode=disable"
+
+go run .
+```
+
+Expected output:
+
+```text
+Application database initialized!
+```
+
+If PostgreSQL is unavailable, the application retries until the startup deadline expires and then exits with a descriptive error.
+
+### Why This Design Is Useful
+
+A reusable database initialization function keeps infrastructure code separate from application business logic.
+
+Your HTTP server, services, and repositories can all receive the same database handle.
+
+For example:
+
+```go
+type Application struct {
+DB *sql.DB
+}
+```
+
+You can initialize your application with:
+
+```go
+app := &Application{
+DB: db,
+}
+```
+
+This approach makes it easier to organize larger Go applications as they grow.
+
+---
+
+## 10. Common Mistakes
+
+### 1. Using the PostgreSQL Superuser in Your Application
+
+Connecting with the default `postgres` superuser gives your application unnecessarily powerful permissions.
+
+Create a dedicated application role with only the permissions it requires.
+
+### 2. Hardcoding Database Credentials
+
+Avoid putting passwords directly into Go source files or committing real `.env` files.
+
+Read credentials from environment variables or a secure secrets manager.
+
+### 3. Assuming sql.Open Verifies Connectivity
+
+A successful `sql.Open` call only initializes the database handle.
+
+Use `PingContext` to verify that PostgreSQL is reachable.
+
+### 4. Forgetting to Register the Driver
+
+The `database/sql` package does not include a PostgreSQL driver.
+
+Install an external driver and register it using a blank import.
+
+### 5. Using Incorrect sslmode Settings
+
+Using `sslmode=disable` with a remote production database can expose database traffic without encryption.
+
+Use the TLS configuration recommended by your provider and verify certificates where appropriate.
+
+### 6. Creating Multiple Database Handles Unnecessarily
+
+Creating a new `sql.DB` for every query or HTTP request creates unnecessary connection pools.
+
+Initialize one shared handle and reuse it across application components.
+
+### 7. Ignoring Database Startup Failures
+
+Starting an application before its required database is available can cause immediate failures.
+
+Use bounded startup retries and return a clear error when the database cannot be reached.
+
+### 8. Configuring Too Many Connections
+
+A large connection pool can exhaust PostgreSQL's available connections.
+
+Consider the combined connection limits of all application instances before increasing pool settings.
+
+### 9. Forgetting to Close the Database Handle
+
+Use `defer db.Close()` after successful initialization.
+
+This releases the database handle's resources when the application shuts down.
+
+---
+
+## 11. Practice Exercises
+
+Complete these exercises to understand how to configure and initialize PostgreSQL connections independently.
+
+### Exercise 1: Configure PostgreSQL
+
+Set up PostgreSQL locally or with Docker.
+
+Complete the following tasks:
+
+1. Start a PostgreSQL server.
+2. Create a database named `practice`.
+3. Create a dedicated user named `practice_user`.
+4. Assign ownership of the database to that user.
+5. Construct a valid PostgreSQL connection string.
+6. Store the connection string in `DATABASE_URL`.
+
+**Expected skills:** PostgreSQL installation, database creation, user management, and connection strings.
+
+### Exercise 2: Create a Database Connection
+
+Create a Go program that:
+
+1. Imports `database/sql`.
+2. Registers the PostgreSQL driver using a blank import.
+3. Reads `DATABASE_URL`.
+4. Opens a database handle.
+5. Configures maximum open and idle connections.
+6. Verifies connectivity using `PingContext`.
+7. Prints a success message.
+
+**Expected skills:** Driver registration, environment variables, connection pooling, and context handling.
+
+### Exercise 3: Build a Reusable Database Helper
+
+Create an `openDB` function that:
+
+1. Accepts a context.
+2. Validates `DATABASE_URL`.
+3. Initializes a PostgreSQL database handle.
+4. Configures all four connection pool settings.
+5. Retries connectivity checks at startup.
+6. Closes the handle if initialization fails.
+7. Returns a descriptive error when PostgreSQL is unavailable.
+
+Use this function from `main.go`.
+
+**Expected skills:** Reusable infrastructure functions, error wrapping, startup retries, and resource management.
+
+### Solutions
+
+#### Solution 1: Configure PostgreSQL
+
+Open PostgreSQL:
+
+```bash
+sudo -u postgres psql
+```
+
+Create the user and database:
+
+```sql
+CREATE USER practice_user WITH PASSWORD 'practice123';
+
+CREATE DATABASE practice OWNER practice_user;
+```
+
+Exit:
+
+```sql
+\q
+```
+
+Set the connection string:
+
+```bash
+export DATABASE_URL="postgres://practice_user:practice123@localhost:5432/practice?sslmode=disable"
+```
+
+Test the connection:
+
+```bash
+psql "$DATABASE_URL"
+```
+
+Expected output:
+
+```text
+practice=>
+```
+
+#### Solution 2: Create a Database Connection
+
+**File: `solution-2.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+"log"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+databaseURL := os.Getenv("DATABASE_URL")
+
+if databaseURL == "" {
+log.Fatal("DATABASE_URL is required")
+}
+
+db, err := sql.Open("postgres", databaseURL)
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+db.SetMaxOpenConns(20)
+db.SetMaxIdleConns(5)
+db.SetConnMaxLifetime(5 * time.Minute)
+db.SetConnMaxIdleTime(2 * time.Minute)
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+if err := db.PingContext(ctx); err != nil {
+log.Fatal("Database connection failed:", err)
+}
+
+fmt.Println("PostgreSQL connected successfully!")
+}
+```
+
+Run:
+
+```bash
+go run solution-2.go
+```
+
+Expected output:
+
+```text
+PostgreSQL connected successfully!
+```
+
+#### Solution 3: Reusable Database Helper
+
+**File: `database.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"errors"
+"fmt"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func openDB(ctx context.Context) (*sql.DB, error) {
+databaseURL, exists := os.LookupEnv("DATABASE_URL")
+
+if !exists || databaseURL == "" {
+return nil, errors.New("DATABASE_URL is required")
+}
+
+db, err := sql.Open("postgres", databaseURL)
+if err != nil {
+return nil, fmt.Errorf("open database: %w", err)
+}
+
+db.SetMaxOpenConns(20)
+db.SetMaxIdleConns(5)
+db.SetConnMaxLifetime(5 * time.Minute)
+db.SetConnMaxIdleTime(2 * time.Minute)
+
+ticker := time.NewTicker(time.Second)
+defer ticker.Stop()
+
+for {
+if err := db.PingContext(ctx); err == nil {
+return db, nil
+} else if ctx.Err() != nil {
+db.Close()
+
+return nil, fmt.Errorf(
+"database connection failed: %w",
+ctx.Err(),
+)
+}
+
+select {
+case <-ctx.Done():
+db.Close()
+
+return nil, fmt.Errorf(
+"database startup canceled: %w",
+ctx.Err(),
+)
+
+case <-ticker.C:
+}
+}
+}
+```
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"log"
+"time"
+)
+
+func main() {
+ctx, cancel := context.WithTimeout(
+context.Background(),
+20*time.Second,
+)
+defer cancel()
+
+db, err := openDB(ctx)
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+fmt.Println("Database initialized successfully!")
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Database initialized successfully!
+```
+
+This solution uses a one-second retry interval and a maximum startup duration of 20 seconds.
+
+---
+
+## Summary
+
+- PostgreSQL can run locally or inside a Docker container.
+- Create a dedicated database user instead of using the PostgreSQL superuser in application code.
+- A PostgreSQL database can be created and assigned to an application role using SQL commands.
+- Connection strings contain the database host, port, name, username, password, and optional connection parameters.
+- The `sslmode` parameter controls PostgreSQL TLS behavior and certificate verification.
+- Use environment variables such as `DATABASE_URL` to manage database configuration securely.
+- The external package `github.com/lib/pq` registers a PostgreSQL driver for Go's `database/sql` package.
+- `sql.Open` initializes a database handle, while `PingContext` verifies database connectivity.
+- Connection pool settings control open connections, idle connections, connection lifetime, and idle time.
+- Startup retries help applications handle databases that are temporarily unavailable.
+- A reusable `openDB` helper centralizes configuration, connection verification, and error handling.
+- Always close the database handle when the application shuts down and when initialization fails.
+
+**Next lesson:** Executing Queries — learn how to perform INSERT, SELECT, UPDATE, and DELETE operations in Go, retrieve generated IDs, and build reusable database query functions using PostgreSQL.

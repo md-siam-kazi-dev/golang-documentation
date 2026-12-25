@@ -1,36 +1,1253 @@
 ---
 title: "Indexes"
-description: "Learn about indexes in Go."
 order: 10
 section: "Go - Database Programming"
-slug: "indexes"
+description: "Learn how PostgreSQL indexes improve query performance and how to create, inspect, and use them effectively in Go applications."
 ---
 
-## Overview
+Imagine a library with thousands of books. Without a catalog, finding one particular book means checking every shelf until you find it. A database without a suitable index can face a similar problem: it may need to examine many rows to find the records a query needs.
 
-Indexes fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+An index is an additional data structure that helps PostgreSQL locate rows more efficiently. It can make searches, filtering, joins, and sorting faster, but indexes also consume storage and add work whenever data changes. In this lesson, you will learn how to create useful indexes, understand query plans, and inspect index usage in PostgreSQL from a Go application.
 
-## Key Concepts
+---
 
-- Understand the core idea behind indexes.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is a Database Index?
 
-## Example
+A database index is a separate data structure that stores selected column values along with references to the corresponding table rows. PostgreSQL can use this structure to locate matching rows without scanning the entire table.
+
+For example, imagine a users table containing one million records. If you frequently search for a user by email, PostgreSQL may otherwise need to inspect many rows to find a match.
+
+```sql
+SELECT id, name, email
+FROM users
+WHERE email = 'siam@example.com';
+```
+
+An index on email can help PostgreSQL locate the matching record directly.
+
+### How a B-tree Index Works
+
+PostgreSQL uses B-tree indexes by default when you create an ordinary index without specifying an index type.
+
+A B-tree is a balanced search tree that keeps indexed values in an organized structure. Instead of checking every value, PostgreSQL can navigate through the tree to narrow down where the requested value is located.
+
+Think of looking up a word in a dictionary. You do not read every word from the beginning. You repeatedly open sections closer to the word you need.
+
+A B-tree index supports common operations such as:
+
+- Equality searches using `=`.
+- Range searches using `>`, `<`, `>=`, and `<=`.
+- Range conditions using `BETWEEN`.
+- Sorting with compatible `ORDER BY` operations.
+- Prefix-like comparisons where the operator and collation support index usage.
+
+For example:
+
+```sql
+SELECT *
+FROM products
+WHERE price >= 100 AND price <= 500;
+```
+
+An index on price may help PostgreSQL locate rows within that range.
+
+### Indexes Do Not Replace Tables
+
+An index is not a replacement for the original table. PostgreSQL still stores the actual row data in the table, while the index stores information that helps locate those rows.
+
+An index also does not guarantee that every query becomes faster. PostgreSQL chooses a query plan based on the query, available indexes, table statistics, and estimated costs.
+
+---
+
+## 2. Creating an Index
+
+Use the `CREATE INDEX` statement to create an index on one or more table columns.
+
+Consider this table:
+
+**File: `create-table.sql`**
+
+```sql
+CREATE TABLE users (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(255) NOT NULL,
+    age INT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+The primary key automatically creates a unique B-tree index. You do not need to create another ordinary index on id for the same purpose.
+
+Now create an index on email.
+
+**File: `create-index.sql`**
+
+```sql
+CREATE INDEX idx_users_email
+ON users (email);
+```
+
+The name `idx_users_email` is a naming convention, not a PostgreSQL requirement. It communicates that this index belongs to the users table and indexes the email column.
+
+Run the SQL file with psql:
+
+```bash
+psql -U postgres -d appdb -f create-table.sql
+psql -U postgres -d appdb -f create-index.sql
+```
+
+Expected output:
+
+```text
+CREATE TABLE
+CREATE INDEX
+```
+
+### Searching with an Indexed Column
+
+After creating the index, you can run the same query:
+
+```sql
+SELECT id, name, email
+FROM users
+WHERE email = 'siam@example.com';
+```
+
+PostgreSQL may use `idx_users_email` to locate the matching row.
+
+However, an index is not always the cheapest plan. If the table contains only a few rows, or the query returns a large portion of the table, PostgreSQL may choose a sequential scan instead.
+
+### Creating an Index Without Blocking Writes
+
+For large production tables, creating an index can affect normal database operations. PostgreSQL supports `CREATE INDEX CONCURRENTLY`, which allows ordinary inserts, updates, and deletes to continue while the index is built.
+
+```sql
+CREATE INDEX CONCURRENTLY idx_users_created_at
+ON users (created_at);
+```
+
+Important points:
+
+- `CREATE INDEX CONCURRENTLY` cannot run inside a transaction block.
+- It takes longer and performs additional work compared with a regular index build.
+- If the operation fails, PostgreSQL may leave an invalid index that needs investigation and cleanup.
+
+For small development tables, ordinary `CREATE INDEX` is usually sufficient.
+
+---
+
+## 3. Unique Indexes
+
+A unique index ensures that no two rows have the same indexed value or combination of indexed values.
+
+For example, email addresses are often required to be unique.
+
+```sql
+CREATE UNIQUE INDEX idx_users_email_unique
+ON users (email);
+```
+
+Now PostgreSQL rejects duplicate email values.
+
+```sql
+INSERT INTO users (name, email)
+VALUES ('Siam', 'siam@example.com');
+
+INSERT INTO users (name, email)
+VALUES ('Another User', 'siam@example.com');
+```
+
+If the first insert succeeds, the second insert fails because the email already exists.
+
+Expected error:
+
+```text
+ERROR: duplicate key value violates unique constraint
+```
+
+### Unique Constraints and Unique Indexes
+
+For business rules such as unique email addresses, you will often use a `UNIQUE` constraint:
+
+```sql
+ALTER TABLE users
+ADD CONSTRAINT users_email_unique UNIQUE (email);
+```
+
+PostgreSQL automatically creates a unique index to enforce that constraint.
+
+The distinction is mainly about intent:
+
+- A `UNIQUE` constraint expresses a data-integrity rule.
+- A unique index provides an index-level uniqueness guarantee and can also support queries.
+
+Prefer a unique constraint when uniqueness is part of your table's business rules.
+
+### Handling Existing Duplicates
+
+PostgreSQL cannot create a unique index if existing rows violate the uniqueness requirement.
+
+Check for duplicate emails before creating one:
+
+```sql
+SELECT email, COUNT(*)
+FROM users
+GROUP BY email
+HAVING COUNT(*) > 1;
+```
+
+If this query returns rows, resolve the duplicates before adding the unique constraint or index.
+
+### NULL Values in Unique Indexes
+
+By default, PostgreSQL treats NULL values as distinct in unique indexes. This means multiple rows can contain NULL in a nullable unique column.
+
+If you want NULL values to be treated as equal, PostgreSQL supports `NULLS NOT DISTINCT`:
+
+```sql
+CREATE UNIQUE INDEX idx_users_optional_code
+ON users (optional_code)
+NULLS NOT DISTINCT;
+```
+
+Use this only when the data model requires that behavior.
+
+---
+
+## 4. Composite Indexes
+
+A composite index, also called a multicolumn index, stores index entries based on more than one column.
+
+Suppose an application frequently retrieves a user's orders sorted by creation time.
+
+```sql
+SELECT id, total, created_at
+FROM orders
+WHERE user_id = 10
+ORDER BY created_at DESC;
+```
+
+You can create a composite index:
+
+```sql
+CREATE INDEX idx_orders_user_created
+ON orders (user_id, created_at DESC);
+```
+
+This index is designed around the query's filtering and sorting pattern.
+
+### Column Order Matters
+
+The order of columns in a composite B-tree index matters.
+
+For an index on:
+
+```sql
+CREATE INDEX idx_orders_user_created
+ON orders (user_id, created_at DESC);
+```
+
+PostgreSQL can efficiently use the leading `user_id` column and can also use both columns together.
+
+It is generally most useful for queries such as:
+
+```sql
+SELECT *
+FROM orders
+WHERE user_id = 10;
+```
+
+```sql
+SELECT *
+FROM orders
+WHERE user_id = 10
+ORDER BY created_at DESC;
+```
+
+A query filtering only by `created_at` may not benefit as much from this index because `created_at` is not the leading column.
+
+This is commonly called the leftmost-prefix principle. PostgreSQL's modern B-tree planner can sometimes use skip scans for certain multicolumn indexes, but you should not design an index assuming that a later column will always be as effective as the first.
+
+### Choosing Column Order
+
+When designing a composite index, consider:
+
+- Which columns appear in equality conditions?
+- Which columns appear in range conditions?
+- Which columns are used for sorting?
+- Which query patterns occur frequently?
+- How selective are the columns?
+
+A common starting point is to put equality-filtered columns before range-filtered columns, followed by columns needed for sorting.
+
+However, the best order depends on actual query patterns. Test the index with realistic data and inspect the execution plan.
+
+### Composite Unique Indexes
+
+You can also enforce uniqueness across a combination of columns.
+
+Imagine a product table where each seller can have a unique product SKU, but different sellers may use the same SKU.
+
+```sql
+CREATE UNIQUE INDEX idx_products_seller_sku
+ON products (seller_id, sku);
+```
+
+This prevents duplicate combinations of `seller_id` and `sku`, while allowing the same SKU for different sellers.
+
+---
+
+## 5. Partial Indexes
+
+A partial index contains entries only for rows that satisfy a specified condition.
+
+This is useful when an application frequently queries a small subset of a large table.
+
+For example, imagine an orders table with millions of records, but the application frequently retrieves only pending orders.
+
+```sql
+CREATE INDEX idx_orders_pending
+ON orders (created_at DESC)
+WHERE status = 'pending';
+```
+
+The index includes only rows where status is pending.
+
+You can query those records:
+
+```sql
+SELECT id, user_id, created_at
+FROM orders
+WHERE status = 'pending'
+ORDER BY created_at DESC;
+```
+
+PostgreSQL may use the partial index because the query condition matches its predicate.
+
+### Why Use a Partial Index?
+
+Partial indexes can offer several benefits:
+
+- Smaller index size.
+- Less maintenance for rows that do not satisfy the condition.
+- Faster searches for frequently queried subsets.
+- Reduced storage compared with indexing every row.
+
+However, the query must contain a condition that PostgreSQL can recognize as compatible with the index predicate.
+
+For example, a query that searches for every order cannot use this partial index to locate all records.
+
+Use partial indexes when a specific subset of rows is queried frequently and the index can meaningfully reduce the amount of data PostgreSQL needs to search.
+
+---
+
+## 6. Indexing Foreign Keys
+
+PostgreSQL automatically creates an index for a primary key or a unique constraint. However, it does not automatically create an index on the referencing side of a foreign key.
+
+Consider these tables:
+
+```sql
+CREATE TABLE users (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(100) NOT NULL
+);
+
+CREATE TABLE orders (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id BIGINT NOT NULL REFERENCES users(id),
+    total NUMERIC(10, 2) NOT NULL
+);
+```
+
+The `users.id` column has an index because it is a primary key. The `orders.user_id` column does not automatically receive an index just because it references `users.id`.
+
+Create one when your queries or relationship operations need it:
+
+```sql
+CREATE INDEX idx_orders_user_id
+ON orders (user_id);
+```
+
+### Why Index Foreign Keys?
+
+Applications commonly retrieve all orders belonging to a user:
+
+```sql
+SELECT *
+FROM orders
+WHERE user_id = 10;
+```
+
+An index on `orders.user_id` can make this query faster.
+
+It can also help PostgreSQL check referencing rows when a parent record is deleted or its referenced key is updated. Without a suitable index, PostgreSQL may need to scan the child table to find matching records.
+
+### Do All Foreign Keys Need Indexes?
+
+Not necessarily.
+
+Consider these questions:
+
+- Is the child table large?
+- Do queries frequently filter or join using the foreign key?
+- Are parent rows frequently deleted or updated?
+- Would the index provide enough benefit to justify its storage and write cost?
+
+For a large child table with frequent relationship lookups, indexing the foreign key is often useful. For a tiny table with very few changes, an additional index may not be necessary.
+
+---
+
+## 7. Indexing WHERE and ORDER BY Columns
+
+The most useful indexes often come from examining the queries your application runs frequently.
+
+Consider an application that lists a user's recent orders:
+
+```sql
+SELECT id, total, created_at
+FROM orders
+WHERE user_id = 10
+ORDER BY created_at DESC
+LIMIT 20;
+```
+
+A suitable index is:
+
+```sql
+CREATE INDEX idx_orders_user_created
+ON orders (user_id, created_at DESC);
+```
+
+The index supports filtering by `user_id` and retrieving matching entries in the requested order.
+
+### Indexing WHERE Conditions
+
+Consider a product search:
+
+```sql
+SELECT id, name, price
+FROM products
+WHERE category_id = 5;
+```
+
+An index on `category_id` may help:
+
+```sql
+CREATE INDEX idx_products_category
+ON products (category_id);
+```
+
+However, if almost every product belongs to the same category, PostgreSQL may decide that scanning the table is cheaper.
+
+An index is most valuable when it helps narrow down the rows that need to be retrieved.
+
+### Indexing ORDER BY
+
+Consider a query that displays the newest users:
+
+```sql
+SELECT id, name, created_at
+FROM users
+ORDER BY created_at DESC
+LIMIT 20;
+```
+
+An index can support this ordering:
+
+```sql
+CREATE INDEX idx_users_created_at
+ON users (created_at DESC);
+```
+
+PostgreSQL B-tree indexes can be scanned in forward or backward order. Therefore, an ascending B-tree index can also support a simple descending sort by scanning backward.
+
+Explicit direction becomes more important when an index contains multiple columns with different sort directions.
+
+### Do Not Index Every Column
+
+An index should exist because it supports an actual workload, not simply because a column appears in a query.
+
+For example, indexing a column that is rarely filtered, sorted, or joined may provide little benefit. It still consumes disk space and adds maintenance work.
+
+---
+
+## 8. Understanding EXPLAIN
+
+`EXPLAIN` shows the execution plan PostgreSQL expects to use for a query.
+
+It helps you understand how PostgreSQL plans to retrieve and process data, including whether it expects to use an index.
+
+Run:
+
+```sql
+EXPLAIN
+SELECT *
+FROM orders
+WHERE user_id = 10;
+```
+
+Example output:
+
+```text
+Bitmap Heap Scan on orders
+  Recheck Cond: (user_id = 10)
+  -> Bitmap Index Scan on idx_orders_user_id
+       Index Cond: (user_id = 10)
+```
+
+This example shows a bitmap index scan followed by a heap scan. PostgreSQL first finds matching row locations using the index, then retrieves the corresponding table rows.
+
+The exact plan depends on your data, statistics, PostgreSQL version, and configuration. Your output may be different.
+
+### Common Scan Types
+
+You will frequently encounter these plan nodes:
+
+#### Sequential Scan
+
+```text
+Seq Scan on orders
+```
+
+PostgreSQL reads the table's rows directly. This is not automatically a problem. A sequential scan can be the best option for small tables or queries that return a large percentage of the table.
+
+#### Index Scan
+
+```text
+Index Scan using idx_orders_user_id on orders
+```
+
+PostgreSQL uses an index to locate matching rows and fetches the required table data.
+
+#### Index Only Scan
+
+```text
+Index Only Scan using idx_orders_user_id on orders
+```
+
+PostgreSQL can sometimes retrieve the required values directly from the index without visiting the table for every row. This depends on the selected columns and visibility information maintained by PostgreSQL.
+
+#### Bitmap Index Scan
+
+```text
+Bitmap Index Scan on idx_orders_user_id
+```
+
+PostgreSQL collects matching row locations into a bitmap. It may then use a bitmap heap scan to retrieve rows more efficiently, especially when multiple matching rows are scattered throughout the table.
+
+### Understanding Plan Costs
+
+An execution plan may contain information such as:
+
+```text
+Index Scan using idx_orders_user_id on orders
+  (cost=0.42..8.44 rows=5 width=32)
+```
+
+Important values include:
+
+- `cost`: estimated startup and total execution costs in planner units, not milliseconds.
+- `rows`: estimated number of rows returned by the plan node.
+- `width`: estimated average row size in bytes.
+
+The cost helps PostgreSQL compare different possible plans. It is not a direct measurement of real execution time.
+
+---
+
+## 9. Using EXPLAIN ANALYZE
+
+`EXPLAIN` shows an estimated execution plan. `EXPLAIN ANALYZE` actually executes the query and reports measured execution information.
+
+Example:
+
+```sql
+EXPLAIN ANALYZE
+SELECT *
+FROM orders
+WHERE user_id = 10;
+```
+
+Example output:
+
+```text
+Index Scan using idx_orders_user_id on orders
+  (cost=0.42..8.44 rows=5 width=32)
+  (actual time=0.025..0.031 rows=5 loops=1)
+Planning Time: 0.120 ms
+Execution Time: 0.050 ms
+```
+
+The values above are illustrative. Actual results depend on the database and environment.
+
+### Important EXPLAIN ANALYZE Fields
+
+#### Estimated Rows
+
+The `rows` value in the cost section represents PostgreSQL's estimated number of rows.
+
+#### Actual Rows
+
+The actual `rows` value represents how many rows the node returned during execution.
+
+A large difference between estimated and actual rows may indicate that PostgreSQL's statistics do not accurately describe the data distribution.
+
+#### Actual Time
+
+The actual time values are measured in milliseconds. They show when the node started producing rows and when it finished producing them.
+
+#### Loops
+
+The `loops` value tells you how many times the plan node executed. A node executed many times can contribute significant total work.
+
+#### Planning Time
+
+The time PostgreSQL spent generating the execution plan.
+
+#### Execution Time
+
+The time spent executing the query, excluding planning time.
+
+### Comparing Index and Sequential Scans
+
+You can compare plans by running the same query before and after adding an index.
+
+```sql
+EXPLAIN ANALYZE
+SELECT *
+FROM orders
+WHERE user_id = 10;
+```
+
+Before an index, you might see:
+
+```text
+Seq Scan on orders
+```
+
+After creating an index, you might see:
+
+```text
+Index Scan using idx_orders_user_id on orders
+```
+
+These are possible outcomes, not guaranteed results. If the table is small or the query matches many rows, PostgreSQL may continue to prefer a sequential scan.
+
+### Be Careful with EXPLAIN ANALYZE
+
+`EXPLAIN ANALYZE` executes the statement being explained.
+
+For a `SELECT`, this means the query actually runs and reads data. For an `UPDATE`, `DELETE`, or `INSERT`, the data modification actually happens.
+
+For data-changing statements, you can use a transaction and roll it back:
+
+```sql
+BEGIN;
+
+EXPLAIN ANALYZE
+UPDATE orders
+SET status = 'processed'
+WHERE status = 'pending';
+
+ROLLBACK;
+```
+
+This helps prevent the tested changes from being committed. However, the statement still executes and can acquire locks, generate work, and have other side effects. Use caution in production.
+
+---
+
+## 10. Checking Index Usage in PostgreSQL
+
+PostgreSQL provides system catalogs and statistics views that help you inspect existing indexes and their usage.
+
+### Listing Indexes on a Table
+
+Use `pg_indexes` to see index definitions:
+
+```sql
+SELECT
+    indexname,
+    indexdef
+FROM pg_indexes
+WHERE tablename = 'orders';
+```
+
+Example output:
+
+```text
+       indexname          |                         indexdef
+--------------------------+------------------------------------------------
+ orders_pkey              | CREATE UNIQUE INDEX orders_pkey ...
+ idx_orders_user_id       | CREATE INDEX idx_orders_user_id ...
+ idx_orders_user_created  | CREATE INDEX idx_orders_user_created ...
+```
+
+The exact output depends on your table and index names.
+
+### Checking Index Statistics
+
+PostgreSQL provides `pg_stat_user_indexes` to show index activity:
+
+```sql
+SELECT
+    schemaname,
+    relname AS table_name,
+    indexrelname AS index_name,
+    idx_scan,
+    idx_tup_read,
+    idx_tup_fetch
+FROM pg_stat_user_indexes
+WHERE relname = 'orders'
+ORDER BY idx_scan DESC;
+```
+
+Important columns:
+
+- `idx_scan`: number of index scans initiated.
+- `idx_tup_read`: number of index entries returned by index scans.
+- `idx_tup_fetch`: number of live table rows fetched by simple index scans.
+
+These counters help you understand whether indexes are being used. Bitmap scans and other execution patterns can affect how these statistics are interpreted, so do not treat them as a complete record of every row access.
+
+### Finding Potentially Unused Indexes
+
+You can look for indexes with no recorded scans:
+
+```sql
+SELECT
+    schemaname,
+    relname AS table_name,
+    indexrelname AS index_name,
+    idx_scan
+FROM pg_stat_user_indexes
+WHERE idx_scan = 0
+ORDER BY relname, indexrelname;
+```
+
+An index with zero recorded scans may be a candidate for investigation, but do not immediately delete it.
+
+It may be new, rarely used, required by a unique constraint, or needed for a query that has not run since statistics were reset. Check the application's workload and index purpose before removing anything.
+
+### Checking Table Statistics
+
+PostgreSQL also provides table-level statistics:
+
+```sql
+SELECT
+    relname AS table_name,
+    seq_scan,
+    seq_tup_read,
+    idx_scan,
+    idx_tup_fetch
+FROM pg_stat_user_tables
+WHERE relname = 'orders';
+```
+
+These values help you understand how frequently PostgreSQL scans the table and retrieves rows through indexes.
+
+Statistics are cumulative since the relevant statistics were initialized or reset. They are not necessarily representative of the entire lifetime of a database.
+
+---
+
+## 11. Using Indexes from a Go Application
+
+Creating an index is a database operation. Your Go code does not need a special indexing API to benefit from it.
+
+When Go executes a query against an indexed column, PostgreSQL's query planner decides whether to use the available index.
+
+For this example, we will use PostgreSQL with the external driver `github.com/lib/pq`.
+
+Install the driver:
+
+```bash
+go mod init index-demo
+go get github.com/lib/pq
+```
+
+Assume the database already contains an orders table and an index on `user_id`.
+
+### Querying Indexed Data
+
+**File: `main.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+type Order struct {
+	ID        int64
+	UserID    int64
+	Total     float64
+	CreatedAt time.Time
+}
 
 func main() {
-	fmt.Println("Hello from Indexes")
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	if err := db.PingContext(ctx); err != nil {
+		log.Fatal(err)
+	}
+
+	userID := int64(10)
+
+	rows, err := db.QueryContext(ctx, `
+		SELECT id, user_id, total, created_at
+		FROM orders
+		WHERE user_id = $1
+		ORDER BY created_at DESC
+		LIMIT 20
+	`, userID)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer rows.Close()
+
+	var orders []Order
+
+	for rows.Next() {
+		var order Order
+
+		err := rows.Scan(
+			&order.ID,
+			&order.UserID,
+			&order.Total,
+			&order.CreatedAt,
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		orders = append(orders, order)
+	}
+
+	if err := rows.Err(); err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Printf("Found %d orders\n", len(orders))
+
+	for _, order := range orders {
+		fmt.Printf(
+			"Order ID: %d, User ID: %d, Total: %.2f\n",
+			order.ID,
+			order.UserID,
+			order.Total,
+		)
+	}
 }
 ```
 
-## Next Steps
+Replace the connection string with your PostgreSQL credentials.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying indexes to a small project.
+Run the program:
+
+```bash
+go run main.go
+```
+
+Example output:
+
+```text
+Found 2 orders
+Order ID: 105, User ID: 10, Total: 250.00
+Order ID: 98, User ID: 10, Total: 120.00
+```
+
+The output depends on the records in your database.
+
+### Why Does This Code Benefit from an Index?
+
+The query filters by `user_id` and sorts by `created_at`.
+
+A composite index can support both operations:
+
+```sql
+CREATE INDEX idx_orders_user_created
+ON orders (user_id, created_at DESC);
+```
+
+The Go application does not explicitly select this index. PostgreSQL automatically evaluates the available indexes and chooses an execution plan.
+
+This separation is important: Go handles application logic and query execution, while PostgreSQL handles index selection and query optimization.
+
+### Inspecting a Query Plan from Go
+
+You can also execute `EXPLAIN` through `database/sql`.
+
+**File: `explain.go`**
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	if err := db.PingContext(ctx); err != nil {
+		log.Fatal(err)
+	}
+
+	rows, err := db.QueryContext(ctx, `
+		EXPLAIN
+		SELECT id, user_id, total
+		FROM orders
+		WHERE user_id = $1
+	`, 10)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var planLine string
+
+		if err := rows.Scan(&planLine); err != nil {
+			log.Fatal(err)
+		}
+
+		fmt.Println(planLine)
+	}
+
+	if err := rows.Err(); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+Run it:
+
+```bash
+go run explain.go
+```
+
+Example output:
+
+```text
+Index Scan using idx_orders_user_id on orders
+  Index Cond: (user_id = 10)
+```
+
+Your output may show a different plan depending on your database.
+
+This example uses `EXPLAIN`, not `EXPLAIN ANALYZE`, so it displays the estimated plan without executing the underlying `SELECT`.
+
+---
+
+## 12. When Indexes Help and When They Hurt
+
+Indexes improve some operations, but they are not free.
+
+Understanding their benefits and costs helps you avoid creating unnecessary indexes.
+
+### When Indexes Help
+
+Indexes are especially useful when:
+
+- A table contains many rows.
+- Queries frequently filter by a selective column.
+- Queries join large tables using indexed columns.
+- Queries frequently retrieve records in a particular order.
+- Applications frequently search for unique values.
+- A composite index matches a common filtering and sorting pattern.
+
+For example:
+
+```sql
+SELECT *
+FROM users
+WHERE email = 'siam@example.com';
+```
+
+A unique index on email is a useful choice for this kind of lookup.
+
+### When Indexes Hurt
+
+Every index requires storage and maintenance.
+
+When you insert a new row, PostgreSQL may need to update several indexes. When you update an indexed column, the corresponding index entries may also need maintenance. Deletes and other changes can also create index-related work.
+
+Too many indexes can cause:
+
+- Slower inserts.
+- Slower updates.
+- Slower deletes.
+- Increased disk usage.
+- More maintenance work.
+- More complex query planning.
+
+For example, imagine a table with ten indexes. Inserting one row may require updating the table and maintaining multiple index structures.
+
+That extra work can reduce write performance.
+
+### A Practical Balance
+
+Do not try to maximize the number of indexes. Instead, identify the queries that matter most, inspect their execution plans, and add indexes only when there is a measurable benefit.
+
+After adding an index, compare query performance under realistic conditions. Also consider how frequently the affected table receives inserts, updates, and deletes.
+
+A useful index strategy balances read performance, write performance, storage, and maintenance.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Creating an Index on Every Column
+
+An index on every column may look like a way to make every query faster, but it creates unnecessary storage and write overhead.
+
+Create indexes based on actual query patterns and performance measurements.
+
+### 2. Assuming PostgreSQL Always Uses an Index
+
+PostgreSQL may choose a sequential scan when it estimates that reading the table directly is cheaper.
+
+Check the execution plan instead of assuming that creating an index guarantees its use.
+
+### 3. Ignoring Composite Index Column Order
+
+An index on `(user_id, created_at)` is not equivalent to an index on `(created_at, user_id)`.
+
+Design composite indexes around the filtering, sorting, and joining patterns of your application.
+
+### 4. Forgetting to Index Frequently Queried Foreign Keys
+
+A foreign key does not automatically create an index on the referencing column.
+
+If your application frequently retrieves child records by their foreign key, consider creating a suitable index.
+
+### 5. Using EXPLAIN ANALYZE Without Understanding It
+
+`EXPLAIN ANALYZE` executes the query. Running it on an `UPDATE` or `DELETE` can actually modify data.
+
+Understand the statement before analyzing it, and use a transaction with rollback when testing data-changing statements.
+
+### 6. Removing Indexes Based Only on Zero Scans
+
+An index with zero recorded scans is not necessarily useless.
+
+It may support a constraint, serve an infrequent query, or have been created recently. Investigate its purpose and workload before removing it.
+
+### 7. Forgetting the Cost of Write Operations
+
+An index may make a read query faster while slowing down frequent inserts and updates.
+
+Measure both read and write performance before deciding whether an index is worthwhile.
+
+### 8. Creating a Unique Index Before Checking Existing Data
+
+If duplicate values already exist, PostgreSQL cannot create the unique index.
+
+Check for duplicates and resolve data-quality problems before enforcing uniqueness.
+
+---
+
+## 14. Practice Exercises
+
+### Exercise 1: Create a Basic Index
+
+You have a products table:
+
+```sql
+CREATE TABLE products (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(150) NOT NULL,
+    category_id BIGINT NOT NULL,
+    price NUMERIC(10, 2) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+Your application frequently searches products by `category_id`.
+
+Tasks:
+
+- Create an index on `category_id`.
+- Write a query that retrieves products from category 5.
+- Use `EXPLAIN` to inspect the query plan.
+- Explain why PostgreSQL might still choose a sequential scan.
+
+### Exercise 2: Design a Composite Index
+
+Your application frequently retrieves a user's newest orders.
+
+The query is:
+
+```sql
+SELECT id, total, created_at
+FROM orders
+WHERE user_id = 25
+ORDER BY created_at DESC
+LIMIT 10;
+```
+
+Tasks:
+
+- Create a composite index for this query.
+- Explain why `user_id` comes before `created_at`.
+- Run `EXPLAIN ANALYZE` and inspect the plan.
+- Explain why the same index may be less useful for a query filtering only by `created_at`.
+
+### Exercise 3: Inspect Index Usage
+
+Your PostgreSQL database contains an orders table with several indexes.
+
+Tasks:
+
+- List all indexes on the table using `pg_indexes`.
+- Retrieve index statistics from `pg_stat_user_indexes`.
+- Find indexes with zero recorded scans.
+- Explain why you should investigate an unused index before dropping it.
+
+### Solutions
+
+#### Solution 1: Create a Basic Index
+
+Create the index:
+
+```sql
+CREATE INDEX idx_products_category_id
+ON products (category_id);
+```
+
+Retrieve products:
+
+```sql
+SELECT id, name, price
+FROM products
+WHERE category_id = 5;
+```
+
+Inspect the query:
+
+```sql
+EXPLAIN
+SELECT id, name, price
+FROM products
+WHERE category_id = 5;
+```
+
+PostgreSQL may use the index if it estimates that doing so is cheaper than scanning the table. If the table is small or most products belong to category 5, a sequential scan may be more efficient.
+
+#### Solution 2: Design a Composite Index
+
+Create the composite index:
+
+```sql
+CREATE INDEX idx_orders_user_created
+ON orders (user_id, created_at DESC);
+```
+
+The query filters by `user_id` and sorts by `created_at`. Putting `user_id` first supports finding the relevant user's orders, while the second column supports the requested ordering.
+
+Inspect the actual plan:
+
+```sql
+EXPLAIN ANALYZE
+SELECT id, total, created_at
+FROM orders
+WHERE user_id = 25
+ORDER BY created_at DESC
+LIMIT 10;
+```
+
+The index may be less useful for filtering only by `created_at` because that column is not the leading column in the index.
+
+#### Solution 3: Inspect Index Usage
+
+List indexes:
+
+```sql
+SELECT
+    indexname,
+    indexdef
+FROM pg_indexes
+WHERE tablename = 'orders';
+```
+
+Check usage statistics:
+
+```sql
+SELECT
+    indexrelname AS index_name,
+    idx_scan,
+    idx_tup_read,
+    idx_tup_fetch
+FROM pg_stat_user_indexes
+WHERE relname = 'orders'
+ORDER BY idx_scan DESC;
+```
+
+Find indexes with no recorded scans:
+
+```sql
+SELECT
+    indexrelname AS index_name,
+    idx_scan
+FROM pg_stat_user_indexes
+WHERE relname = 'orders'
+  AND idx_scan = 0;
+```
+
+An index with zero recorded scans may still support a unique constraint or an infrequent query. Review its purpose, constraints, and workload history before removing it.
+
+---
+
+## Summary
+
+- A database index is a data structure that helps PostgreSQL locate rows without scanning an entire table.
+- PostgreSQL uses B-tree indexes by default for ordinary `CREATE INDEX` operations.
+- Use `CREATE INDEX` to create indexes and `CREATE UNIQUE INDEX` to enforce uniqueness at the index level.
+- Use a `UNIQUE` constraint when uniqueness is part of the table's data-integrity rules.
+- Composite indexes contain multiple columns, and their column order affects which queries they support efficiently.
+- Partial indexes contain entries only for rows matching a specified condition.
+- PostgreSQL does not automatically index foreign key columns on the referencing side.
+- Index frequently queried `WHERE`, `JOIN`, and `ORDER BY` columns when measurements justify it.
+- Use `EXPLAIN` to inspect estimated execution plans and `EXPLAIN ANALYZE` to inspect actual execution behavior.
+- Use `pg_indexes`, `pg_stat_user_indexes`, and `pg_stat_user_tables` to investigate index definitions and usage.
+- Go applications benefit from PostgreSQL indexes automatically; PostgreSQL's query planner decides when to use them.
+- Indexes improve some reads but add storage, maintenance, and write costs. Create them based on real application workloads rather than indexing every column.

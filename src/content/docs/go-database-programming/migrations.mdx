@@ -1,38 +1,1267 @@
 ---
 title: "Migrations"
-description: "Learn about migrations in Go."
 order: 11
 section: "Go - Database Programming"
-slug: "migrations"
+description: "Learn how to manage PostgreSQL schema changes safely using versioned migrations in Go applications."
 ---
 
-Migrations is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine building an application whose database structure changes over time. Today, your users table may contain only a name and email. Next month, you might need a phone number, and later you may need a new index or an entirely new table.
 
-## Overview
+Changing the database manually on every developer's machine is like giving everyone a different instruction manual. Some developers may forget a change, production may have a different schema, and deploying new application code can become risky.
 
-Migrations fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Database migrations solve this problem by recording schema changes as ordered, version-controlled files. Every environment can apply the same changes in the same order, making database structure easier to reproduce, review, and maintain.
 
-## Key Concepts
+---
 
-- Understand the core idea behind migrations.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Are Database Migrations?
 
-## Example
+A database migration is a version-controlled change to a database schema or its structure.
+
+Common migration operations include:
+
+- Creating a table.
+- Adding, changing, or removing a column.
+- Creating or dropping an index.
+- Adding constraints.
+- Changing relationships between tables.
+- Moving or transforming existing data.
+
+Instead of manually changing the database, you write migration files containing SQL statements. A migration tool applies those files and records which versions have already been executed.
+
+### Why Migrations Matter
+
+Imagine three environments:
+
+- Your local development database.
+- Your testing or staging database.
+- Your production database.
+
+Without migrations, you might manually create a column in one environment but forget to create it in another. The application could work locally and fail after deployment.
+
+Migrations provide several advantages:
+
+- **Consistency:** Environments can apply the same schema changes.
+- **History:** You can see how the database structure evolved.
+- **Collaboration:** Developers share migration files through Git.
+- **Automation:** Deployment pipelines can apply migrations.
+- **Recovery planning:** Reversible migrations can help undo certain schema changes.
+
+Migrations do not automatically make every database change reversible or safe. You still need to design changes carefully, especially when production data is involved.
+
+---
+
+## 2. Up and Down Migration Files
+
+A migration commonly has two directions:
+
+- **Up:** Applies a database change.
+- **Down:** Reverses that change when reversal is safe and possible.
+
+For example, suppose you want to add a phone column to your users table.
+
+A migration tool such as `golang-migrate` uses numbered filenames.
+
+```text
+migrations/
+    000001_create_users_table.up.sql
+    000001_create_users_table.down.sql
+    000002_add_phone_to_users.up.sql
+    000002_add_phone_to_users.down.sql
+```
+
+The number identifies the migration version. The filename describes what the migration does.
+
+### Example: Create a Users Table
+
+**File: `migrations/000001_create_users_table.up.sql`**
+
+```sql
+CREATE TABLE users (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+This migration creates a users table.
+
+**File: `migrations/000001_create_users_table.down.sql`**
+
+```sql
+DROP TABLE users;
+```
+
+This reverses the table creation by removing the table.
+
+### Example: Add a Column
+
+**File: `migrations/000002_add_phone_to_users.up.sql`**
+
+```sql
+ALTER TABLE users
+ADD COLUMN phone VARCHAR(30);
+```
+
+**File: `migrations/000002_add_phone_to_users.down.sql`**
+
+```sql
+ALTER TABLE users
+DROP COLUMN phone;
+```
+
+The up migration adds the column, while the down migration removes it.
+
+### Important: Down Does Not Mean Data Recovery
+
+Suppose you add a column, populate it with customer phone numbers, and later run the down migration.
+
+```sql
+ALTER TABLE users
+DROP COLUMN phone;
+```
+
+The phone numbers stored in that column are lost.
+
+A down migration reverses a schema operation, but it cannot always restore deleted or transformed data. Treat destructive rollback operations carefully.
+
+---
+
+## 3. Migration Version Tracking
+
+A migration tool needs to know which migrations have already been applied.
+
+For example, imagine your database has these migration files:
+
+```text
+000001_create_users_table.up.sql
+000002_add_phone_to_users.up.sql
+000003_create_orders_table.up.sql
+```
+
+If the first two migrations have already run, the tool should apply only the third migration.
+
+Migration tools maintain a version tracking table for this purpose.
+
+A simplified tracking table might look like this:
+
+**File: `migration-tracking-example.sql`**
+
+```sql
+CREATE TABLE schema_migrations (
+    version BIGINT NOT NULL,
+    dirty BOOLEAN NOT NULL
+);
+```
+
+Example contents:
+
+| version | dirty |
+|---|---|
+| 2 | false |
+
+This indicates that the database is at migration version 2 and is not marked as dirty.
+
+The dirty flag indicates that a migration failed or was interrupted in a way that requires manual investigation.
+
+The actual tracking table structure depends on the migration tool. You should let the tool manage its own tracking table rather than manually creating or editing it.
+
+### What Happens During Migration?
+
+A migration tool generally performs these steps:
+
+1. Reads the current database version.
+2. Finds the next migration file.
+3. Executes the migration.
+4. Updates the stored migration version.
+5. Continues until all requested migrations are applied.
+
+If a migration fails, the database may require manual recovery before further migrations can run.
+
+A migration tool's tracking table is not a replacement for database backups. It records migration state, not a complete history of every data change.
+
+---
+
+## 4. Installing golang-migrate
+
+For this lesson, we will use `golang-migrate`, an external migration tool for Go applications.
+
+It supports multiple database systems and migration sources. We will use its PostgreSQL driver and filesystem migration files.
+
+Official project: golang-migrate on GitHub
+
+### Install the CLI
+
+Install the migration command with Go:
+
+```bash
+go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
+```
+
+Make sure your Go binary directory is available in your PATH.
+
+Check the installation:
+
+```bash
+migrate -version
+```
+
+Example output:
+
+```text
+v4.x.x
+```
+
+The exact version depends on the release installed.
+
+### Create a Project Structure
+
+A simple project might look like this:
+
+```text
+go-api/
+├── migrations/
+│   ├── 000001_create_users_table.up.sql
+│   ├── 000001_create_users_table.down.sql
+│   ├── 000002_add_phone_to_users.up.sql
+│   └── 000002_add_phone_to_users.down.sql
+├── main.go
+├── go.mod
+└── go.sum
+```
+
+The migrations directory contains versioned SQL files. Your Go application contains the application logic, while the CLI manages schema changes.
+
+### Configure the Database URL
+
+For local development, you might use:
+
+```bash
+export DATABASE_URL="postgres://postgres:password@localhost:5432/appdb?sslmode=disable"
+```
+
+For production, use a securely managed environment variable or secret manager. Do not commit database passwords or connection strings containing credentials to Git.
+
+---
+
+## 5. Running Migrations with the CLI
+
+The `migrate` command provides several operations for managing migration versions.
+
+### Apply All Up Migrations
+
+Run:
+
+```bash
+migrate -path ./migrations -database "$DATABASE_URL" up
+```
+
+The tool applies pending migrations in version order.
+
+Example output:
+
+```text
+1/u create_users_table
+2/u add_phone_to_users
+```
+
+The exact output depends on the migration tool version and database state.
+
+### Check the Current Version
+
+Run:
+
+```bash
+migrate -path ./migrations -database "$DATABASE_URL" version
+```
+
+Example output:
+
+```text
+2
+```
+
+This means the database has reached migration version 2.
+
+### Roll Back One Migration
+
+Run:
+
+```bash
+migrate -path ./migrations -database "$DATABASE_URL" down 1
+```
+
+This runs the down migration for the latest applied version.
+
+Example output:
+
+```text
+2/d add_phone_to_users
+```
+
+The database should now be at the previous migration version.
+
+### Move to a Specific Version
+
+You can also migrate to a specific version:
+
+```bash
+migrate -path ./migrations -database "$DATABASE_URL" goto 1
+```
+
+This applies up or down migrations as needed to reach version 1.
+
+Use version-changing commands carefully in production. Moving backward can remove columns, tables, or data.
+
+### Force a Version
+
+The CLI also provides a `force` command:
+
+```bash
+migrate -path ./migrations -database "$DATABASE_URL" force 2
+```
+
+This changes the recorded migration version without executing the corresponding migration SQL.
+
+It is primarily a recovery tool for situations where the tracking state must be reconciled manually. It does not repair the database schema.
+
+Never use `force` simply to make a failed migration appear successful. First inspect the actual database structure and determine which operations completed.
+
+---
+
+## 6. Writing Safe Migrations
+
+A migration that works on an empty development database may still cause problems in production.
+
+Production databases can contain millions of rows, active connections, and application processes running at the same time. A migration should account for existing data, locks, query performance, and application compatibility.
+
+### Adding a Nullable Column
+
+Adding a nullable column is often a straightforward schema change.
+
+**File: `migrations/000003_add_bio_to_users.up.sql`**
+
+```sql
+ALTER TABLE users
+ADD COLUMN bio TEXT;
+```
+
+Existing rows can have NULL in the new column.
+
+**File: `migrations/000003_add_bio_to_users.down.sql`**
+
+```sql
+ALTER TABLE users
+DROP COLUMN bio;
+```
+
+This is usually safer than immediately adding a required column with no plan for existing records.
+
+### Adding a NOT NULL Column
+
+Suppose you need a required status column.
+
+A direct migration might be:
+
+```sql
+ALTER TABLE users
+ADD COLUMN status VARCHAR(20) NOT NULL DEFAULT 'active';
+```
+
+PostgreSQL can optimize adding a column with a constant default in modern versions. However, adding a column with constraints or defaults can still require locks, and the operational impact depends on the PostgreSQL version and table workload.
+
+For a large production table, consider a staged approach:
+
+1. Add the column as nullable.
+2. Deploy application code that writes a value for new records.
+3. Backfill existing records in manageable batches.
+4. Verify that no rows remain NULL.
+5. Add the NOT NULL constraint.
+
+This approach gives the application and database time to transition safely.
+
+### Example: Backfilling Existing Rows
+
+**File: `migrations/000004_backfill_user_status.sql`**
+
+```sql
+UPDATE users
+SET status = 'active'
+WHERE status IS NULL;
+```
+
+For a small table, one update may be acceptable. For a very large production table, use a controlled batch process instead of updating every row in one large transaction.
+
+After the backfill, verify the data:
+
+```sql
+SELECT COUNT(*)
+FROM users
+WHERE status IS NULL;
+```
+
+Expected output:
+
+```text
+ count
+-------
+     0
+```
+
+Only after verifying the data should you enforce the constraint:
+
+```sql
+ALTER TABLE users
+ALTER COLUMN status SET NOT NULL;
+```
+
+A production rollout may split these operations into separate migrations and application deployments.
+
+### Creating an Index Safely
+
+Creating an index on a large PostgreSQL table can interfere with normal database activity.
+
+A regular index creation:
+
+```sql
+CREATE INDEX idx_users_created_at
+ON users (created_at);
+```
+
+can acquire locks that block certain operations while the index is being built.
+
+PostgreSQL supports `CREATE INDEX CONCURRENTLY`:
+
+```sql
+CREATE INDEX CONCURRENTLY idx_users_created_at
+ON users (created_at);
+```
+
+This allows ordinary inserts, updates, and deletes to continue while PostgreSQL builds the index.
+
+Important details:
+
+- Concurrent index creation takes longer than a regular index build.
+- It performs additional work and has operational overhead.
+- It cannot run inside a transaction block.
+- A failed concurrent build can leave an invalid index that needs investigation.
+
+This matters when choosing a migration tool and configuring how it executes SQL files. Verify the tool's transaction behavior before putting `CREATE INDEX CONCURRENTLY` into a migration.
+
+With `golang-migrate`, test the migration against your PostgreSQL version and the exact tool version you deploy. Do not assume every migration tool handles transaction boundaries in the same way.
+
+If an invalid index remains after a failed concurrent build, inspect it:
+
+```sql
+SELECT
+    indexrelid::regclass AS index_name,
+    indisvalid
+FROM pg_index
+WHERE NOT indisvalid;
+```
+
+After confirming the affected index, remove it if appropriate:
+
+```sql
+DROP INDEX CONCURRENTLY IF EXISTS idx_users_created_at;
+```
+
+Then investigate the failure before attempting the migration again.
+
+---
+
+## 7. Running Migrations from Go
+
+There are two common approaches to migration execution:
+
+- Run migrations using a dedicated CLI tool.
+- Run migrations programmatically from Go.
+
+Both approaches can work, but they serve different operational needs.
+
+### Why Use a CLI Tool?
+
+A dedicated migration CLI keeps schema management separate from application startup.
+
+For example, your deployment pipeline can run:
+
+```bash
+migrate -path ./migrations -database "$DATABASE_URL" up
+```
+
+Then it can deploy the new application version.
+
+This provides several advantages:
+
+- Migrations run as an explicit deployment step.
+- Application instances do not compete to modify the schema.
+- Migration failures can stop deployment before new application code starts.
+- Developers can inspect and run migrations independently.
+- Database changes can be reviewed separately from application startup.
+
+For most production services, this is a good default.
+
+### Why Not Run Migrations in Every Application Instance?
+
+Imagine your API has five instances running behind a load balancer.
+
+If every instance tries to run migrations during startup, multiple processes may attempt schema changes simultaneously. Even when the migration tool provides locking or coordination, this creates unnecessary deployment complexity.
+
+Other risks include:
+
+- Application startup depends on schema-changing operations.
+- A migration failure may prevent an instance from starting.
+- Different instances may start at different times.
+- Long-running migrations can delay service availability.
+- Application restarts can unexpectedly trigger database changes.
+
+A single controlled migration step is easier to reason about.
+
+### Connecting to PostgreSQL from Go
+
+Your application should still verify that the database is reachable when it starts.
+
+**File: `main.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"context"
+	"database/sql"
+	"log"
+	"net/http"
+	"os"
+	"time"
+
+	_ "github.com/lib/pq"
+)
 
 func main() {
-	fmt.Println("Hello from Migrations")
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		log.Fatal("DATABASE_URL is required")
+	}
+
+	db, err := sql.Open("postgres", databaseURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	if err := db.PingContext(ctx); err != nil {
+		log.Fatal("database connection failed:", err)
+	}
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+	})
+
+	log.Println("Server listening on :8080")
+
+	if err := http.ListenAndServe(":8080", mux); err != nil {
+		log.Fatal(err)
+	}
 }
 ```
 
-## Next Steps
+Install the PostgreSQL driver:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying migrations to a small project.
+```bash
+go mod init go-api
+go get github.com/lib/pq
+```
+
+Set the database URL and run:
+
+```bash
+export DATABASE_URL="postgres://postgres:password@localhost:5432/appdb?sslmode=disable"
+go run main.go
+```
+
+Expected output:
+
+```text
+Server listening on :8080
+```
+
+This application checks database connectivity but does not run migrations. The deployment process is responsible for applying migrations before the new application version starts.
+
+---
+
+## 8. A Small Hand-Rolled Migration Runner
+
+For learning purposes, you can build a simple migration runner using Go's standard library and `database/sql`.
+
+A hand-rolled runner can teach you how migration tracking works, but it is not a replacement for a mature migration tool in production.
+
+A production-quality runner needs to consider locking, concurrent deployments, dirty states, transaction boundaries, checksums, file ordering, partial failures, and recovery.
+
+For this example, we will use a deliberately small runner that:
+
+1. Creates a migration tracking table.
+2. Checks whether a migration has already run.
+3. Executes one SQL migration.
+4. Records the migration version.
+
+This example is intended for a controlled development database and a single runner process.
+
+### Create the Migration
+
+**File: `migrations/001_create_products.sql`**
+
+```sql
+CREATE TABLE products (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(150) NOT NULL,
+    price NUMERIC(10, 2) NOT NULL
+);
+```
+
+### Build the Runner
+
+**File: `runner/main.go`**
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"os"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+func main() {
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		log.Fatal("DATABASE_URL is required")
+	}
+
+	db, err := sql.Open("postgres", databaseURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		15*time.Second,
+	)
+	defer cancel()
+
+	if err := db.PingContext(ctx); err != nil {
+		log.Fatal(err)
+	}
+
+	_, err = db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version BIGINT PRIMARY KEY,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	const version = int64(1)
+
+	var exists bool
+
+	err = db.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM schema_migrations
+			WHERE version = $1
+		)
+	`, version).Scan(&exists)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if exists {
+		fmt.Println("Migration already applied")
+		return
+	}
+
+	migrationSQL, err := os.ReadFile(
+		"migrations/001_create_products.sql",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, string(migrationSQL)); err != nil {
+		log.Fatal(err)
+	}
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO schema_migrations (version)
+		VALUES ($1)
+	`, version)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("Migration applied successfully")
+}
+```
+
+This runner uses the external `github.com/lib/pq` PostgreSQL driver. The file-reading, environment-variable, and migration execution logic otherwise uses the Go standard library.
+
+Install the driver from the project root:
+
+```bash
+go mod init migration-runner
+go get github.com/lib/pq
+```
+
+Run the program from the project root so the relative migration file path resolves:
+
+```bash
+export DATABASE_URL="postgres://postgres:password@localhost:5432/appdb?sslmode=disable"
+go run ./runner
+```
+
+Expected output on the first run:
+
+```text
+Migration applied successfully
+```
+
+Run it again:
+
+```bash
+go run ./runner
+```
+
+Expected output:
+
+```text
+Migration already applied
+```
+
+### Understanding the Transaction
+
+The runner begins a transaction before executing the migration.
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+```
+
+It then executes the SQL and records the version in the same transaction.
+
+```go
+_, err = tx.ExecContext(ctx, string(migrationSQL))
+```
+
+```go
+_, err = tx.ExecContext(ctx, `
+    INSERT INTO schema_migrations (version)
+    VALUES ($1)
+`, version)
+```
+
+If the SQL execution or version insertion fails, the transaction is rolled back. This prevents the tracking table from recording a migration that did not successfully complete.
+
+### Limitations of This Runner
+
+This example is intentionally small. It does not provide:
+
+- Up and down migration discovery.
+- Automatic migration ordering.
+- Dirty-state tracking.
+- Checksums for detecting edited migration files.
+- Concurrency protection between multiple runner processes.
+- Migration locking.
+- Safe handling of statements that cannot run inside a transaction.
+- A recovery mechanism for partially completed operations.
+
+Do not use this implementation as-is for production deployments. Use a mature tool such as `golang-migrate` when you need reliable migration management.
+
+---
+
+## 9. Rollback Strategies
+
+A rollback is an attempt to return a database to an earlier state.
+
+Migration tools can run down migrations, but production rollback planning requires more than knowing how to execute a down file.
+
+### Schema Rollback
+
+Suppose a migration adds a column:
+
+```sql
+ALTER TABLE users
+ADD COLUMN bio TEXT;
+```
+
+Its down migration removes it:
+
+```sql
+ALTER TABLE users
+DROP COLUMN bio;
+```
+
+This is a simple schema rollback, but any data stored in `bio` will be lost.
+
+Before running a down migration, determine whether the affected data is important and whether it has been backed up or migrated elsewhere.
+
+### Application Rollback
+
+Sometimes the safest response to a failed deployment is to roll back the application code without rolling back the database.
+
+For example:
+
+1. Deploy a new application version.
+2. Discover a bug.
+3. Restore the previous application version.
+4. Keep the compatible database schema.
+5. Fix the bug and deploy again.
+
+This works when the database change is backward-compatible with the previous application version.
+
+### Expand-and-Contract Strategy
+
+For important production changes, consider an expand-and-contract approach.
+
+Suppose you want to rename a column from `name` to `full_name`.
+
+Renaming it immediately may break older application instances that still query `name`.
+
+A safer process is:
+
+#### Step 1: Expand
+
+Add the new column while keeping the old one.
+
+```sql
+ALTER TABLE users
+ADD COLUMN full_name VARCHAR(150);
+```
+
+#### Step 2: Deploy Compatible Application Code
+
+Update the application to understand both columns. During the transition, write the appropriate values to both columns or use a controlled backfill process.
+
+#### Step 3: Backfill Existing Data
+
+```sql
+UPDATE users
+SET full_name = name
+WHERE full_name IS NULL;
+```
+
+For a large table, perform the backfill in batches.
+
+#### Step 4: Switch Reads
+
+Deploy application code that reads from `full_name` while maintaining compatibility with the old column if older instances may still run.
+
+#### Step 5: Contract
+
+After confirming that no running application version depends on `name`, remove the old column in a later migration.
+
+```sql
+ALTER TABLE users
+DROP COLUMN name;
+```
+
+This strategy reduces the risk of deploying application code that expects a database structure that does not yet exist.
+
+### Rollback Is Not Always the Best Recovery
+
+In production, a forward fix can be safer than reversing a migration.
+
+For example, if a migration transformed customer data, reversing it may not restore the original values. A new migration that repairs the affected data may be more appropriate.
+
+Always consider:
+
+- Whether the application can run with the current schema.
+- Whether data has been changed or deleted.
+- Whether the migration is reversible.
+- Whether a backup or point-in-time recovery is available.
+- Whether a forward migration is safer.
+
+---
+
+## 10. Migration Discipline in Teams and Production
+
+Migrations become especially important when several developers work on the same application.
+
+A shared migration process prevents different environments from gradually developing incompatible database structures.
+
+### Keep Migration Files in Git
+
+Migration files should be committed alongside the application code.
+
+A developer should not make a schema change manually and expect everyone else to reproduce it from memory.
+
+A typical workflow is:
+
+1. Create a new migration.
+2. Write the up and down SQL files.
+3. Test the migration locally.
+4. Review the SQL in a pull request.
+5. Merge the migration into the shared branch.
+6. Apply it to staging.
+7. Verify the application and database behavior.
+8. Apply it to production through a controlled deployment process.
+
+### Never Edit an Applied Migration
+
+Once a migration has been applied to a shared environment, treat its contents as immutable.
+
+Suppose version `000002` has already run in production. If you change its SQL afterward, production and a newly created database may end up with different schemas despite having the same recorded migration version.
+
+Instead, create a new migration:
+
+```text
+000001_create_users_table.up.sql
+000001_create_users_table.down.sql
+000002_add_phone_to_users.up.sql
+000002_add_phone_to_users.down.sql
+000003_fix_user_phone_constraint.up.sql
+000003_fix_user_phone_constraint.down.sql
+```
+
+This preserves the history of schema changes.
+
+### Avoid Conflicting Migration Versions
+
+When multiple developers create migrations at the same time, they may accidentally choose the same version number.
+
+For example:
+
+```text
+000005_add_user_status.up.sql
+000005_create_products_table.up.sql
+```
+
+This creates a conflict because both files claim the same migration version.
+
+Coordinate migration creation and resolve version conflicts before merging. The final migration sequence must have unique, ordered versions.
+
+### Test Migrations Before Production
+
+A migration should be tested against a database that resembles production.
+
+Check:
+
+- Whether the up migration succeeds.
+- Whether the down migration behaves as expected.
+- Whether existing data is preserved.
+- Whether constraints accept the existing records.
+- Whether indexes are built successfully.
+- Whether the migration creates unacceptable locks.
+- Whether the new application version works with the resulting schema.
+
+Testing only against an empty database is not enough. Production often contains data patterns that development databases do not.
+
+### Back Up Before Risky Changes
+
+Before a destructive or high-impact migration, ensure an appropriate backup or recovery strategy exists.
+
+A backup is useful only if it can actually be restored. Periodically test restoration procedures and understand the recovery options provided by your PostgreSQL hosting environment.
+
+### Run Migrations as a Controlled Deployment Step
+
+A production deployment pipeline might follow this sequence:
+
+```text
+1. Build application
+2. Run automated tests
+3. Apply database migrations
+4. Verify migration success
+5. Deploy application instances
+6. Run health checks
+```
+
+For backward-compatible changes, this order can work well.
+
+For more complex expand-and-contract changes, multiple application deployments and migrations may be needed.
+
+Do not let every API instance independently apply production migrations during startup. Use a controlled process with appropriate permissions and migration coordination.
+
+### Use Separate Database Permissions
+
+The application normally needs permission to read and modify application data. It does not necessarily need permission to create or drop tables.
+
+Consider using separate database roles:
+
+- **Migration role:** Has the permissions required for schema changes.
+- **Application role:** Has only the permissions needed by the running application.
+
+This reduces the impact of an application vulnerability or accidental schema-changing query.
+
+---
+
+## 11. Common Mistakes
+
+### 1. Making Manual Schema Changes Without a Migration
+
+Manually adding a column in development but forgetting to create a migration causes environments to become inconsistent.
+
+Record every shared schema change in version-controlled migration files.
+
+### 2. Editing an Already Applied Migration
+
+Changing an old migration does not automatically update databases where it has already run.
+
+Create a new migration to make additional changes instead of rewriting applied history.
+
+### 3. Assuming Every Down Migration Is Safe
+
+Dropping a column or table can permanently remove data.
+
+Review the consequences of every rollback and maintain a suitable recovery plan.
+
+### 4. Running Migrations from Every Application Instance
+
+Multiple application instances may attempt to change the schema at the same time.
+
+Use a single controlled migration step during deployment.
+
+### 5. Ignoring Existing Data
+
+Adding a required column can fail or require a costly operation when existing rows do not have valid values.
+
+Plan how to populate existing records before enforcing new constraints.
+
+### 6. Using CREATE INDEX CONCURRENTLY Inside a Transaction
+
+PostgreSQL does not allow `CREATE INDEX CONCURRENTLY` inside a transaction block.
+
+Check your migration tool's transaction behavior and configure the migration accordingly.
+
+### 7. Using Force Without Inspecting the Database
+
+The `force` command changes migration tracking state; it does not execute missing SQL or repair a failed migration.
+
+Inspect the schema, determine what actually completed, and reconcile the database before changing the recorded version.
+
+### 8. Testing Only on Empty Databases
+
+A migration may succeed on an empty table but fail when production contains duplicate values, NULL values, or millions of records.
+
+Test against realistic data and table sizes whenever possible.
+
+---
+
+## 12. Practice Exercises
+
+### Exercise 1: Create Your First Migration
+
+You are building a Go application with a PostgreSQL database.
+
+Create two migration files:
+
+```text
+000001_create_categories.up.sql
+000001_create_categories.down.sql
+```
+
+The categories table should contain:
+
+- `id`: generated primary key.
+- `name`: required text with a maximum length of 100 characters.
+- `created_at`: timestamp with a default value.
+
+Tasks:
+
+- Write the up migration.
+- Write the down migration.
+- Run the migration using `golang-migrate`.
+- Check the migration version.
+- Roll back one migration and verify that the table is removed.
+
+### Exercise 2: Safely Add a Required Column
+
+Your existing users table contains thousands of records.
+
+You need to add a required `status` column with the default value `active`.
+
+Tasks:
+
+- Explain why immediately adding a required column can be risky.
+- Write a migration that adds the column as nullable.
+- Write SQL to backfill existing records.
+- Verify that no NULL values remain.
+- Write SQL to enforce the NOT NULL constraint.
+
+### Exercise 3: Plan a Production Migration
+
+Your application has multiple running instances. You need to add an index to a large orders table on the `created_at` column.
+
+Tasks:
+
+- Explain why a regular index build may interfere with database activity.
+- Write the SQL using `CREATE INDEX CONCURRENTLY`.
+- Explain why the statement cannot run inside a transaction block.
+- Describe how you would run this migration safely during deployment.
+- Explain what you would investigate if the concurrent index build failed.
+
+### Solutions
+
+#### Solution 1: Create Your First Migration
+
+**File: `migrations/000001_create_categories.up.sql`**
+
+```sql
+CREATE TABLE categories (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+**File: `migrations/000001_create_categories.down.sql`**
+
+```sql
+DROP TABLE categories;
+```
+
+Apply the migration:
+
+```bash
+migrate -path ./migrations -database "$DATABASE_URL" up
+```
+
+Check the version:
+
+```bash
+migrate -path ./migrations -database "$DATABASE_URL" version
+```
+
+Expected version:
+
+```text
+1
+```
+
+Roll back:
+
+```bash
+migrate -path ./migrations -database "$DATABASE_URL" down 1
+```
+
+Verify the table is gone:
+
+```sql
+SELECT to_regclass('public.categories');
+```
+
+Expected output:
+
+```text
+ to_regclass
+-------------
+```
+
+#### Solution 2: Safely Add a Required Column
+
+First, add the column as nullable.
+
+```sql
+ALTER TABLE users
+ADD COLUMN status VARCHAR(20);
+```
+
+Backfill existing rows:
+
+```sql
+UPDATE users
+SET status = 'active'
+WHERE status IS NULL;
+```
+
+Check for remaining NULL values:
+
+```sql
+SELECT COUNT(*)
+FROM users
+WHERE status IS NULL;
+```
+
+After confirming that the count is zero, enforce the constraint:
+
+```sql
+ALTER TABLE users
+ALTER COLUMN status SET NOT NULL;
+```
+
+For a large production table, perform the backfill in controlled batches and monitor database load. Also update the application so new records always receive a valid status.
+
+#### Solution 3: Plan a Production Migration
+
+Use a concurrent index build:
+
+```sql
+CREATE INDEX CONCURRENTLY idx_orders_created_at
+ON orders (created_at);
+```
+
+A regular index build can block certain database operations while the index is being created. Concurrent index creation allows ordinary inserts, updates, and deletes to continue during the build, although it takes longer and has additional overhead.
+
+PostgreSQL does not permit this statement inside a transaction block. Verify that the migration tool executes it outside an explicit transaction.
+
+A safe deployment process should:
+
+- Test the migration against a production-like database.
+- Run it as a controlled deployment step.
+- Monitor database activity and migration progress.
+- Check whether the resulting index is valid.
+- Confirm that application queries can use the index.
+
+If the build fails, inspect PostgreSQL logs and the index's validity state:
+
+```sql
+SELECT
+    indexrelid::regclass AS index_name,
+    indisvalid
+FROM pg_index
+WHERE indexrelid = 'idx_orders_created_at'::regclass;
+```
+
+If the index is invalid, investigate the cause and remove or rebuild it as appropriate before retrying.
+
+---
+
+## Summary
+
+- Database migrations are version-controlled changes to database schemas and data.
+- Up migrations apply changes, while down migrations attempt to reverse them.
+- Migration tools track applied versions so databases can apply pending changes in order.
+- `golang-migrate` is an external migration tool that supports PostgreSQL and versioned SQL files.
+- Use the CLI to apply migrations through a controlled deployment process rather than running them independently from every application instance.
+- Use Go's `database/sql` to connect to PostgreSQL and verify database availability.
+- A hand-rolled migration runner can demonstrate version tracking, but production systems need locking, recovery, and other safeguards.
+- Design migrations around existing data, database locks, application compatibility, and table size.
+- `CREATE INDEX CONCURRENTLY` allows ordinary writes during index creation but cannot run inside a transaction block.
+- A down migration does not guarantee that deleted or transformed data can be recovered.
+- Use expand-and-contract for production schema changes that must remain compatible with multiple application versions.
+- Keep migration files in Git, never edit migrations already applied to shared environments, and test changes before deployment.
+- Use backups, controlled deployment steps, and separate migration permissions to reduce production risk.

@@ -1,38 +1,1481 @@
 ---
 title: "ORM Concepts"
-description: "Learn about orm concepts in Go."
 order: 13
 section: "Go - Database Programming"
-slug: "orm-concepts"
+description: "Learn how Object-Relational Mapping connects Go structs to relational database tables and how to use ORM tools such as GORM."
 ---
 
-ORM Concepts is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine managing a library with thousands of books. You could manually write instructions every time you want to add a book, find one, update its details, or remove it. That works, but repeating those instructions becomes tedious.
 
-## Overview
+An ORM, or Object-Relational Mapper, acts like an assistant between your Go application and a relational database. Instead of writing every SQL statement yourself, you work with Go structs and methods that translate your operations into SQL.
 
-ORM Concepts fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+ORMs can make common database operations easier, but they do not eliminate the need to understand SQL. In this lesson, you will learn how ORM mapping works, how relationships are represented, how to avoid common performance problems, and when an ORM is a good choice.
 
-## Key Concepts
+---
 
-- Understand the core idea behind orm concepts.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is an ORM?
 
-## Example
+ORM stands for Object-Relational Mapping. It is a technique that connects objects in an application to rows in relational database tables.
+
+In Go, those objects are usually represented by structs. An ORM maps struct fields to database columns and provides methods for common database operations.
+
+For example, imagine a PostgreSQL table named users:
+
+| id | name | email |
+|---|---|---|
+| 1 | Siam | siam@example.com |
+| 2 | Alex | alex@example.com |
+
+You might represent those records in Go with a struct:
+
+```go
+type User struct {
+    ID    uint
+    Name  string
+    Email string
+}
+```
+
+An ORM can map a User value to a row in the users table.
+
+```go
+user := User{
+    Name:  "Siam",
+    Email: "siam@example.com",
+}
+```
+
+You can then ask the ORM to create that record without manually writing an INSERT statement.
+
+### ORM responsibilities
+
+An ORM commonly handles:
+
+- Mapping Go structs to database tables.
+- Mapping struct fields to database columns.
+- Inserting, reading, updating, and deleting records.
+- Representing relationships between models.
+- Loading related records.
+- Managing schema migrations.
+- Building SQL queries from Go method calls.
+
+The ORM generates SQL behind the scenes. You should still understand the SQL it generates because query performance, correctness, and security depend on it.
+
+### ORM terminology
+
+| Term | Meaning |
+|---|---|
+| Model | A Go struct representing database data |
+| Table | A database structure containing rows |
+| Record | One row in a database table |
+| Field | A property of a Go struct |
+| Column | A named field in a database table |
+| Primary key | A column that uniquely identifies a row |
+| Foreign key | A column referencing another table |
+| Association | A relationship between models |
+| Migration | A controlled database schema change |
+
+---
+
+## 2. How Structs Map to Database Tables
+
+An ORM uses a model to understand how your application data relates to database tables.
+
+Consider a Product model:
+
+```go
+type Product struct {
+    ID          uint
+    Name        string
+    Description string
+    Price       int64
+    InStock     bool
+}
+```
+
+An ORM can interpret this struct as a database table with corresponding columns.
+
+A simplified PostgreSQL table might look like this:
+
+```sql
+CREATE TABLE products (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT,
+    description TEXT,
+    price BIGINT,
+    in_stock BOOLEAN
+);
+```
+
+The mapping is not always a direct one-to-one conversion. An ORM may apply naming conventions, infer data types, or use model configuration to determine the final schema.
+
+### Naming conventions
+
+Many ORMs provide default naming conventions.
+
+For example, an ORM might convert:
+
+- User into users.
+- Product into products.
+- CreatedAt into created_at.
+- UserID into user_id.
+
+These conventions reduce repetitive configuration, but you should verify the generated table and column names.
+
+### Primary keys
+
+Most ORM models need a primary key to identify individual records.
+
+For example:
+
+```go
+type User struct {
+    ID    uint
+    Name  string
+    Email string
+}
+```
+
+Some ORMs automatically recognize a field named ID as the primary key.
+
+Primary keys are important for:
+
+- Finding individual records.
+- Updating specific records.
+- Deleting records.
+- Connecting related models.
+- Tracking record identity.
+
+An auto-incrementing database ID is common, but UUIDs and other key strategies are also possible.
+
+### Database types
+
+Go types and database types do not always match exactly.
+
+| Go type | Common PostgreSQL mapping |
+|---|---|
+| string | TEXT or VARCHAR |
+| int | INTEGER or BIGINT |
+| int64 | BIGINT |
+| bool | BOOLEAN |
+| time.Time | TIMESTAMP or TIMESTAMPTZ |
+| []byte | BYTEA |
+
+The exact mapping depends on the ORM, database dialect, and model configuration.
+
+---
+
+## 3. Model Tags
+
+Model tags provide additional instructions to an ORM.
+
+Go struct tags are metadata attached to struct fields. An ORM can read these tags to determine column names, constraints, indexes, and relationship behavior.
+
+Consider this model:
+
+```go
+type User struct {
+    ID        uint      `gorm:"primaryKey"`
+    FullName  string    `gorm:"column:full_name;size:150;not null"`
+    Email     string    `gorm:"uniqueIndex;not null"`
+    Age       int       `gorm:"check:age >= 0"`
+    CreatedAt time.Time
+}
+```
+
+This example uses GORM tags. GORM is an external ORM package introduced later in this lesson.
+
+### Common GORM tags
+
+| Tag | Purpose |
+|---|---|
+| primaryKey | Marks a field as the primary key |
+| column:name | Specifies a database column name |
+| size:150 | Sets a string size where supported |
+| not null | Adds a NOT NULL constraint |
+| unique | Creates a unique constraint |
+| uniqueIndex | Creates a unique index |
+| index | Creates an index |
+| default:value | Defines a default value |
+| autoIncrement | Enables auto-increment behavior |
+| - | Excludes a field from ORM mapping |
+
+For example, this field:
+
+```go
+Email string `gorm:"column:email_address;uniqueIndex;not null"`
+```
+
+tells GORM to map the field to email_address and configure uniqueness and non-null constraints.
+
+### Ignoring fields
+
+Not every struct field belongs in the database.
+
+You can exclude a field from GORM mapping:
+
+```go
+type User struct {
+    ID           uint
+    Name         string
+    PasswordHash string
+    Password     string `gorm:"-"`
+}
+```
+
+The Password field is ignored by GORM.
+
+This can be useful for temporary application data, but never assume that ignoring a field automatically makes an API response safe. API serialization and database mapping are separate concerns.
+
+### Tags are not validation
+
+A database constraint and application validation serve different purposes.
+
+For example, not null prevents the database from storing a NULL value in a column. It does not replace validation that checks whether a submitted name contains only whitespace or meets your application's length requirements.
+
+Use application validation for user-friendly errors and database constraints for data integrity.
+
+---
+
+## 4. CRUD Operations Through an ORM
+
+CRUD means Create, Read, Update, and Delete. These are the four basic operations used to manage database records.
+
+An ORM provides methods that perform these operations using model values and query conditions.
+
+The following examples use GORM with PostgreSQL.
+
+### External package: GORM
+
+GORM is an external Go ORM. It is not part of the Go standard library.
+
+Install the packages:
+
+```bash
+go get gorm.io/gorm
+go get gorm.io/driver/postgres
+```
+
+The PostgreSQL driver connects GORM to PostgreSQL.
+
+Create a project:
+
+```bash
+mkdir orm-demo
+cd orm-demo
+go mod init orm-demo
+```
+
+Set a PostgreSQL connection string through an environment variable:
+
+```bash
+export DATABASE_URL="host=localhost user=postgres password=yourpassword dbname=orm_demo port=5432 sslmode=disable"
+```
+
+For a real application, keep credentials in a secure environment configuration and do not commit secrets to Git.
+
+### Connecting to PostgreSQL
+
+**File: `main.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+    "log"
+    "os"
+
+    "gorm.io/driver/postgres"
+    "gorm.io/gorm"
+)
 
 func main() {
-	fmt.Println("Hello from ORM Concepts")
+    dsn := os.Getenv("DATABASE_URL")
+    if dsn == "" {
+        log.Fatal("DATABASE_URL is required")
+    }
+
+    db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+    if err != nil {
+        log.Fatal("failed to connect:", err)
+    }
+
+    sqlDB, err := db.DB()
+    if err != nil {
+        log.Fatal("failed to get database connection:", err)
+    }
+
+    if err := sqlDB.Ping(); err != nil {
+        log.Fatal("database is unreachable:", err)
+    }
+
+    log.Println("Connected to PostgreSQL")
 }
 ```
 
-## Next Steps
+Run it:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying orm concepts to a small project.
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Connected to PostgreSQL
+```
+
+The exact output may vary if your database is unavailable or your connection settings are incorrect.
+
+gorm.Open initializes the GORM database handle. Calling Ping verifies that the underlying database connection is reachable.
+
+### Defining a model
+
+**File: `models.go`**
+
+```go
+package main
+
+import "time"
+
+type Product struct {
+    ID          uint      `gorm:"primaryKey"`
+    Name        string    `gorm:"size:150;not null"`
+    Description string
+    Price       int64     `gorm:"not null"`
+    InStock     bool      `gorm:"default:true"`
+    CreatedAt   time.Time
+    UpdatedAt   time.Time
+}
+```
+
+The Product struct represents a product record.
+
+The Price field uses integer cents instead of float64. This avoids floating-point precision problems when representing money.
+
+For example, a price of 19.99 can be stored as 1999 cents.
+
+### Creating a record
+
+Use Create to insert a model:
+
+```go
+product := Product{
+    Name:        "Mechanical Keyboard",
+    Description: "A compact mechanical keyboard",
+    Price:       4999,
+    InStock:     true,
+}
+
+result := db.Create(&product)
+
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+
+fmt.Println("Product ID:", product.ID)
+```
+
+GORM inserts the record and populates the generated ID in the model.
+
+Create accepts a pointer because GORM may update the model with database-generated values.
+
+### Reading a record
+
+Use First to retrieve the first matching record:
+
+```go
+var product Product
+
+result := db.First(&product, 1)
+
+if result.Error != nil {
+    if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+        fmt.Println("Product not found")
+        return
+    }
+
+    log.Fatal(result.Error)
+}
+
+fmt.Println(product.Name)
+```
+
+The second argument identifies the record by its primary key.
+
+You can also use a condition:
+
+```go
+var product Product
+
+result := db.Where("name = ?", "Mechanical Keyboard").
+    First(&product)
+
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+```
+
+The question mark is a placeholder in GORM's query-building API. GORM binds the supplied value rather than requiring you to concatenate it into SQL.
+
+### Reading multiple records
+
+Use Find to retrieve multiple matching records:
+
+```go
+var products []Product
+
+result := db.Where("in_stock = ?", true).
+    Find(&products)
+
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+
+for _, product := range products {
+    fmt.Println(product.ID, product.Name)
+}
+```
+
+You can also limit and order the result:
+
+```go
+var products []Product
+
+result := db.Order("created_at DESC").
+    Limit(10).
+    Find(&products)
+
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+```
+
+Use pagination for large datasets instead of loading every row into memory.
+
+### Updating a record
+
+Use Save or Updates depending on the behavior you need.
+
+For selected fields:
+
+```go
+result := db.Model(&Product{}).
+    Where("id = ?", 1).
+    Updates(map[string]interface{}{
+        "price":    5999,
+        "in_stock": false,
+    })
+
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+
+fmt.Println("Rows affected:", result.RowsAffected)
+```
+
+A map is useful when you need to update fields to zero values such as false, 0, or an empty string.
+
+When using a struct with Updates, GORM normally skips zero-valued fields. This behavior can cause unexpected results if you do not understand it.
+
+### Deleting a record
+
+Use Delete to remove a record:
+
+```go
+result := db.Delete(&Product{}, 1)
+
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+
+fmt.Println("Rows deleted:", result.RowsAffected)
+```
+
+This example deletes the product with ID 1.
+
+A delete operation can be permanent or can use soft deletion, depending on the model configuration.
+
+Always apply the correct conditions. A delete operation without a restrictive condition can affect more records than intended.
+
+### Complete CRUD example
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+    "errors"
+    "fmt"
+    "log"
+    "os"
+
+    "gorm.io/driver/postgres"
+    "gorm.io/gorm"
+)
+
+type Product struct {
+    ID      uint   `gorm:"primaryKey"`
+    Name    string `gorm:"not null"`
+    Price   int64
+    InStock bool
+}
+
+func main() {
+    dsn := os.Getenv("DATABASE_URL")
+    if dsn == "" {
+        log.Fatal("DATABASE_URL is required")
+    }
+
+    db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    sqlDB, err := db.DB()
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer sqlDB.Close()
+
+    if err := sqlDB.Ping(); err != nil {
+        log.Fatal(err)
+    }
+
+    if err := db.AutoMigrate(&Product{}); err != nil {
+        log.Fatal(err)
+    }
+
+    product := Product{
+        Name:    "Mechanical Keyboard",
+        Price:   4999,
+        InStock: true,
+    }
+
+    if err := db.Create(&product).Error; err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Created:", product.ID)
+
+    var found Product
+
+    if err := db.First(&found, product.ID).Error; err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Found:", found.Name)
+
+    if err := db.Model(&found).
+        Updates(map[string]interface{}{
+            "price":    5999,
+            "in_stock": false,
+        }).Error; err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Updated")
+
+    if err := db.Delete(&Product{}, product.ID).Error; err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Deleted")
+
+    var remaining Product
+    err = db.First(&remaining, product.ID).Error
+
+    if errors.Is(err, gorm.ErrRecordNotFound) {
+        fmt.Println("Record no longer exists")
+    } else if err != nil {
+        log.Fatal(err)
+    }
+}
+```
+
+Run it:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Created: 1
+Found: Mechanical Keyboard
+Updated
+Deleted
+Record no longer exists
+```
+
+The ID may differ depending on the database's sequence state. This example creates a table automatically for demonstration purposes; production schema management requires a more deliberate migration strategy.
+
+---
+
+## 5. Relationships Between Models
+
+Relational databases are useful because records can be connected.
+
+For example, an online store might have:
+
+- Users who place orders.
+- Orders that contain multiple products.
+- Products that appear in many orders.
+
+An ORM represents these connections using model fields and foreign keys.
+
+The three common relationship types are:
+
+- Has many.
+- Belongs to.
+- Many to many.
+
+### Has many
+
+A has-many relationship means one record can be associated with multiple records in another table.
+
+For example, one user can have many orders.
+
+```text
+
+users
+-----
+id
+name
+
+orders
+------
+id
+user_id
+total
+
+```
+
+The orders.user_id column references users.id.
+
+GORM model example:
+
+```go
+type User struct {
+    ID     uint
+    Name   string
+    Orders []Order
+}
+
+type Order struct {
+    ID     uint
+    UserID uint
+    Total  int64
+}
+```
+
+The Orders field tells GORM that a user can have multiple orders.
+
+The UserID field stores the foreign key.
+
+### Belongs to
+
+A belongs-to relationship is the reverse perspective.
+
+An order belongs to one user.
+
+```go
+type User struct {
+    ID   uint
+    Name string
+}
+
+type Order struct {
+    ID     uint
+    UserID uint
+    User   User
+    Total  int64
+}
+```
+
+Here, the User field represents the associated user.
+
+The UserID field identifies which user owns the order.
+
+Has-many and belongs-to relationships can describe the same database connection from different directions.
+
+### Many to many
+
+A many-to-many relationship means multiple records on both sides can be associated.
+
+For example:
+
+- A product can belong to many categories.
+- A category can contain many products.
+
+A relational database normally represents this using a join table.
+
+```text
+
+products
+--------
+id
+name
+
+categories
+----------
+id
+name
+
+product_categories
+------------------
+product_id
+category_id
+
+```
+
+GORM example:
+
+```go
+type Product struct {
+    ID         uint
+    Name       string
+    Categories []Category `gorm:"many2many:product_categories;"`
+}
+
+type Category struct {
+    ID       uint
+    Name     string
+    Products []Product `gorm:"many2many:product_categories;"`
+}
+```
+
+The many2many tag identifies the join table.
+
+The join table connects product IDs with category IDs.
+
+### Creating relationships
+
+You can create a user and an associated order using GORM:
+
+```go
+user := User{
+    Name: "Siam",
+    Orders: []Order{
+        {
+            Total: 2500,
+        },
+        {
+            Total: 4500,
+        },
+    },
+}
+
+if err := db.Create(&user).Error; err != nil {
+    log.Fatal(err)
+}
+```
+
+GORM can create the user and save its associated orders according to its association behavior and configuration.
+
+For more complex operations, use explicit transactions and carefully control which associations are created or updated.
+
+### Relationship conventions
+
+ORMs often infer foreign keys from model names.
+
+For example:
+
+- UserID is commonly recognized as a reference to User.
+- Orders []Order represents multiple orders.
+- User User represents one associated user.
+- many2many:product_categories specifies a many-to-many join table.
+
+You can customize foreign key names and references when the default conventions do not match your schema.
+
+---
+
+## 6. Eager Loading and the N+1 Query Problem
+
+Loading related records can create a serious performance problem.
+
+Consider an application that displays users and their orders.
+
+You might first retrieve all users and then query the database separately for each user's orders.
+
+This is called the N+1 query problem.
+
+### Understanding N+1
+
+Imagine you have 100 users.
+
+Your application performs:
+
+- One query to retrieve all users.
+- One additional query for each user's orders.
+
+The total is 101 queries.
+
+As the number of users increases, the number of database queries also increases.
+
+This creates unnecessary database communication and can make your application slower.
+
+### Lazy loading
+
+Lazy loading means related records are retrieved only when the application requests them.
+
+In some ORM systems, accessing a relationship can trigger a separate query.
+
+GORM does not automatically fetch associations simply because you access a struct field. You normally issue a separate query or explicitly request eager loading.
+
+For example:
+
+```go
+var users []User
+
+if err := db.Find(&users).Error; err != nil {
+    log.Fatal(err)
+}
+
+for _, user := range users {
+    var orders []Order
+
+    if err := db.Where("user_id = ?", user.ID).
+        Find(&orders).Error; err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println(user.Name, len(orders))
+}
+```
+
+This performs one query for users and one query per user for orders.
+
+For a large number of users, this is inefficient.
+
+### Eager loading with Preload
+
+Eager loading retrieves related records as part of the initial data-loading operation.
+
+In GORM, use Preload:
+
+```go
+var users []User
+
+result := db.Preload("Orders").Find(&users)
+
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+
+for _, user := range users {
+    fmt.Println(user.Name)
+
+    for _, order := range user.Orders {
+        fmt.Println(order.ID, order.Total)
+    }
+}
+```
+
+GORM typically performs:
+
+- A query to retrieve users.
+- Another query to retrieve the associated orders for those users.
+
+This avoids issuing one separate orders query for every user.
+
+The exact number of queries depends on the relationships and loading strategy.
+
+### Nested eager loading
+
+You can preload nested relationships.
+
+For example, suppose an order belongs to a user and contains order items.
+
+```go
+type Order struct {
+    ID        uint
+    UserID    uint
+    User      User
+    OrderItems []OrderItem
+}
+
+type OrderItem struct {
+    ID      uint
+    OrderID uint
+    ProductID uint
+    Quantity int
+}
+```
+
+You can load both associations:
+
+```go
+var orders []Order
+
+result := db.Preload("User").
+    Preload("OrderItems").
+    Find(&orders)
+
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+```
+
+This allows your application to access the associated user and order items without manually querying each relationship.
+
+### When eager loading helps
+
+Eager loading is useful when:
+
+- A page displays several related records.
+- An API response includes related objects.
+- You know which relationships the application needs.
+- Repeated queries would otherwise be executed inside a loop.
+
+However, loading every relationship can also be expensive. Large associations can consume memory and return much more data than the application needs.
+
+Load only the relationships required by the current operation.
+
+---
+
+## 7. ORM Migrations
+
+A migration is a controlled change to a database schema.
+
+As an application develops, its data model changes. You might add a column, create a table, change a constraint, or remove an outdated field.
+
+Migrations help apply these changes consistently across development, testing, and production environments.
+
+### AutoMigrate in GORM
+
+GORM provides AutoMigrate to create missing tables, columns, indexes, and certain constraints.
+
+Example:
+
+```go
+type User struct {
+    ID    uint
+    Name  string
+    Email string
+}
+
+if err := db.AutoMigrate(&User{}); err != nil {
+    log.Fatal(err)
+}
+```
+
+If the users table does not exist, GORM can create it.
+
+If a new field is added to the model, AutoMigrate can add the corresponding column.
+
+### What AutoMigrate does not do
+
+AutoMigrate is convenient, but it is not a complete migration management system.
+
+It generally does not:
+
+- Delete unused columns automatically.
+- Rename columns safely based on arbitrary model changes.
+- Replace every existing database constraint.
+- Provide a complete migration history with reversible steps.
+
+For production applications, do not treat AutoMigrate as a replacement for a deliberate migration workflow.
+
+### Using AutoMigrate in an application
+
+**File: `migrate.go`**
+
+```go
+package main
+
+import (
+    "log"
+    "os"
+
+    "gorm.io/driver/postgres"
+    "gorm.io/gorm"
+)
+
+type User struct {
+    ID    uint   `gorm:"primaryKey"`
+    Name  string `gorm:"not null"`
+    Email string `gorm:"uniqueIndex;not null"`
+}
+
+func main() {
+    dsn := os.Getenv("DATABASE_URL")
+    if dsn == "" {
+        log.Fatal("DATABASE_URL is required")
+    }
+
+    db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    if err := db.AutoMigrate(&User{}); err != nil {
+        log.Fatal(err)
+    }
+
+    log.Println("Migration completed")
+}
+```
+
+Run it:
+
+```bash
+go run migrate.go
+```
+
+Expected output:
+
+```text
+Migration completed
+```
+
+This example is appropriate for learning and simple development environments.
+
+### Versioned migrations
+
+A versioned migration system stores schema changes as separate, ordered files or migration steps.
+
+For example:
+
+```text
+migrations/
+    000001_create_users.up.sql
+    000001_create_users.down.sql
+    000002_add_user_status.up.sql
+    000002_add_user_status.down.sql
+```
+
+An .up.sql migration applies a change.
+
+A .down.sql migration describes how to reverse that change when reversal is safe and possible.
+
+A migration file might contain:
+
+```sql
+CREATE TABLE users (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT UNIQUE NOT NULL
+);
+```
+
+A later migration might add a status column:
+
+```sql
+ALTER TABLE users
+ADD COLUMN status TEXT NOT NULL DEFAULT 'active';
+```
+
+Versioned migrations provide a record of schema evolution and make deployments more predictable.
+
+Tools such as golang-migrate can manage versioned SQL migrations. This is an external tool, separate from GORM.
+
+### Safe migration practices
+
+Before applying production migrations:
+
+- Back up important data.
+- Review generated or handwritten SQL.
+- Consider how long the migration will lock tables.
+- Plan for old and new application versions during deployment.
+- Avoid destructive changes without a data migration plan.
+- Test migrations against a realistic database.
+
+A migration can affect production availability, so schema changes deserve the same care as application code.
+
+---
+
+## 8. ORM vs Raw SQL vs Query Builders
+
+ORMs are not the only way to interact with a relational database.
+
+Go developers commonly choose among three approaches:
+
+- ORM.
+- Raw SQL.
+- Query builder or SQL code generation tools.
+
+Each approach solves a different problem.
+
+### ORM
+
+An ORM maps database records to Go structs and provides higher-level database operations.
+
+Example:
+
+```go
+var user User
+
+result := db.First(&user, 1)
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+```
+
+Advantages:
+
+- Convenient CRUD operations.
+- Model and relationship mapping.
+- Less repetitive SQL for common operations.
+- Helpful association and migration features.
+
+Disadvantages:
+
+- Generated SQL can be difficult to predict.
+- Complex queries may require raw SQL anyway.
+- Abstraction can hide database behavior.
+- Extra reflection and mapping can add overhead.
+- ORM-specific APIs create some framework dependency.
+
+GORM is a popular example of this approach.
+
+### Raw SQL
+
+Raw SQL means writing database queries directly.
+
+With Go's database/sql package:
+
+```go
+var user User
+
+err := db.QueryRowContext(
+    ctx,
+    `SELECT id, name, email
+     FROM users
+     WHERE id = $1`,
+    1,
+).Scan(&user.ID, &user.Name, &user.Email)
+
+if err != nil {
+    log.Fatal(err)
+}
+```
+
+Advantages:
+
+- Direct control over SQL.
+- Clear visibility into the query.
+- Excellent for complex joins and database-specific features.
+- No ORM abstraction required.
+- Easy to reason about when you already understand SQL.
+
+Disadvantages:
+
+- More manual scanning and mapping.
+- Repetitive code for common operations.
+- You must manage query and row handling carefully.
+- Schema changes can require manual updates to queries.
+
+Raw SQL is not automatically less secure than an ORM. Parameterized queries protect values from SQL injection when used correctly.
+
+### Query builders
+
+A query builder helps construct SQL through Go code without necessarily mapping every table to an ORM model.
+
+For example, a query builder might let you express filtering and ordering through method calls.
+
+Advantages:
+
+- More structured than manually concatenating SQL.
+- Keeps SQL concepts visible.
+- Useful for dynamic filtering and sorting.
+- Often provides more query control than a full ORM.
+
+Disadvantages:
+
+- You still need to understand the resulting SQL.
+- It does not necessarily provide model relationships or automatic migrations.
+- Some query builders can become verbose.
+
+### Where sqlc fits
+
+sqlc is worth knowing because it takes a different approach.
+
+Instead of generating SQL from Go model operations, you write SQL queries and use sqlc to generate type-safe Go code from those queries.
+
+A simplified workflow looks like this:
+
+```text
+SQL schema and queries
+          |
+          v
+         sqlc
+          |
+          v
+Generated Go methods and types
+          |
+          v
+Your Go application
+```
+
+This approach keeps SQL explicit while reducing repetitive scanning and mapping code.
+
+sqlc is an external code-generation tool, not an ORM.
+
+### Comparison
+
+| Feature | ORM | Raw SQL | Query builder / sqlc |
+|---|---|---|---|
+| SQL control | Medium | High | High |
+| CRUD convenience | High | Manual | Varies |
+| Struct mapping | Usually automatic | Manual | Often generated |
+| Relationships | Often built in | Manual | Usually explicit |
+| Complex queries | Sometimes awkward | Excellent | Good |
+| Learning SQL | Still necessary | Essential | Essential |
+| Generated code | Usually runtime mapping | Usually none | Yes with sqlc |
+| Migration support | Varies by ORM | Separate tool or manual | Usually separate |
+
+### Which approach should you choose?
+
+Choose an ORM when your application has many ordinary CRUD operations and you benefit from model relationships and association handling.
+
+Choose raw SQL when you need precise control over queries, complex database operations, or database-specific functionality.
+
+Choose a query builder when you want programmatic query construction without adopting a full ORM.
+
+Consider sqlc when you prefer writing SQL directly but want generated, type-safe Go database code.
+
+These approaches can also coexist in one application. For example, you might use GORM for straightforward CRUD and raw SQL for a complex reporting query.
+
+The important thing is to choose tools based on the application's requirements rather than assuming one approach is always better.
+
+---
+
+## 9. Common Mistakes
+
+Understanding ORM features is only part of the job. You also need to avoid mistakes that can create incorrect data or poor performance.
+
+### Mistake 1: Assuming an ORM removes the need to learn SQL
+
+An ORM generates SQL, but the database still executes SQL.
+
+If you do not understand joins, indexes, transactions, and query plans, you may struggle to diagnose slow or incorrect queries.
+
+Better approach: Learn SQL fundamentals alongside ORM usage. Inspect generated SQL when performance or correctness matters.
+
+### Mistake 2: Creating an N+1 query problem
+
+Running a separate relationship query inside a loop can generate hundreds of database queries.
+
+```go
+for _, user := range users {
+    db.Where("user_id = ?", user.ID).Find(&user.Orders)
+}
+```
+
+Better approach: Use Preload when you know that related records are needed, and inspect the resulting query behavior.
+
+### Mistake 3: Using struct Updates when you need to write zero values
+
+GORM's Updates method with a struct normally skips zero-valued fields.
+
+For example:
+
+```go
+db.Model(&product).Updates(Product{
+    InStock: false,
+})
+```
+
+The false value may be skipped.
+
+Better approach: Use a map for selected updates or explicitly select the fields that must be updated.
+
+### Mistake 4: Treating AutoMigrate as a complete production migration system
+
+AutoMigrate is useful for creating and updating simple schemas, but it does not provide every capability of a versioned migration system.
+
+Better approach: Use reviewed, versioned migrations for important production schema changes.
+
+### Mistake 5: Loading every relationship
+
+Preloading every association can return large amounts of unnecessary data.
+
+Better approach: Load only the relationships required by the current page or API response.
+
+### Mistake 6: Assuming model tags replace database constraints
+
+Application validation and database constraints serve different purposes.
+
+Better approach: Validate user input in the application and enforce important integrity rules in the database.
+
+### Mistake 7: Ignoring database errors
+
+An ORM does not guarantee that every operation succeeds.
+
+A query can fail because of a missing table, invalid data, a unique constraint violation, or a connection problem.
+
+Better approach: Check the error returned by every important database operation.
+
+### Mistake 8: Building queries with string concatenation
+
+Concatenating user input into SQL can expose your application to SQL injection.
+
+Better approach: Use parameterized conditions.
+
+```go
+db.Where("email = ?", email).First(&user)
+```
+
+Do not construct SQL by directly inserting untrusted values into query strings.
+
+---
+
+## 10. Practice Exercises
+
+Complete these exercises to check your understanding.
+
+### Exercise 1: Create a Product Model
+
+Create a GORM model named Product with these fields:
+
+- ID
+- Name
+- Description
+- Price
+- InStock
+- CreatedAt
+
+Requirements:
+
+- Use a primary key.
+- Make Name required.
+- Make Price required.
+- Store price as integer cents.
+- Add an index to Name.
+
+### Exercise 2: Model a One-to-Many Relationship
+
+Create two GORM models:
+
+- Author
+- Book
+
+Requirements:
+
+- An author can have many books.
+- Each book belongs to one author.
+- Use AuthorID as the foreign key.
+- Write a query that retrieves an author and their books using eager loading.
+
+### Exercise 3: Identify and Fix an N+1 Query
+
+Consider this code:
+
+```go
+var authors []Author
+
+db.Find(&authors)
+
+for _, author := range authors {
+    var books []Book
+
+    db.Where("author_id = ?", author.ID).
+        Find(&books)
+
+    fmt.Println(author.Name, len(books))
+}
+```
+
+Answer these questions:
+
+- Why can this code create an N+1 query problem?
+- How would you use GORM to retrieve the authors and their books more efficiently?
+- Why is eager loading not always the best choice for every relationship?
+
+### Solutions
+
+#### Solution 1: Product Model
+
+```go
+type Product struct {
+    ID          uint      `gorm:"primaryKey"`
+    Name        string    `gorm:"not null;index"`
+    Description string
+    Price       int64     `gorm:"not null"`
+    InStock     bool
+    CreatedAt   time.Time
+}
+```
+
+The primaryKey tag identifies the primary key. The not null tag adds a database constraint, and index requests an index on the name column.
+
+#### Solution 2: Author and Book Models
+
+```go
+type Author struct {
+    ID    uint
+    Name  string
+    Books []Book
+}
+
+type Book struct {
+    ID       uint
+    Title    string
+    AuthorID uint
+    Author   Author
+}
+```
+
+Retrieve authors with their books:
+
+```go
+var authors []Author
+
+result := db.Preload("Books").Find(&authors)
+
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+
+for _, author := range authors {
+    fmt.Println(author.Name)
+
+    for _, book := range author.Books {
+        fmt.Println(book.Title)
+    }
+}
+```
+
+GORM uses AuthorID to associate each book with its author.
+
+#### Solution 3: Fix the N+1 Query
+
+The original code executes one query for authors and another query for each author's books.
+
+Use eager loading:
+
+```go
+var authors []Author
+
+result := db.Preload("Books").Find(&authors)
+
+if result.Error != nil {
+    log.Fatal(result.Error)
+}
+
+for _, author := range authors {
+    fmt.Println(author.Name, len(author.Books))
+}
+```
+
+Eager loading is more efficient when the application needs the related records for many parent records. However, loading large or unnecessary associations can increase memory use and query cost, so preload only what the application needs.
+
+---
+
+## Summary
+
+- An ORM, or Object-Relational Mapper, connects Go structs to relational database tables.
+- ORM models represent database records, while struct tags provide mapping and constraint instructions.
+- CRUD operations let you create, read, update, and delete records through ORM methods.
+- GORM is an external Go ORM that supports PostgreSQL and other databases.
+- Relationships connect models through has-many, belongs-to, and many-to-many associations.
+- Eager loading retrieves related records in advance and helps prevent the N+1 query problem.
+- GORM's Preload method is commonly used to load associations.
+- Migrations manage database schema changes as an application evolves.
+- GORM's AutoMigrate is convenient for simple schema changes but is not a complete replacement for versioned production migrations.
+- Raw SQL provides direct query control, while query builders help construct queries programmatically.
+- sqlc generates type-safe Go code from SQL queries and is an alternative to runtime ORM mapping.
+- An ORM does not replace SQL knowledge, database constraints, query optimization, or careful error handling.

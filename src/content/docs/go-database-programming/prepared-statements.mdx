@@ -1,36 +1,1282 @@
 ---
 title: "Prepared Statements"
-description: "Learn about prepared statements in Go."
 order: 8
 section: "Go - Database Programming"
-slug: "prepared-statements"
+description: "Learn how to create, reuse, and manage prepared SQL statements in Go with database/sql while understanding their performance benefits and SQL injection protection."
 ---
 
-## Overview
+Imagine ordering food at a restaurant. If you visit every day and order the same meal, explaining the entire order from the beginning each time takes unnecessary effort. Instead, the restaurant could remember your regular order and prepare it whenever you ask.
 
-Prepared Statements fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A prepared statement works in a similar way. You define an SQL statement once, then execute it multiple times with different parameter values.
 
-## Key Concepts
+In Go, the `database/sql` package provides prepared statements through the `sql.Stmt` type. They can make repeated database operations more convenient and may improve performance when the same SQL statement is executed many times.
 
-- Understand the core idea behind prepared statements.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is a Prepared Statement?
+
+A prepared statement is an SQL statement that is prepared for execution and can be reused with different parameter values.
+
+Normally, you write an SQL query and execute it with parameters:
+
+```go
+_, err := db.Exec(
+	"INSERT INTO users (name, email) VALUES ($1, $2)",
+	"Siam",
+	"siam@example.com",
+)
+```
+
+With a prepared statement, you separate the statement creation from its execution.
+
+```go
+stmt, err := db.Prepare(
+	"INSERT INTO users (name, email) VALUES ($1, $2)",
+)
+if err != nil {
+	return err
+}
+defer stmt.Close()
+
+_, err = stmt.Exec("Siam", "siam@example.com")
+if err != nil {
+	return err
+}
+```
+
+The SQL statement is prepared first. Later, you can execute it with different values without rewriting the SQL each time.
+
+### Why Use Prepared Statements?
+
+Prepared statements are useful when an application repeatedly executes the same SQL structure.
+
+Common examples include:
+
+- Inserting many records with the same SQL statement.
+- Updating multiple users in a loop.
+- Repeatedly searching with the same query structure.
+- Executing recurring database operations in background jobs.
+
+They also provide a clear separation between SQL code and parameter values.
+
+However, prepared statements are not automatically faster in every situation. For a query executed only once, a normal parameterized query is often simpler and may be just as efficient.
+
+---
+
+## 2. Creating a Prepared Statement with db.Prepare
+
+The `DB.Prepare` method creates a prepared statement from an SQL query.
+
+Its general structure is:
+
+```go
+stmt, err := db.Prepare(query)
+if err != nil {
+	return err
+}
+defer stmt.Close()
+```
+
+The returned value is a pointer to `sql.Stmt`.
+
+You can use the statement to execute queries or commands with parameters.
+
+The main methods are:
+
+| Method | Purpose |
+|---|---|
+| `stmt.Exec` | Execute an INSERT, UPDATE, DELETE, or another command |
+| `stmt.Query` | Execute a query that returns multiple rows |
+| `stmt.QueryRow` | Execute a query expected to return one row |
+| `stmt.Close` | Close the prepared statement |
+
+### Example: Preparing an INSERT Statement
+
+Suppose you have a PostgreSQL table named `users`.
+
+```sql
+CREATE TABLE users (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(150) UNIQUE NOT NULL
+);
+```
+
+You can prepare an INSERT statement and execute it with different user details.
+
+**File: `main.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"database/sql"
+	"fmt"
+	"log"
+
+	_ "github.com/lib/pq"
+)
 
 func main() {
-	fmt.Println("Hello from Prepared Statements")
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	stmt, err := db.Prepare(
+		"INSERT INTO users (name, email) VALUES ($1, $2)",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stmt.Close()
+
+	result, err := stmt.Exec("Siam", "siam@example.com")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	id, err := result.LastInsertId()
+	if err != nil {
+		fmt.Println("Insert completed; ID retrieval is driver-specific")
+		return
+	}
+
+	fmt.Println("Inserted user ID:", id)
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying prepared statements to a small project.
+```bash
+go mod init prepared-statements
+go get github.com/lib/pq
+go run .
+```
+
+Expected output:
+
+```text
+Insert completed; ID retrieval is driver-specific
+```
+
+PostgreSQL's `lib/pq` driver does not support `LastInsertId`. A better PostgreSQL approach is to use `RETURNING` with `QueryRow`.
+
+Replace the execution section with:
+
+```go
+var id int
+
+err = stmt.QueryRow(
+	"Siam",
+	"siam@example.com",
+).Scan(&id)
+
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println("Inserted user ID:", id)
+```
+
+However, this requires the prepared SQL statement to include `RETURNING id`:
+
+```go
+stmt, err := db.Prepare(
+	"INSERT INTO users (name, email) VALUES ($1, $2) RETURNING id",
+)
+```
+
+Expected output:
+
+```text
+Inserted user ID: 1
+```
+
+The actual ID depends on the current contents of the table.
+
+---
+
+## 3. Reusing Prepared Statements in a Loop
+
+One of the main advantages of prepared statements is that you can reuse the same statement for multiple operations.
+
+Imagine importing hundreds of users from a CSV file.
+
+Without a prepared statement, you might execute the same SQL structure repeatedly through `db.Exec`.
+
+With a prepared statement, you prepare the SQL once and execute it for every user.
+
+### Example: Insert Multiple Users
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"log"
+
+	_ "github.com/lib/pq"
+)
+
+type User struct {
+	Name  string
+	Email string
+}
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	users := []User{
+		{Name: "Siam", Email: "siam@example.com"},
+		{Name: "Rahim", Email: "rahim@example.com"},
+		{Name: "Karim", Email: "karim@example.com"},
+	}
+
+	stmt, err := db.Prepare(
+		"INSERT INTO users (name, email) VALUES ($1, $2)",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stmt.Close()
+
+	for _, user := range users {
+		_, err := stmt.Exec(user.Name, user.Email)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		fmt.Println("Inserted:", user.Name)
+	}
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Inserted: Siam
+Inserted: Rahim
+Inserted: Karim
+```
+
+The statement is prepared once and reused for all three users.
+
+This avoids repeatedly writing the SQL query and makes the database operation easier to maintain.
+
+### Why Not Prepare Inside the Loop?
+
+This is an inefficient pattern:
+
+```go
+for _, user := range users {
+	stmt, err := db.Prepare(
+		"INSERT INTO users (name, email) VALUES ($1, $2)",
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = stmt.Exec(user.Name, user.Email)
+	if err != nil {
+		stmt.Close()
+		return err
+	}
+
+	stmt.Close()
+}
+```
+
+It repeatedly prepares and closes the same SQL statement.
+
+Prepare the statement before the loop and reuse it instead.
+
+---
+
+## 4. Creating Statements with PrepareContext
+
+Go also provides `PrepareContext`, which accepts a context.
+
+A context lets you control cancellation and deadlines while preparing a statement.
+
+Its general structure is:
+
+```go
+stmt, err := db.PrepareContext(ctx, query)
+if err != nil {
+	return err
+}
+defer stmt.Close()
+```
+
+Use `PrepareContext` when statement preparation should respect an application timeout or cancellation signal.
+
+### Example: Preparing with a Timeout
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	stmt, err := db.PrepareContext(
+		ctx,
+		"SELECT id, name FROM users WHERE email = $1",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stmt.Close()
+
+	var id int
+	var name string
+
+	err = stmt.QueryRowContext(
+		ctx,
+		"siam@example.com",
+	).Scan(&id, &name)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("User:", name)
+	fmt.Println("ID:", id)
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+User: Siam
+ID: 1
+```
+
+The example assumes the corresponding user exists in the database.
+
+Notice that `PrepareContext` controls the preparation operation. For later executions, use context-aware statement methods such as `QueryContext`, `QueryRowContext`, and `ExecContext`.
+
+A context passed during preparation does not automatically become the context for every later execution.
+
+---
+
+## 5. Closing Prepared Statements
+
+Prepared statements use database resources and should be closed when they are no longer needed.
+
+Use:
+
+```go
+stmt.Close()
+```
+
+The common pattern is:
+
+```go
+stmt, err := db.Prepare(
+	"SELECT id, name FROM users WHERE id = $1",
+)
+if err != nil {
+	return err
+}
+defer stmt.Close()
+```
+
+Calling `defer stmt.Close()` immediately after successful preparation ensures that the statement is closed when the surrounding function returns.
+
+### Why Closing Matters
+
+A prepared statement can hold resources associated with database connections.
+
+If an application creates many statements and never closes them, resource usage can grow unnecessarily.
+
+Closing a statement tells `database/sql` that the application no longer needs it.
+
+Do not close a statement before finishing its required executions.
+
+### When Should You Close a Statement?
+
+Close a prepared statement when:
+
+- The function that owns it finishes.
+- A batch operation is complete.
+- A background job no longer needs the statement.
+- The application is shutting down and the statement is no longer needed.
+
+For statements used throughout an application's lifetime, keep them in a clearly managed component and close them during application shutdown.
+
+---
+
+## 6. Prepared Statements Inside Transactions
+
+Sometimes you need to execute the same SQL statement multiple times inside a transaction.
+
+For example, an order may contain several products that must all be inserted successfully or rolled back together.
+
+Go supports prepared statements inside transactions.
+
+There are two useful methods:
+
+- `tx.Prepare` prepares a statement for a transaction.
+- `tx.PrepareContext` prepares a transaction statement using a context.
+
+### Example: Preparing a Statement in a Transaction
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+
+	_ "github.com/lib/pq"
+)
+
+type Product struct {
+	Name  string
+	Price int
+}
+
+func AddProducts(
+	ctx context.Context,
+	db *sql.DB,
+	products []Product,
+) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.PrepareContext(
+		ctx,
+		"INSERT INTO products (name, price) VALUES ($1, $2)",
+	)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, product := range products {
+		_, err := stmt.ExecContext(
+			ctx,
+			product.Name,
+			product.Price,
+		)
+		if err != nil {
+			return err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+
+	products := []Product{
+		{Name: "Keyboard", Price: 2500},
+		{Name: "Mouse", Price: 1200},
+		{Name: "Monitor", Price: 18000},
+	}
+
+	if err := AddProducts(ctx, db, products); err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("All products inserted successfully")
+}
+```
+
+The example expects a table with compatible columns:
+
+```sql
+CREATE TABLE products (
+    id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    price INTEGER NOT NULL
+);
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+All products inserted successfully
+```
+
+If any insertion fails, the function returns an error and the deferred rollback cancels the transaction.
+
+The statement is also closed when the function returns.
+
+### Understanding tx.Stmt
+
+The `tx.Stmt` method adapts an existing database statement for use inside a transaction.
+
+This is useful when you already have a statement prepared through `db.Prepare` but need to execute it as part of a transaction.
+
+Example:
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+	return err
+}
+defer tx.Rollback()
+
+txStmt := tx.Stmt(existingStmt)
+defer txStmt.Close()
+
+_, err = txStmt.ExecContext(ctx, "Siam", "siam@example.com")
+if err != nil {
+	return err
+}
+
+return tx.Commit()
+```
+
+Here, `existingStmt` is a statement prepared using the same `sql.DB`.
+
+The transaction-bound statement executes within the transaction. The original database statement remains separately managed and should be closed by the component that owns it.
+
+---
+
+## 7. How database/sql Handles Prepared Statements Across Connections
+
+One important detail about Go's database package is that `sql.DB` manages a pool of connections.
+
+A prepared statement created with `db.Prepare` is associated with the database pool, not permanently tied to one physical connection.
+
+This means the application may execute the statement using different connections.
+
+### What Happens Under the Hood?
+
+Imagine the pool has three database connections.
+
+```text
+                 sql.DB
+                   |
+          Prepared Statement
+                   |
+          +--------+--------+
+          |        |        |
+        Conn 1   Conn 2   Conn 3
+          |        |        |
+       Prepare  Prepare  Prepare
+       as needed as needed as needed
+```
+
+When the statement is executed on a connection, `database/sql` may prepare it on that connection.
+
+If another execution uses a different connection, the package may prepare the statement there as well.
+
+This is why a statement prepared through `db.Prepare` should not be understood as one server-side prepared statement shared across every PostgreSQL connection.
+
+The exact preparation behavior also depends on the driver.
+
+### Why Does This Matter?
+
+Suppose you configure a pool with 20 maximum open connections.
+
+A statement might be used across several of those connections as the application handles concurrent requests.
+
+The statement can therefore require separate underlying preparation work on multiple connections.
+
+This behavior is managed by `database/sql` and the driver.
+
+You usually do not need to manually prepare the statement on every connection.
+
+### Statements on a Single Connection
+
+You can also prepare a statement directly on a dedicated connection using `Conn.PrepareContext`.
+
+```go
+conn, err := db.Conn(ctx)
+if err != nil {
+	return err
+}
+defer conn.Close()
+
+stmt, err := conn.PrepareContext(
+	ctx,
+	"SELECT id, name FROM users WHERE id = $1",
+)
+if err != nil {
+	return err
+}
+defer stmt.Close()
+```
+
+This statement is associated with that connection.
+
+Use this approach only when you specifically need connection-level control. A dedicated connection is held until it is released, so do not keep it longer than necessary.
+
+---
+
+## 8. Prepared Statements vs Parameterized Queries
+
+A common question is whether you should always use prepared statements.
+
+The answer is no.
+
+Go already supports parameterized queries directly through methods such as `db.Exec`, `db.Query`, and `db.QueryRow`.
+
+For example:
+
+```go
+_, err := db.Exec(
+	"INSERT INTO users (name, email) VALUES ($1, $2)",
+	"Siam",
+	"siam@example.com",
+)
+```
+
+This is a parameterized query even though you did not explicitly call `Prepare`.
+
+The driver and database handle the parameter values separately from the SQL statement.
+
+### When to Use Each Approach
+
+| Situation | Recommended approach |
+|---|---|
+| One-time INSERT | Parameterized Exec |
+| One-time SELECT | Parameterized QueryRow or Query |
+| Same query executed repeatedly | Consider a prepared statement |
+| Large batch using repeated SQL | Prepared statement may help |
+| Query with changing SQL structure | Build SQL safely and parameterize values |
+| Transaction with repeated operations | Consider tx.Prepare |
+
+### Do Prepared Statements Always Improve Performance?
+
+No.
+
+Preparing a statement has an initial cost. If you execute a query only once, that preparation step may provide no benefit.
+
+For repeated operations, preparation may reduce repeated SQL parsing and planning work, depending on the database and driver.
+
+The actual performance benefit depends on:
+
+- How frequently the statement is executed.
+- Whether the driver uses server-side prepared statements.
+- How the database handles statement preparation.
+- Whether execution is distributed across multiple pool connections.
+- Query complexity and database workload.
+
+For many applications, ordinary parameterized queries are sufficient.
+
+Measure performance before introducing prepared statements solely for optimization.
+
+---
+
+## 9. SQL Injection Protection Recap
+
+Prepared statements help protect against SQL injection because parameter values are sent separately from the SQL statement.
+
+SQL injection happens when untrusted input is combined with SQL in a way that changes the query's structure.
+
+### Unsafe SQL Construction
+
+Consider this example:
+
+```go
+email := "user@example.com"
+
+query := "SELECT id, name FROM users WHERE email = '" + email + "'"
+
+rows, err := db.Query(query)
+```
+
+This is unsafe because user input is directly combined with SQL.
+
+An attacker could provide specially crafted input that changes the meaning of the query.
+
+### Safe Parameterized Query
+
+Use placeholders instead:
+
+```go
+rows, err := db.Query(
+	"SELECT id, name FROM users WHERE email = $1",
+	email,
+)
+```
+
+The database driver treats the supplied email as a parameter value rather than SQL code.
+
+The same principle applies to prepared statements:
+
+```go
+stmt, err := db.Prepare(
+	"SELECT id, name FROM users WHERE email = $1",
+)
+if err != nil {
+	return err
+}
+defer stmt.Close()
+
+rows, err := stmt.Query(email)
+if err != nil {
+	return err
+}
+defer rows.Close()
+```
+
+### Important: Placeholders Are for Values
+
+SQL placeholders cannot generally represent table names, column names, or SQL keywords.
+
+For example, this does not safely select a dynamic column:
+
+```go
+db.Query(
+	"SELECT * FROM users ORDER BY $1",
+	"created_at",
+)
+```
+
+The placeholder represents a value, not an identifier.
+
+If you need dynamic sorting, use an allowlist of permitted column names.
+
+```go
+sortColumns := map[string]string{
+	"name":       "name",
+	"created_at": "created_at",
+}
+
+column, ok := sortColumns[userSort]
+if !ok {
+	column = "created_at"
+}
+
+query := "SELECT id, name FROM users ORDER BY " + column
+```
+
+The SQL fragment comes from a trusted allowlist, not directly from user input.
+
+Remember: Prepared statements and parameterized queries protect parameter values. They do not make arbitrary SQL string concatenation safe.
+
+---
+
+## 10. A Complete Reusable Prepared Statement Example
+
+Let's create a small repository-style example that prepares a statement once and reuses it to retrieve users.
+
+The example demonstrates:
+
+- Preparing a SELECT statement.
+- Executing it with different parameters.
+- Handling `sql.ErrNoRows`.
+- Closing the statement.
+- Passing a context to database operations.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+type User struct {
+	ID    int
+	Name  string
+	Email string
+}
+
+type UserRepository struct {
+	db      *sql.DB
+	getByID *sql.Stmt
+}
+
+func NewUserRepository(
+	ctx context.Context,
+	db *sql.DB,
+) (*UserRepository, error) {
+	stmt, err := db.PrepareContext(
+		ctx,
+		"SELECT id, name, email FROM users WHERE id = $1",
+	)
+	if err != nil {
+		return nil, fmt.Errorf("prepare user query: %w", err)
+	}
+
+	return &UserRepository{
+		db:      db,
+		getByID: stmt,
+	}, nil
+}
+
+func (r *UserRepository) GetByID(
+	ctx context.Context,
+	id int,
+) (User, error) {
+	var user User
+
+	err := r.getByID.QueryRowContext(
+		ctx,
+		id,
+	).Scan(
+		&user.ID,
+		&user.Name,
+		&user.Email,
+	)
+
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return User{}, fmt.Errorf("user %d not found: %w", id, err)
+		}
+
+		return User{}, fmt.Errorf("get user: %w", err)
+	}
+
+	return user, nil
+}
+
+func (r *UserRepository) Close() error {
+	return r.getByID.Close()
+}
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	if err := db.PingContext(ctx); err != nil {
+		log.Fatal(err)
+	}
+
+	repo, err := NewUserRepository(ctx, db)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer repo.Close()
+
+	for _, id := range []int{1, 2} {
+		user, err := repo.GetByID(ctx, id)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				fmt.Println("User not found:", id)
+				continue
+			}
+
+			log.Fatal(err)
+		}
+
+		fmt.Printf("%d: %s (%s)\n", user.ID, user.Name, user.Email)
+	}
+}
+```
+
+Run:
+
+```bash
+go mod init prepared-statements
+go get github.com/lib/pq
+go run .
+```
+
+Expected output:
+
+```text
+1: Siam (siam@example.com)
+2: Rahim (rahim@example.com)
+```
+
+The output assumes that users with IDs 1 and 2 exist in the database.
+
+The repository owns the prepared statement, so its `Close` method releases that resource. The application closes the repository before closing the database pool.
+
+For a larger application, this ownership pattern helps keep database resources organized.
+
+---
+
+## 11. Common Mistakes
+
+### 1. Preparing a Statement Inside a Loop
+
+Preparing the same SQL statement for every iteration adds unnecessary preparation and cleanup work.
+
+Better approach: Prepare the statement before the loop and reuse it for each operation.
+
+### 2. Forgetting to Close Statements
+
+Prepared statements consume resources and should not remain open after they are no longer needed.
+
+Better approach: Use `defer stmt.Close()` after successful preparation or give the statement a clearly managed owner.
+
+### 3. Assuming Prepared Statements Are Always Faster
+
+Preparing a query once does not guarantee better performance.
+
+For a one-time operation, preparation can add overhead without providing a meaningful benefit.
+
+Better approach: Use direct parameterized queries for simple operations and benchmark repeated workloads before optimizing.
+
+### 4. Confusing Parameterized Queries With Explicit Preparation
+
+A query executed through `db.Query` with placeholders is already parameterized.
+
+You do not need to call `db.Prepare` every time you want SQL injection protection.
+
+Better approach: Always separate SQL structure from user-supplied values, whether using direct queries or prepared statements.
+
+### 5. Forgetting That Statements Use Multiple Connections
+
+A statement prepared through `db.Prepare` belongs to the database pool abstraction, not one permanently shared PostgreSQL connection.
+
+The package and driver manage preparation as different connections are used.
+
+Better approach: Understand that preparation can occur separately across connections and avoid assuming there is only one server-side prepared statement.
+
+### 6. Using a Database Statement Inside the Wrong Transaction
+
+A statement prepared through `db.Prepare` is not automatically restricted to a particular transaction.
+
+Executing it directly may use a connection outside the transaction.
+
+Better approach: Use `tx.Prepare` or `tx.Stmt` when an operation must execute inside a transaction.
+
+### 7. Passing SQL Identifiers as Parameters
+
+Placeholders represent values, not table names, column names, or SQL keywords.
+
+Better approach: Use a strict allowlist for dynamic SQL identifiers and placeholders for all parameter values.
+
+### 8. Ignoring Context During Execution
+
+Using `PrepareContext` does not mean every later execution automatically inherits its context.
+
+Better approach: Use `ExecContext`, `QueryContext`, and `QueryRowContext` with the appropriate context for each execution.
+
+---
+
+## 12. Practice Exercises
+
+### Exercise 1: Create and Reuse an INSERT Statement
+
+Create a program that inserts three users into a PostgreSQL users table using one prepared statement.
+
+Requirements:
+
+- Prepare the INSERT statement once.
+- Use $1 and $2 placeholders.
+- Execute the statement inside a loop.
+- Print each inserted user's name.
+- Close the statement when finished.
+
+### Exercise 2: Prepare a SELECT Statement
+
+Create a function named `GetUserByID` that retrieves a user using a prepared statement.
+
+Requirements:
+
+- Accept `*sql.Stmt` and a user ID.
+- Use `QueryRowContext`.
+- Scan the result into a User struct.
+- Handle `sql.ErrNoRows`.
+- Return the user and an error.
+
+### Exercise 3: Use a Prepared Statement in a Transaction
+
+Create a function that inserts several products inside one transaction using a prepared statement.
+
+Requirements:
+
+- Start a transaction using `BeginTx`.
+- Prepare the INSERT statement using `tx.PrepareContext`.
+- Execute it for every product.
+- Roll back if any operation fails.
+- Commit after all operations succeed.
+- Close the prepared statement.
+
+### Solutions
+
+#### Solution 1: Create and Reuse an INSERT Statement
+
+```go
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"log"
+
+	_ "github.com/lib/pq"
+)
+
+type User struct {
+	Name  string
+	Email string
+}
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	users := []User{
+		{Name: "Siam", Email: "siam@example.com"},
+		{Name: "Rahim", Email: "rahim@example.com"},
+		{Name: "Karim", Email: "karim@example.com"},
+	}
+
+	stmt, err := db.Prepare(
+		"INSERT INTO users (name, email) VALUES ($1, $2)",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer stmt.Close()
+
+	for _, user := range users {
+		_, err := stmt.Exec(user.Name, user.Email)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		fmt.Println("Inserted:", user.Name)
+	}
+}
+```
+
+#### Solution 2: Prepare a SELECT Statement
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+type User struct {
+	ID    int
+	Name  string
+	Email string
+}
+
+func GetUserByID(
+	ctx context.Context,
+	stmt *sql.Stmt,
+	id int,
+) (User, error) {
+	var user User
+
+	err := stmt.QueryRowContext(ctx, id).Scan(
+		&user.ID,
+		&user.Name,
+		&user.Email,
+	)
+
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return User{}, fmt.Errorf("user not found: %w", err)
+		}
+
+		return User{}, err
+	}
+
+	return user, nil
+}
+```
+
+Prepare the statement before calling the function:
+
+```go
+stmt, err := db.PrepareContext(
+	ctx,
+	"SELECT id, name, email FROM users WHERE id = $1",
+)
+if err != nil {
+	return err
+}
+defer stmt.Close()
+
+user, err := GetUserByID(ctx, stmt, 1)
+```
+
+#### Solution 3: Use a Prepared Statement in a Transaction
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+type Product struct {
+	Name  string
+	Price int
+}
+
+func InsertProducts(
+	ctx context.Context,
+	db *sql.DB,
+	products []Product,
+) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.PrepareContext(
+		ctx,
+		"INSERT INTO products (name, price) VALUES ($1, $2)",
+	)
+	if err != nil {
+		return fmt.Errorf("prepare statement: %w", err)
+	}
+	defer stmt.Close()
+
+	for _, product := range products {
+		_, err := stmt.ExecContext(
+			ctx,
+			product.Name,
+			product.Price,
+		)
+		if err != nil {
+			return fmt.Errorf("insert product: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit transaction: %w", err)
+	}
+
+	return nil
+}
+```
+
+The deferred rollback protects against failures before the commit. The deferred statement close releases the prepared statement when the function returns.
+
+---
+
+## Summary
+
+- A prepared statement is an SQL statement prepared for execution and reused with different parameter values.
+- `db.Prepare` creates a prepared statement, while `db.PrepareContext` supports cancellation and deadlines during preparation.
+- `sql.Stmt` provides `Exec`, `Query`, `QueryRow`, and context-aware execution methods.
+- Reusing a prepared statement in a loop avoids repeatedly preparing the same SQL structure.
+- Always close prepared statements when they are no longer needed.
+- Use `tx.Prepare` or `tx.PrepareContext` when preparing statements inside a transaction.
+- `tx.Stmt` adapts an existing database statement for use within a transaction.
+- A statement prepared through `db.Prepare` can be used across multiple connections in the connection pool, with preparation managed by `database/sql` and the driver.
+- Ordinary parameterized queries already separate SQL structure from parameter values; explicit preparation is not required for SQL injection protection.
+- Prepared statements can help repeated operations, but they are not automatically faster for every workload.
+- SQL placeholders represent values, not dynamic table names, column names, or SQL keywords.
+- Choose between direct parameterized queries and prepared statements based on how the query is used, and measure performance before optimizing.

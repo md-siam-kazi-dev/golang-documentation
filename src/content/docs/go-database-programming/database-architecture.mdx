@@ -1,36 +1,2037 @@
 ---
 title: "Database Architecture"
-description: "Learn about database architecture in Go."
 order: 14
 section: "Go - Database Programming"
-slug: "database-architecture"
+description: "Learn how to design maintainable database architecture in Go using repositories, services, dependency injection, connection management, caching, and operational practices."
 ---
 
-## Overview
+Imagine running a restaurant. Customers place orders, waiters communicate those orders to the kitchen, and kitchen staff prepare the food. If every waiter directly managed the cooking equipment, ingredient storage, and accounting, the restaurant would quickly become difficult to manage.
 
-Database Architecture fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A well-designed Go application follows a similar principle. HTTP handlers receive requests, services coordinate business rules, and repositories communicate with the database. Each layer has a clear responsibility, making the application easier to test, maintain, and extend.
 
-## Key Concepts
+In this lesson, you will connect the database concepts from this section into a practical application architecture. You will learn the repository pattern, dependency injection, connection management, read/write separation, caching, and basic database operations in production.
 
-- Understand the core idea behind database architecture.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Understanding Database Architecture
+
+Database architecture describes how an application organizes database access and the responsibilities surrounding it.
+
+A small application might execute SQL directly inside an HTTP handler. This is simple initially, but as the application grows, handlers can become responsible for too many things.
+
+For example, a single handler might:
+
+- Parse request data.
+- Validate user input.
+- Execute SQL queries.
+- Apply business rules.
+- Handle database errors.
+- Build an HTTP response.
+
+Combining all these responsibilities makes code harder to test and reuse.
+
+A layered architecture separates these responsibilities into independent components.
+
+### Common application layers
+
+A typical Go backend can use three main layers:
+
+| Layer | Responsibility |
+|---|---|
+| Handler | Receives HTTP requests and sends HTTP responses |
+| Service | Implements application and business logic |
+| Repository | Reads and writes database records |
+
+The database sits behind the repository layer.
+
+```text
+             HTTP Client
+                  |
+                  v
+          +---------------+
+          |    Handler    |
+          +---------------+
+                  |
+                  v
+          +---------------+
+          |    Service    |
+          +---------------+
+                  |
+                  v
+          +---------------+
+          |  Repository   |
+          +---------------+
+                  |
+                  v
+          +---------------+
+          |   Database    |
+          +---------------+
+```
+
+Each layer communicates with the layer below it through functions or interfaces.
+
+For example, a handler calls a service method. The service calls a repository method. The repository executes SQL and returns the result.
+
+### Why separate layers?
+
+Layering provides several benefits:
+
+- **Maintainability:** Changes to database queries do not need to spread across every handler.
+- **Testability:** Services can be tested using fake repositories.
+- **Reusability:** Multiple handlers can use the same service.
+- **Separation of concerns:** Each component has a clear responsibility.
+- **Flexibility:** You can change database implementations without rewriting application logic.
+
+Layering does not mean creating as many packages as possible. A useful architecture is one where boundaries make responsibilities clearer rather than adding unnecessary complexity.
+
+---
+
+## 2. The Repository Pattern
+
+The repository pattern separates database operations from business logic.
+
+A repository provides methods that describe what the application needs from its data source.
+
+Instead of writing SQL inside a service, the service calls repository methods such as:
+
+```go
+user, err := userRepository.GetByID(ctx, 10)
+```
+
+The repository handles the actual SQL query.
+
+### Without a repository
+
+Consider a service that directly accesses PostgreSQL:
+
+```go
+func GetUser(db *sql.DB, id int64) (User, error) {
+    var user User
+
+    err := db.QueryRow(
+        "SELECT id, name, email FROM users WHERE id = $1",
+        id,
+    ).Scan(&user.ID, &user.Name, &user.Email)
+
+    return user, err
+}
+```
+
+This function mixes application logic with database implementation details.
+
+If several services need the same query, the SQL may be repeated in multiple places.
+
+### With a repository
+
+First, define a model:
+
+```go
+type User struct {
+    ID    int64
+    Name  string
+    Email string
+}
+```
+
+Define a repository interface:
+
+```go
+type UserRepository interface {
+    GetByID(ctx context.Context, id int64) (User, error)
+    Create(ctx context.Context, user User) (int64, error)
+    List(ctx context.Context) ([]User, error)
+}
+```
+
+The interface describes the operations available to the application.
+
+Now create a PostgreSQL implementation:
+
+```go
+type PostgresUserRepository struct {
+    db *sql.DB
+}
+```
+
+The repository receives a database connection pool and uses it to execute SQL.
+
+### Implementing the repository
+
+**File: `repository.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+    "context"
+    "database/sql"
+    "errors"
+)
 
-func main() {
-	fmt.Println("Hello from Database Architecture")
+var ErrUserNotFound = errors.New("user not found")
+
+type User struct {
+    ID    int64
+    Name  string
+    Email string
+}
+
+type UserRepository interface {
+    GetByID(ctx context.Context, id int64) (User, error)
+    Create(ctx context.Context, user User) (int64, error)
+    List(ctx context.Context) ([]User, error)
+}
+
+type PostgresUserRepository struct {
+    db *sql.DB
+}
+
+func NewPostgresUserRepository(db *sql.DB) *PostgresUserRepository {
+    return &PostgresUserRepository{
+        db: db,
+    }
+}
+
+func (r *PostgresUserRepository) GetByID(
+    ctx context.Context,
+    id int64,
+) (User, error) {
+    var user User
+
+    err := r.db.QueryRowContext(
+        ctx,
+        `SELECT id, name, email
+         FROM users
+         WHERE id = $1`,
+        id,
+    ).Scan(&user.ID, &user.Name, &user.Email)
+
+    if errors.Is(err, sql.ErrNoRows) {
+        return User{}, ErrUserNotFound
+    }
+
+    if err != nil {
+        return User{}, err
+    }
+
+    return user, nil
+}
+
+func (r *PostgresUserRepository) Create(
+    ctx context.Context,
+    user User,
+) (int64, error) {
+    var id int64
+
+    err := r.db.QueryRowContext(
+        ctx,
+        `INSERT INTO users (name, email)
+         VALUES ($1, $2)
+         RETURNING id`,
+        user.Name,
+        user.Email,
+    ).Scan(&id)
+
+    if err != nil {
+        return 0, err
+    }
+
+    return id, nil
+}
+
+func (r *PostgresUserRepository) List(
+    ctx context.Context,
+) ([]User, error) {
+    rows, err := r.db.QueryContext(
+        ctx,
+        `SELECT id, name, email
+         FROM users
+         ORDER BY id`,
+    )
+    if err != nil {
+        return nil, err
+    }
+    defer rows.Close()
+
+    var users []User
+
+    for rows.Next() {
+        var user User
+
+        if err := rows.Scan(
+            &user.ID,
+            &user.Name,
+            &user.Email,
+        ); err != nil {
+            return nil, err
+        }
+
+        users = append(users, user)
+    }
+
+    if err := rows.Err(); err != nil {
+        return nil, err
+    }
+
+    return users, nil
 }
 ```
 
-## Next Steps
+This repository uses only Go's standard library. It assumes the PostgreSQL database driver has been registered by the application.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying database architecture to a small project.
+Notice that the repository translates `sql.ErrNoRows` into an application-level error named `ErrUserNotFound`.
+
+The service can now handle a missing user without depending directly on `database/sql`.
+
+### Why use an interface?
+
+An interface makes it possible to replace the real repository with a fake implementation during testing.
+
+For example, a test can provide an in-memory repository without connecting to PostgreSQL.
+
+Interfaces should describe the behavior a consumer needs. Avoid creating interfaces for every struct automatically; add them when they provide a useful boundary.
+
+---
+
+## 3. Layering Handlers, Services, and Repositories
+
+The repository pattern handles database access, but a complete application also needs a place for business rules and HTTP handling.
+
+Consider a user registration feature.
+
+The request flow should look like this:
+
+1. A handler receives the HTTP request.
+2. The handler parses and validates the request.
+3. The handler calls a service.
+4. The service applies business rules.
+5. The service calls the repository.
+6. The repository inserts the record.
+7. The result travels back through the layers.
+
+### The handler layer
+
+Handlers understand HTTP.
+
+They should deal with:
+
+- Request parsing.
+- HTTP status codes.
+- Response encoding.
+- HTTP-specific validation.
+- Request context.
+
+Handlers should not contain large SQL queries or complex business workflows.
+
+### The service layer
+
+Services implement application behavior.
+
+For example, a registration service might:
+
+- Normalize an email address.
+- Check application-level registration rules.
+- Hash a password.
+- Create a user through the repository.
+- Convert infrastructure errors into meaningful application errors.
+
+A service should not need to know whether the repository uses PostgreSQL, SQLite, or an in-memory implementation.
+
+### The repository layer
+
+Repositories handle persistence.
+
+They are responsible for:
+
+- Executing SQL.
+- Scanning query results.
+- Managing database transactions.
+- Translating database errors when appropriate.
+- Persisting and retrieving records.
+
+A repository should not decide HTTP status codes or write HTTP responses.
+
+### Layer communication
+
+```text
+HTTP Request
+     |
+     v
+UserHandler
+     |
+     | Register request
+     v
+UserService
+     |
+     | Create user
+     v
+UserRepository
+     |
+     | SQL query
+     v
+PostgreSQL
+```
+
+The reverse path carries the result or error back to the handler.
+
+This separation makes each layer easier to understand and test independently.
+
+---
+
+## 4. Dependency Injection with *sql.DB
+
+Dependency injection means providing a component with the dependencies it needs instead of making it create those dependencies internally.
+
+For example, a repository needs access to a database connection pool.
+
+Rather than opening a new database connection inside every repository method, provide the existing `*sql.DB` when constructing the repository.
+
+### What is *sql.DB?
+
+The `database/sql` package provides `sql.DB`, which represents a database handle and connection pool.
+
+It is not a single permanent database connection. It manages multiple underlying connections and can be shared safely by concurrent goroutines.
+
+A typical application creates one `*sql.DB` during startup and passes it to components that need database access.
+
+### Constructor injection
+
+Consider this repository constructor:
+
+```go
+func NewPostgresUserRepository(
+    db *sql.DB,
+) *PostgresUserRepository {
+    return &PostgresUserRepository{
+        db: db,
+    }
+}
+```
+
+The database dependency is provided from outside.
+
+This makes the repository easier to test because tests can provide a test database or a suitable alternative.
+
+### Injecting the repository into a service
+
+**File: `service.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "errors"
+    "strings"
+)
+
+var ErrInvalidUser = errors.New("invalid user")
+
+type UserService struct {
+    users UserRepository
+}
+
+func NewUserService(users UserRepository) *UserService {
+    return &UserService{
+        users: users,
+    }
+}
+
+func (s *UserService) Register(
+    ctx context.Context,
+    name string,
+    email string,
+) (int64, error) {
+    name = strings.TrimSpace(name)
+    email = strings.ToLower(strings.TrimSpace(email))
+
+    if name == "" || email == "" {
+        return 0, ErrInvalidUser
+    }
+
+    user := User{
+        Name:  name,
+        Email: email,
+    }
+
+    return s.users.Create(ctx, user)
+}
+```
+
+The service receives a `UserRepository` interface rather than a concrete PostgreSQL repository.
+
+This means the service depends on behavior, not a specific database implementation.
+
+### Injecting the service into a handler
+
+**File: `handler.go`**
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "errors"
+    "net/http"
+)
+
+type UserHandler struct {
+    users *UserService
+}
+
+func NewUserHandler(users *UserService) *UserHandler {
+    return &UserHandler{
+        users: users,
+    }
+}
+
+type registerRequest struct {
+    Name  string `json:"name"`
+    Email string `json:"email"`
+}
+
+type registerResponse struct {
+    ID int64 `json:"id"`
+}
+
+func (h *UserHandler) Register(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    var req registerRequest
+
+    if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+        http.Error(
+            w,
+            "invalid request body",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    id, err := h.users.Register(
+        r.Context(),
+        req.Name,
+        req.Email,
+    )
+
+    if err != nil {
+        if errors.Is(err, ErrInvalidUser) {
+            http.Error(
+                w,
+                "name and email are required",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        http.Error(
+            w,
+            "could not create user",
+            http.StatusInternalServerError,
+        )
+        return
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+    w.WriteHeader(http.StatusCreated)
+
+    if err := json.NewEncoder(w).Encode(registerResponse{
+        ID: id,
+    }); err != nil {
+        return
+    }
+}
+```
+
+The handler knows about HTTP requests and responses, while the service knows about registration rules.
+
+The repository remains responsible for SQL.
+
+For a production API, also enforce request size limits, reject unexpected trailing JSON where appropriate, and avoid exposing internal database errors to clients.
+
+---
+
+## 5. Connection Management in a Real Application
+
+Database connection management is an important part of backend architecture.
+
+Opening a new database pool for every HTTP request is inefficient and can exhaust database resources.
+
+A better approach is to create one shared pool during application startup and reuse it throughout the application.
+
+### Application startup flow
+
+A typical application performs these steps:
+
+1. Read database configuration.
+2. Open the database pool.
+3. Configure connection limits.
+4. Verify connectivity.
+5. Construct repositories.
+6. Construct services.
+7. Construct handlers.
+8. Start the HTTP server.
+9. Close resources during shutdown.
+
+### Opening a database pool
+
+**File: `database.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "database/sql"
+    "fmt"
+    "time"
+)
+
+func OpenDatabase(
+    ctx context.Context,
+    driverName string,
+    dsn string,
+) (*sql.DB, error) {
+    db, err := sql.Open(driverName, dsn)
+    if err != nil {
+        return nil, fmt.Errorf("open database: %w", err)
+    }
+
+    db.SetMaxOpenConns(25)
+    db.SetMaxIdleConns(10)
+    db.SetConnMaxLifetime(30 * time.Minute)
+    db.SetConnMaxIdleTime(5 * time.Minute)
+
+    pingCtx, cancel := context.WithTimeout(
+        ctx,
+        5*time.Second,
+    )
+    defer cancel()
+
+    if err := db.PingContext(pingCtx); err != nil {
+        db.Close()
+        return nil, fmt.Errorf("ping database: %w", err)
+    }
+
+    return db, nil
+}
+```
+
+This function configures a shared connection pool and verifies that the database is reachable.
+
+The driver name must match a registered database driver. For example, a PostgreSQL application needs a PostgreSQL driver such as `github.com/lib/pq` or `github.com/jackc/pgx/v5/stdlib`.
+
+Those drivers are external packages, not part of the standard library.
+
+### Understanding connection pool settings
+
+| Method | Purpose |
+|---|---|
+| SetMaxOpenConns | Limits total open connections |
+| SetMaxIdleConns | Limits idle connections kept for reuse |
+| SetConnMaxLifetime | Limits how long a connection can be reused |
+| SetConnMaxIdleTime | Limits how long an idle connection can remain open |
+| PingContext | Checks database connectivity using a context |
+
+These settings should be based on the database's connection capacity and the application's workload.
+
+For example, setting every application instance to allow 100 connections can become dangerous if the application runs many instances.
+
+If five instances each allow 100 connections, they could collectively request up to 500 connections.
+
+### Why PingContext matters
+
+`sql.Open` generally creates a database handle without immediately establishing a connection.
+
+A successful call to `sql.Open` does not prove that the database is reachable.
+
+Use `PingContext` during startup to detect connection problems before accepting application traffic.
+
+### Closing the pool
+
+The application should close the pool during shutdown:
+
+```go
+defer db.Close()
+```
+
+Closing the pool prevents new database operations and releases resources as active connections finish.
+
+In a real server, use graceful shutdown so ongoing requests have time to complete before closing the database.
+
+---
+
+## 6. Read and Write Separation
+
+Some applications receive much more read traffic than write traffic.
+
+For example, an e-commerce application might serve thousands of product searches while receiving relatively few product updates.
+
+Read/write separation allows an application to send write operations to a primary database and read operations to one or more replicas.
+
+### Primary and replica architecture
+
+```text
+                Go Application
+                       |
+             +---------+---------+
+             |                   |
+             v                   v
+        Write Operations    Read Operations
+             |                   |
+             v                   v
+        Primary DB          Read Replica
+             |                   ^
+             |                   |
+             +---- Replication --+
+```
+
+The primary database accepts writes. Replicas receive replicated changes and serve selected read queries.
+
+This can help distribute read workloads, but it introduces additional complexity.
+
+### Separate database handles
+
+You can provide separate pools to repositories or services:
+
+```go
+type UserRepository struct {
+    writer *sql.DB
+    reader *sql.DB
+}
+
+func NewUserRepository(
+    writer *sql.DB,
+    reader *sql.DB,
+) *UserRepository {
+    return &UserRepository{
+        writer: writer,
+        reader: reader,
+    }
+}
+```
+
+Write operations use the primary:
+
+```go
+func (r *UserRepository) Create(
+    ctx context.Context,
+    user User,
+) (int64, error) {
+    var id int64
+
+    err := r.writer.QueryRowContext(
+        ctx,
+        `INSERT INTO users (name, email)
+         VALUES ($1, $2)
+         RETURNING id`,
+        user.Name,
+        user.Email,
+    ).Scan(&id)
+
+    return id, err
+}
+```
+
+Read operations can use the replica:
+
+```go
+func (r *UserRepository) GetByID(
+    ctx context.Context,
+    id int64,
+) (User, error) {
+    var user User
+
+    err := r.reader.QueryRowContext(
+        ctx,
+        `SELECT id, name, email
+         FROM users
+         WHERE id = $1`,
+        id,
+    ).Scan(&user.ID, &user.Name, &user.Email)
+
+    return user, err
+}
+```
+
+These methods show the basic routing idea. Production code should also normalize database errors and handle cases where the replica is unavailable.
+
+### Replication lag
+
+Database replicas may not receive changes immediately.
+
+Suppose a user creates an account and then immediately requests that account's profile.
+
+The write succeeds on the primary, but a replica might not have received the new record yet.
+
+This is called replication lag.
+
+It can cause a user to see stale data or temporarily receive a not-found response.
+
+### When should you use replicas?
+
+Read replicas are useful when:
+
+- Read traffic is significantly higher than write traffic.
+- The primary database needs workload reduction.
+- Reporting queries should not compete with critical writes.
+- The application can tolerate some replication delay.
+
+They are not automatically necessary for every application. A single well-configured database may be sufficient for a small or medium-sized application.
+
+For operations requiring immediate consistency, read from the primary or use a strategy that guarantees the required consistency.
+
+---
+
+## 7. Adding a Caching Layer
+
+A database query can become expensive when the same data is requested repeatedly.
+
+Caching stores frequently used results temporarily so the application can retrieve them without querying the database every time.
+
+For example, a product catalog may receive many requests for the same product details.
+
+Instead of querying PostgreSQL for every request, the application can cache the result.
+
+### Basic caching architecture
+
+```text
+             HTTP Request
+                  |
+                  v
+              Service
+                  |
+                  v
+               Cache
+                  |
+           +------+------+
+           |             |
+         Hit           Miss
+           |             |
+           v             v
+        Return        Repository
+                         |
+                         v
+                      Database
+                         |
+                         v
+                    Cache Result
+```
+
+A cache hit means the requested data is already available.
+
+A cache miss means the application must retrieve it from the database.
+
+### Cache-aside pattern
+
+The cache-aside pattern is a common caching strategy.
+
+Its basic flow is:
+
+1. Check the cache.
+2. If the value exists, return it.
+3. If the value is missing, query the repository.
+4. Store the result in the cache.
+5. Return the result.
+
+A simple in-memory cache can demonstrate the idea.
+
+**File: `cache.go`**
+
+```go
+package main
+
+import (
+    "sync"
+    "time"
+)
+
+type cacheEntry struct {
+    value     User
+    expiresAt time.Time
+}
+
+type UserCache struct {
+    mu      sync.RWMutex
+    entries map[int64]cacheEntry
+    ttl     time.Duration
+}
+
+func NewUserCache(ttl time.Duration) *UserCache {
+    return &UserCache{
+        entries: make(map[int64]cacheEntry),
+        ttl:     ttl,
+    }
+}
+
+func (c *UserCache) Get(id int64) (User, bool) {
+    c.mu.RLock()
+    entry, ok := c.entries[id]
+    c.mu.RUnlock()
+
+    if !ok {
+        return User{}, false
+    }
+
+    if time.Now().After(entry.expiresAt) {
+        c.mu.Lock()
+        delete(c.entries, id)
+        c.mu.Unlock()
+
+        return User{}, false
+    }
+
+    return entry.value, true
+}
+
+func (c *UserCache) Set(user User) {
+    c.mu.Lock()
+    defer c.mu.Unlock()
+
+    c.entries[user.ID] = cacheEntry{
+        value:     user,
+        expiresAt: time.Now().Add(c.ttl),
+    }
+}
+
+func (c *UserCache) Delete(id int64) {
+    c.mu.Lock()
+    defer c.mu.Unlock()
+
+    delete(c.entries, id)
+}
+```
+
+This cache is safe for concurrent access within one Go process.
+
+It is intentionally simple. A production cache may need memory limits, cleanup of expired entries, metrics, and protection against cache stampedes.
+
+### Using the cache in a service
+
+A service can check the cache before calling the repository:
+
+```go
+type CachedUserService struct {
+    users UserRepository
+    cache *UserCache
+}
+
+func (s *CachedUserService) GetByID(
+    ctx context.Context,
+    id int64,
+) (User, error) {
+    if user, ok := s.cache.Get(id); ok {
+        return user, nil
+    }
+
+    user, err := s.users.GetByID(ctx, id)
+    if err != nil {
+        return User{}, err
+    }
+
+    s.cache.Set(user)
+
+    return user, nil
+}
+```
+
+After updating or deleting a user, the application should invalidate the corresponding cached value.
+
+For example:
+
+```go
+s.cache.Delete(userID)
+```
+
+Without invalidation, users may continue seeing old information until the cache entry expires.
+
+### In-memory cache vs distributed cache
+
+An in-memory cache exists inside one application process.
+
+If your application runs three instances, each instance has its own cache. An update in one instance does not automatically update the other instances.
+
+A distributed cache such as Redis allows multiple application instances to share cached data.
+
+Redis is an external service, not part of Go's standard library.
+
+### Cache tradeoffs
+
+Caching can reduce database load and improve response times, but it introduces additional responsibilities:
+
+- Cache expiration.
+- Cache invalidation.
+- Memory usage.
+- Stale data.
+- Cache failures.
+- Consistency between the cache and database.
+
+Do not cache everything automatically. Cache data when repeated access and acceptable staleness make it worthwhile.
+
+---
+
+## 8. Database Backups and Recovery
+
+A production database contains important application data. Losing that data can affect users, business operations, and the reliability of your service.
+
+Backups create recoverable copies of database information.
+
+A database backup strategy should answer two questions:
+
+1. How much recent data can you afford to lose?
+2. How long can your application remain unavailable during recovery?
+
+### Full backups
+
+A full backup copies the database or its contents into a backup artifact.
+
+For PostgreSQL, `pg_dump` can create a logical backup:
+
+```bash
+pg_dump -U postgres -d shopdb -F c -f shopdb.backup
+```
+
+This command creates a custom-format backup file.
+
+You can restore it using `pg_restore`:
+
+```bash
+createdb -U postgres shopdb_restore
+
+pg_restore -U postgres \
+    -d shopdb_restore \
+    shopdb.backup
+```
+
+These commands require PostgreSQL client tools to be installed. They are operational tools, not Go packages.
+
+### Automated backups
+
+A production system should automate backups rather than depend on someone remembering to run them.
+
+A backup strategy commonly includes:
+
+- Scheduled full backups.
+- Appropriate backup retention.
+- Secure storage outside the database server.
+- Encryption where required.
+- Monitoring of backup failures.
+- Regular restore tests.
+
+Keeping every backup on the same server as the database is risky. A server failure or security incident could destroy both the database and its backups.
+
+### Point-in-time recovery
+
+Some database systems support point-in-time recovery using transaction logs or write-ahead logs.
+
+This allows an administrator to restore a database to a particular point in time within the available recovery window.
+
+For PostgreSQL, point-in-time recovery typically requires a base backup and continuous archiving of WAL files.
+
+### RPO and RTO
+
+Two important recovery concepts are:
+
+| Term | Meaning |
+|---|---|
+| RPO | Recovery Point Objective: the maximum acceptable amount of data loss |
+| RTO | Recovery Time Objective: the maximum acceptable recovery duration |
+
+For example, a business might define an RPO of 15 minutes and an RTO of 2 hours.
+
+These are targets, not automatic guarantees. Your backup and recovery system must be tested to verify that it can meet them.
+
+### Test your backups
+
+A successful backup command does not prove that your backup is usable.
+
+Regularly restore backups into a separate environment and verify that:
+
+- The database starts successfully.
+- Important tables exist.
+- Expected records are available.
+- Application queries work.
+- The recovery process meets your targets.
+
+A backup strategy is only reliable when recovery has been tested.
+
+---
+
+## 9. Database Monitoring and Observability
+
+A database can be running while still experiencing serious performance problems.
+
+For example:
+
+- Queries may become slower.
+- Connections may be exhausted.
+- Disk space may run out.
+- Locks may block important operations.
+- Replication may fall behind.
+- Backups may start failing.
+
+Monitoring helps identify these problems before they cause major outages.
+
+### Important database metrics
+
+| Metric | Why it matters |
+|---|---|
+| Open connections | Shows current connection usage |
+| Idle connections | Shows available pooled connections |
+| Wait count | Helps identify connection pool contention |
+| Query duration | Reveals slow database operations |
+| Error rate | Shows failed database operations |
+| Database size | Helps monitor storage growth |
+| CPU usage | Reveals processing pressure |
+| Memory usage | Helps identify resource pressure |
+| Disk usage | Prevents storage exhaustion |
+| Replication lag | Shows replica freshness |
+| Backup status | Confirms backup jobs are succeeding |
+
+### Monitoring the Go connection pool
+
+The `database/sql` package provides `DBStats`.
+
+Example:
+
+```go
+stats := db.Stats()
+
+fmt.Println("Open connections:", stats.OpenConnections)
+fmt.Println("In use:", stats.InUse)
+fmt.Println("Idle:", stats.Idle)
+fmt.Println("Wait count:", stats.WaitCount)
+fmt.Println("Wait duration:", stats.WaitDuration)
+```
+
+These values help you understand how the Go application is using its database connection pool.
+
+For example, a consistently high wait count may indicate that requests are waiting for available connections.
+
+Do not increase the connection limit blindly. First investigate query duration, request concurrency, and the database's available capacity.
+
+### Logging database errors
+
+Database errors should be recorded with enough context to investigate them.
+
+For example:
+
+```go
+id, err := repository.Create(ctx, user)
+if err != nil {
+    logger.Error(
+        "failed to create user",
+        "error", err,
+    )
+    return err
+}
+```
+
+Avoid logging passwords, access tokens, full payment details, or other sensitive information.
+
+### Slow query monitoring
+
+Slow queries can make an otherwise healthy application feel unresponsive.
+
+Use database query statistics and query plans to identify expensive operations.
+
+For PostgreSQL, `EXPLAIN` helps inspect a query plan, while `EXPLAIN ANALYZE` executes the query and reports actual execution information.
+
+Be careful with `EXPLAIN ANALYZE` on statements that modify data. Use an appropriate test environment or a safe transaction strategy.
+
+### Monitoring tools
+
+Common monitoring solutions include:
+
+- PostgreSQL statistics views.
+- PostgreSQL logs.
+- Prometheus for metrics collection.
+- Grafana for dashboards.
+- Managed database monitoring provided by cloud platforms.
+
+Prometheus and Grafana are external tools. They are not required to use Go's standard library, but they are commonly used in production environments.
+
+---
+
+## 10. Complete Application Structure
+
+Now combine the architecture concepts into one small Go application.
+
+The example uses:
+
+- Go's `net/http` for the HTTP server.
+- Go's `database/sql` for database access.
+- A repository for SQL operations.
+- A service for application logic.
+- A handler for HTTP requests.
+- Constructor injection for dependencies.
+- PostgreSQL through an external driver.
+
+### Project structure
+
+A practical project might look like this:
+
+```text
+user-api/
+│
+├── cmd/
+│   └── api/
+│       └── main.go
+│
+├── internal/
+│   ├── database/
+│   │   └── postgres.go
+│   │
+│   ├── user/
+│   │   ├── model.go
+│   │   ├── repository.go
+│   │   ├── service.go
+│   │   └── handler.go
+│   │
+│   └── httpserver/
+│       └── routes.go
+│
+├── migrations/
+│   └── 000001_create_users.up.sql
+│
+├── go.mod
+└── go.sum
+```
+
+The `cmd` directory contains application entry points.
+
+The `internal` directory contains implementation packages that are private to this Go module.
+
+The `migrations` directory contains versioned database schema changes.
+
+### Step 1: Initialize the project
+
+Run:
+
+```bash
+mkdir user-api
+cd user-api
+
+go mod init example.com/user-api
+```
+
+Install the PostgreSQL driver:
+
+```bash
+go get github.com/lib/pq
+```
+
+`github.com/lib/pq` is an external PostgreSQL driver. It registers the `postgres` driver name for use with `database/sql`.
+
+### Step 2: Create the database schema
+
+**File: `migrations/000001_create_users.up.sql`**
+
+```sql
+CREATE TABLE users (
+    id BIGSERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE
+);
+```
+
+For this small demonstration, apply the migration manually:
+
+```bash
+psql -U postgres -d user_api \
+    -f migrations/000001_create_users.up.sql
+```
+
+The database `user_api` must already exist.
+
+Expected result:
+
+```text
+CREATE TABLE
+```
+
+### Step 3: Create the database package
+
+**File: `internal/database/postgres.go`**
+
+```go
+package database
+
+import (
+    "context"
+    "database/sql"
+    "fmt"
+    "time"
+
+    _ "github.com/lib/pq"
+)
+
+func Open(
+    ctx context.Context,
+    dsn string,
+) (*sql.DB, error) {
+    db, err := sql.Open("postgres", dsn)
+    if err != nil {
+        return nil, fmt.Errorf("open database: %w", err)
+    }
+
+    db.SetMaxOpenConns(20)
+    db.SetMaxIdleConns(5)
+    db.SetConnMaxLifetime(30 * time.Minute)
+    db.SetConnMaxIdleTime(5 * time.Minute)
+
+    pingCtx, cancel := context.WithTimeout(
+        ctx,
+        5*time.Second,
+    )
+    defer cancel()
+
+    if err := db.PingContext(pingCtx); err != nil {
+        db.Close()
+        return nil, fmt.Errorf("ping database: %w", err)
+    }
+
+    return db, nil
+}
+```
+
+The blank import registers the PostgreSQL driver without importing its exported identifiers directly.
+
+The package returns a configured connection pool that can be shared by the rest of the application.
+
+### Step 4: Define the model
+
+**File: `internal/user/model.go`**
+
+```go
+package user
+
+type User struct {
+    ID    int64  `json:"id"`
+    Name  string `json:"name"`
+    Email string `json:"email"`
+}
+
+type CreateUserInput struct {
+    Name  string `json:"name"`
+    Email string `json:"email"`
+}
+```
+
+The model represents a user record.
+
+The input struct represents data accepted by the registration operation. Separating input types from database models prevents an HTTP client from directly controlling database-specific fields such as the generated ID.
+
+### Step 5: Create the repository
+
+**File: `internal/user/repository.go`**
+
+```go
+package user
+
+import (
+    "context"
+    "database/sql"
+    "errors"
+    "fmt"
+)
+
+var ErrNotFound = errors.New("user not found")
+
+type Repository interface {
+    Create(ctx context.Context, input CreateUserInput) (int64, error)
+    GetByID(ctx context.Context, id int64) (User, error)
+}
+
+type PostgresRepository struct {
+    db *sql.DB
+}
+
+func NewPostgresRepository(db *sql.DB) *PostgresRepository {
+    return &PostgresRepository{
+        db: db,
+    }
+}
+
+func (r *PostgresRepository) Create(
+    ctx context.Context,
+    input CreateUserInput,
+) (int64, error) {
+    var id int64
+
+    err := r.db.QueryRowContext(
+        ctx,
+        `INSERT INTO users (name, email)
+         VALUES ($1, $2)
+         RETURNING id`,
+        input.Name,
+        input.Email,
+    ).Scan(&id)
+
+    if err != nil {
+        return 0, fmt.Errorf("insert user: %w", err)
+    }
+
+    return id, nil
+}
+
+func (r *PostgresRepository) GetByID(
+    ctx context.Context,
+    id int64,
+) (User, error) {
+    var user User
+
+    err := r.db.QueryRowContext(
+        ctx,
+        `SELECT id, name, email
+         FROM users
+         WHERE id = $1`,
+        id,
+    ).Scan(
+        &user.ID,
+        &user.Name,
+        &user.Email,
+    )
+
+    if errors.Is(err, sql.ErrNoRows) {
+        return User{}, ErrNotFound
+    }
+
+    if err != nil {
+        return User{}, fmt.Errorf("get user: %w", err)
+    }
+
+    return user, nil
+}
+```
+
+The repository owns the SQL queries and database-specific error handling.
+
+The interface describes the operations required by the application rather than exposing `*sql.DB` to the service.
+
+### Step 6: Create the service
+
+**File: `internal/user/service.go`**
+
+```go
+package user
+
+import (
+    "context"
+    "errors"
+    "strings"
+)
+
+var ErrInvalidInput = errors.New("invalid user input")
+
+type Service struct {
+    repository Repository
+}
+
+func NewService(repository Repository) *Service {
+    return &Service{
+        repository: repository,
+    }
+}
+
+func (s *Service) Create(
+    ctx context.Context,
+    input CreateUserInput,
+) (int64, error) {
+    input.Name = strings.TrimSpace(input.Name)
+    input.Email = strings.ToLower(
+        strings.TrimSpace(input.Email),
+    )
+
+    if input.Name == "" || input.Email == "" {
+        return 0, ErrInvalidInput
+    }
+
+    return s.repository.Create(ctx, input)
+}
+
+func (s *Service) GetByID(
+    ctx context.Context,
+    id int64,
+) (User, error) {
+    if id <= 0 {
+        return User{}, ErrInvalidInput
+    }
+
+    return s.repository.GetByID(ctx, id)
+}
+```
+
+The service applies basic application rules before calling the repository.
+
+A production application should perform stronger email validation and handle duplicate email errors as a specific application-level outcome.
+
+### Step 7: Create the HTTP handler
+
+**File: `internal/user/handler.go`**
+
+```go
+package user
+
+import (
+    "encoding/json"
+    "errors"
+    "net/http"
+    "strconv"
+)
+
+type Handler struct {
+    service *Service
+}
+
+func NewHandler(service *Service) *Handler {
+    return &Handler{
+        service: service,
+    }
+}
+
+func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
+    var input CreateUserInput
+
+    if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+        http.Error(
+            w,
+            "invalid JSON",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    id, err := h.service.Create(r.Context(), input)
+    if err != nil {
+        if errors.Is(err, ErrInvalidInput) {
+            http.Error(
+                w,
+                "name and email are required",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        http.Error(
+            w,
+            "could not create user",
+            http.StatusInternalServerError,
+        )
+        return
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+    w.WriteHeader(http.StatusCreated)
+
+    json.NewEncoder(w).Encode(map[string]int64{
+        "id": id,
+    })
+}
+
+func (h *Handler) GetByID(w http.ResponseWriter, r *http.Request) {
+    id, err := strconv.ParseInt(
+        r.PathValue("id"),
+        10,
+        64,
+    )
+    if err != nil || id <= 0 {
+        http.Error(
+            w,
+            "invalid user ID",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    user, err := h.service.GetByID(r.Context(), id)
+    if err != nil {
+        if errors.Is(err, ErrInvalidInput) {
+            http.Error(
+                w,
+                "invalid user ID",
+                http.StatusBadRequest,
+            )
+            return
+        }
+
+        if errors.Is(err, ErrNotFound) {
+            http.Error(
+                w,
+                "user not found",
+                http.StatusNotFound,
+            )
+            return
+        }
+
+        http.Error(
+            w,
+            "could not retrieve user",
+            http.StatusInternalServerError,
+        )
+        return
+    }
+
+    w.Header().Set("Content-Type", "application/json")
+
+    if err := json.NewEncoder(w).Encode(user); err != nil {
+        return
+    }
+}
+```
+
+`Request.PathValue` is available with Go 1.22 and later.
+
+The handler converts HTTP input into service calls and translates application errors into HTTP responses.
+
+### Step 8: Register routes
+
+**File: `internal/httpserver/routes.go`**
+
+```go
+package httpserver
+
+import (
+    "net/http"
+
+    "example.com/user-api/internal/user"
+)
+
+func NewRouter(handler *user.Handler) http.Handler {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("POST /users", handler.Create)
+    mux.HandleFunc("GET /users/{id}", handler.GetByID)
+
+    return mux
+}
+```
+
+The standard library's `http.ServeMux` supports method-aware and path-parameter routes in Go 1.22 and later.
+
+### Step 9: Wire dependencies in main.go
+
+**File: `cmd/api/main.go`**
+
+```go
+package main
+
+import (
+    "context"
+    "log"
+    "net/http"
+    "os"
+    "os/signal"
+    "syscall"
+    "time"
+
+    "example.com/user-api/internal/database"
+    "example.com/user-api/internal/httpserver"
+    "example.com/user-api/internal/user"
+)
+
+func main() {
+    dsn := os.Getenv("DATABASE_URL")
+    if dsn == "" {
+        log.Fatal("DATABASE_URL is required")
+    }
+
+    startupCtx, cancel := context.WithTimeout(
+        context.Background(),
+        10*time.Second,
+    )
+    defer cancel()
+
+    db, err := database.Open(startupCtx, dsn)
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer db.Close()
+
+    repository := user.NewPostgresRepository(db)
+    service := user.NewService(repository)
+    handler := user.NewHandler(service)
+
+    router := httpserver.NewRouter(handler)
+
+    server := &http.Server{
+        Addr:              ":8080",
+        Handler:           router,
+        ReadHeaderTimeout: 5 * time.Second,
+    }
+
+    serverErrors := make(chan error, 1)
+
+    go func() {
+        log.Println("Server listening on :8080")
+        serverErrors <- server.ListenAndServe()
+    }()
+
+    signalCtx, stop := signal.NotifyContext(
+        context.Background(),
+        os.Interrupt,
+        syscall.SIGTERM,
+    )
+    defer stop()
+
+    select {
+    case err := <-serverErrors:
+        if err != nil && err != http.ErrServerClosed {
+            log.Fatal(err)
+        }
+
+    case <-signalCtx.Done():
+        shutdownCtx, shutdownCancel := context.WithTimeout(
+            context.Background(),
+            10*time.Second,
+        )
+        defer shutdownCancel()
+
+        if err := server.Shutdown(shutdownCtx); err != nil {
+            log.Printf("server shutdown error: %v", err)
+        }
+    }
+}
+```
+
+This is the composition root of the application.
+
+The composition root is where dependencies are created and connected. The database pool is created once, then injected into the repository, service, and handler.
+
+The server also uses graceful shutdown so active HTTP requests can finish before the database pool is closed.
+
+### Step 10: Run the application
+
+Set your PostgreSQL connection string:
+
+```bash
+export DATABASE_URL="host=localhost user=postgres password=yourpassword dbname=user_api port=5432 sslmode=disable"
+```
+
+Run the server:
+
+```bash
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Server listening on :8080
+```
+
+Create a user:
+
+```bash
+curl -X POST http://localhost:8080/users \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Siam","email":"siam@example.com"}'
+```
+
+Example response:
+
+```json
+{
+  "id": 1
+}
+```
+
+The ID depends on the current database sequence.
+
+Retrieve the user:
+
+```bash
+curl http://localhost:8080/users/1
+```
+
+Example response:
+
+```json
+{
+  "id": 1,
+  "name": "Siam",
+  "email": "siam@example.com"
+}
+```
+
+This small application demonstrates how HTTP handling, business logic, database access, dependency injection, and connection management work together.
+
+### Architecture responsibilities
+
+| Component | Main responsibility |
+|---|---|
+| cmd/api/main.go | Starts the application and wires dependencies |
+| internal/database | Opens and configures the database pool |
+| internal/user/model.go | Defines user data structures |
+| internal/user/repository.go | Executes SQL queries |
+| internal/user/service.go | Implements application rules |
+| internal/user/handler.go | Handles HTTP requests and responses |
+| internal/httpserver | Registers HTTP routes |
+| migrations | Stores database schema changes |
+
+This structure is a starting point, not a requirement for every Go project. A small application may need fewer packages, while a larger application may separate authentication, payments, and other business domains into their own modules.
+
+---
+
+## 11. Common Mistakes
+
+Database architecture can become unnecessarily complicated or unreliable when responsibilities are not clearly defined.
+
+### Mistake 1: Putting SQL directly inside HTTP handlers
+
+Handlers that contain SQL queries mix HTTP behavior with persistence logic.
+
+This makes testing and future changes more difficult.
+
+Better approach: Put SQL inside repositories and let handlers call services.
+
+### Mistake 2: Creating a new database pool for every request
+
+Calling `sql.Open` inside each handler creates unnecessary database handles and connection-management overhead.
+
+It can also exhaust the database's available connections.
+
+Better approach: Create one shared `*sql.DB` pool during application startup and inject it into repositories.
+
+### Mistake 3: Putting all business logic inside repositories
+
+Repositories should manage persistence, not every application rule.
+
+For example, an email registration policy belongs in a service rather than being mixed into SQL methods.
+
+Better approach: Keep business workflows in services and database operations in repositories.
+
+### Mistake 4: Creating interfaces for everything
+
+Interfaces are useful when they define a meaningful dependency boundary.
+
+Creating an interface for every struct without a practical reason adds unnecessary code and complexity.
+
+Better approach: Define interfaces around the behavior a consumer needs, especially when you want to replace a dependency during testing.
+
+### Mistake 5: Increasing connection limits without understanding the workload
+
+A large connection pool does not automatically make an application faster.
+
+Too many connections can overwhelm the database and reduce overall performance.
+
+Better approach: Monitor pool statistics, query duration, and database capacity before adjusting connection limits.
+
+### Mistake 6: Reading from replicas immediately after every write
+
+Replicas can lag behind the primary database.
+
+An application might successfully create a record but fail to retrieve it immediately from a replica.
+
+Better approach: Use the primary for operations requiring immediate read-after-write consistency.
+
+### Mistake 7: Caching data without an invalidation strategy
+
+A cache can return outdated information if the database changes but the cached value remains available.
+
+Better approach: Define expiration and invalidation rules before introducing caching.
+
+### Mistake 8: Assuming a successful backup guarantees recovery
+
+A backup may be incomplete, corrupted, or impossible to restore using the available recovery process.
+
+Better approach: Regularly restore backups in a separate environment and verify the recovered data.
+
+### Mistake 9: Ignoring database monitoring
+
+An application may appear healthy while its database is running out of connections or storage.
+
+Better approach: Monitor query performance, connection usage, database capacity, errors, replication, and backup status.
+
+### Mistake 10: Overengineering a small application
+
+Not every project needs multiple database replicas, distributed caching, several service layers, and complicated dependency injection.
+
+Better approach: Start with clear responsibilities and a shared connection pool. Add architectural components when actual requirements justify them.
+
+---
+
+## 12. Practice Exercises
+
+Use these exercises to apply the architecture concepts.
+
+### Exercise 1: Design a Repository
+
+Create a repository for a Product model.
+
+Requirements:
+
+- Define a Product struct with ID, Name, and Price.
+- Define a ProductRepository interface.
+- Add methods to create a product and retrieve a product by ID.
+- Implement the interface using `database/sql`.
+- Use parameterized SQL queries.
+- Return a meaningful error when a product does not exist.
+
+### Exercise 2: Separate Application Layers
+
+Design a small order-management application with three layers.
+
+Requirements:
+
+- Create an OrderHandler.
+- Create an OrderService.
+- Create an OrderRepository interface.
+- The handler should accept an order request.
+- The service should validate the order total.
+- The repository should save the order.
+- Inject dependencies through constructors.
+
+Explain which layer should handle database errors and which layer should convert errors into HTTP status codes.
+
+### Exercise 3: Plan a Production Database Architecture
+
+Imagine an e-commerce application with increasing traffic.
+
+Requirements:
+
+- One primary PostgreSQL database.
+- One read replica.
+- A shared database connection pool.
+- A caching layer for frequently requested product information.
+- Automated database backups.
+- Monitoring for slow queries and connection usage.
+
+Answer these questions:
+
+- Which database should handle new orders?
+- When can the application safely read from a replica?
+- How should product cache entries be invalidated after updates?
+- Which database metrics should be monitored?
+- How would you verify that backups can actually be restored?
+
+### Solutions
+
+#### Solution 1: Repository Design
+
+```go
+type Product struct {
+    ID    int64
+    Name  string
+    Price int64
+}
+
+type ProductRepository interface {
+    Create(ctx context.Context, product Product) (int64, error)
+    GetByID(ctx context.Context, id int64) (Product, error)
+}
+
+type PostgresProductRepository struct {
+    db *sql.DB
+}
+
+func NewProductRepository(db *sql.DB) *PostgresProductRepository {
+    return &PostgresProductRepository{
+        db: db,
+    }
+}
+
+func (r *PostgresProductRepository) Create(
+    ctx context.Context,
+    product Product,
+) (int64, error) {
+    var id int64
+
+    err := r.db.QueryRowContext(
+        ctx,
+        `INSERT INTO products (name, price)
+         VALUES ($1, $2)
+         RETURNING id`,
+        product.Name,
+        product.Price,
+    ).Scan(&id)
+
+    if err != nil {
+        return 0, err
+    }
+
+    return id, nil
+}
+
+func (r *PostgresProductRepository) GetByID(
+    ctx context.Context,
+    id int64,
+) (Product, error) {
+    var product Product
+
+    err := r.db.QueryRowContext(
+        ctx,
+        `SELECT id, name, price
+         FROM products
+         WHERE id = $1`,
+        id,
+    ).Scan(
+        &product.ID,
+        &product.Name,
+        &product.Price,
+    )
+
+    if errors.Is(err, sql.ErrNoRows) {
+        return Product{}, ErrProductNotFound
+    }
+
+    if err != nil {
+        return Product{}, err
+    }
+
+    return product, nil
+}
+```
+
+The repository contains the SQL operations and translates a missing database row into an application-level error.
+
+#### Solution 2: Layer Separation
+
+A suitable structure is:
+
+```text
+OrderHandler
+     |
+     v
+OrderService
+     |
+     v
+OrderRepository
+     |
+     v
+Database
+```
+
+The handler parses the HTTP request and converts application errors into HTTP responses.
+
+The service validates the order total and coordinates the operation.
+
+The repository executes SQL and returns database results or errors.
+
+A repository should not decide whether an error becomes HTTP 400 or HTTP 500. That decision belongs to the HTTP layer.
+
+#### Solution 3: Production Architecture
+
+- **New orders:** Send order creation and other write operations to the primary database.
+- **Replica reads:** Use replicas for read operations that can tolerate replication delay, such as some product listings and reports.
+- **Cache invalidation:** Delete or refresh the affected product cache entry after a successful database update. Use expiration as an additional safeguard.
+- **Monitoring:** Track open connections, connection wait time, query duration, error rates, database size, CPU, memory, disk usage, and replication lag.
+- **Backup verification:** Restore backups into a separate environment, check important tables and records, and verify that the recovery process meets the required RPO and RTO.
+
+---
+
+## Summary
+
+- Database architecture organizes how a Go application communicates with and manages its database.
+- The repository pattern separates SQL operations from application logic.
+- A layered architecture commonly uses handlers, services, and repositories.
+- Handlers manage HTTP requests and responses, services implement business rules, and repositories handle persistence.
+- Dependency injection provides components with their required dependencies instead of making them create those dependencies internally.
+- `*sql.DB` represents a shared, concurrency-safe database connection pool rather than a single permanent connection.
+- Configure connection limits, verify connectivity with `PingContext`, and close the pool during application shutdown.
+- Read/write separation sends writes to a primary database and selected reads to replicas, but replication lag can produce stale results.
+- Caching reduces repeated database queries but requires expiration and invalidation strategies.
+- Backups, tested recovery procedures, monitoring, and database metrics are essential operational practices.
+- A composition root connects the database, repositories, services, handlers, and HTTP server during application startup.
+- Start with a simple architecture that has clear responsibilities, then introduce replicas, caching, and additional infrastructure when the application's requirements justify them.

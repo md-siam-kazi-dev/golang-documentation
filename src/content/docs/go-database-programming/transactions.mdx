@@ -1,36 +1,1498 @@
 ---
 title: "Transactions"
-description: "Learn about transactions in Go."
 order: 6
 section: "Go - Database Programming"
-slug: "transactions"
+description: "Learn how to execute reliable PostgreSQL transactions in Go using BeginTx, Commit, Rollback, and safe transaction patterns."
 ---
 
-## Overview
+Imagine you are building a banking application. A customer wants to transfer $100 from one account to another. Your application must subtract $100 from the sender and add $100 to the receiver.
 
-Transactions fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+What happens if the first operation succeeds but the second one fails? The money disappears from the sender's account without reaching the receiver.
 
-## Key Concepts
+This is exactly the kind of problem database transactions solve. A transaction groups multiple database operations into one logical unit so they either succeed together or are rolled back together.
 
-- Understand the core idea behind transactions.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Understanding Database Transactions
+
+A database transaction is a group of operations treated as one unit of work.
+
+Instead of executing each SQL statement independently, your application begins a transaction, performs several operations, and then commits the changes when everything succeeds.
+
+If something fails before the commit, the application can roll back the transaction. This prevents partially completed operations from being stored as a successful result.
+
+### A simple example
+
+Suppose an application needs to transfer money between two accounts.
+
+The operation requires three steps:
+
+1. Subtract money from the sender.
+2. Add money to the receiver.
+3. Save both changes permanently.
+
+Without a transaction, the first update might succeed while the second fails.
+
+With a transaction, PostgreSQL can undo the first update if the second operation cannot complete.
+
+### Transaction lifecycle
+
+A typical transaction follows this sequence:
+
+```text
+Begin transaction
+|
+v
+Execute SQL operation 1
+|
+v
+Execute SQL operation 2
+|
+v
+Are all operations successful?
+|
++---+---+
+| |
+Yes No
+| |
+v v
+Commit Rollback
+| |
+v v
+Save Undo
+changes changes
+```
+
+The transaction is completed by either `Commit` or `Rollback`.
+
+---
+
+## 2. Understanding ACID Properties
+
+Reliable database transactions follow four important properties known as ACID.
+
+ACID stands for Atomicity, Consistency, Isolation, and Durability.
+
+### Atomicity
+
+Atomicity means that all operations in a transaction succeed together or fail together.
+
+For example, a money transfer must subtract money from one account and add it to another. If either operation fails, neither change should remain committed.
+
+### Consistency
+
+Consistency means a transaction must preserve the database's defined rules and constraints.
+
+For example, if an account balance cannot be negative, a transaction must not leave the database in a state where an account violates that rule.
+
+Consistency depends on application logic and database constraints working together.
+
+### Isolation
+
+Isolation controls how concurrent transactions interact with each other.
+
+Imagine two users trying to withdraw money from the same account at nearly the same time. Isolation determines how PostgreSQL handles those overlapping operations so they do not produce an incorrect result.
+
+PostgreSQL provides different isolation levels to control this behavior.
+
+### Durability
+
+Durability means that once a transaction is successfully committed, its changes are persisted according to the database's durability guarantees.
+
+Even if the application process stops after a successful commit, the committed transaction is not simply discarded.
+
+### ACID summary
+
+| Property | Meaning |
+|---|---|
+| Atomicity | All operations succeed or none are committed |
+| Consistency | Database rules remain valid |
+| Isolation | Concurrent transactions are controlled |
+| Durability | Committed changes are persisted |
+
+These properties make transactions essential for financial operations, order processing, inventory management, and other workflows involving multiple related database changes.
+
+---
+
+## 3. Creating the Example Database
+
+This lesson uses a simple `accounts` table to demonstrate transactions.
+
+Create a file named `schema.sql`.
+
+**File: `schema.sql`**
+
+```sql
+CREATE TABLE IF NOT EXISTS accounts (
+id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+owner VARCHAR(100) NOT NULL,
+balance NUMERIC(12, 2) NOT NULL CHECK (balance >= 0)
+);
+
+INSERT INTO accounts (owner, balance)
+VALUES
+('Alice', 1000.00),
+('Bob', 500.00)
+ON CONFLICT DO NOTHING;
+```
+
+Run the SQL file:
+
+```bash
+psql "$DATABASE_URL" -f schema.sql
+```
+
+Expected output when creating the table and inserting the sample accounts for the first time:
+
+```text
+CREATE TABLE
+INSERT 0 2
+```
+
+The `CHECK` constraint prevents an account from having a negative balance. This is important because database constraints protect data even if application code contains a mistake.
+
+The example assumes the accounts have IDs `1` and `2`. If your table already contains records, check their actual IDs before running the transfer.
+
+### Checking the sample accounts
+
+Execute:
+
+```sql
+SELECT id, owner, balance
+FROM accounts
+ORDER BY id;
+```
+
+Expected output:
+
+```text
+id | owner | balance
+----+-------+---------
+1 | Alice | 1000.00
+2 | Bob | 500.00
+```
+
+---
+
+## 4. Starting a Transaction with BeginTx
+
+Go's `database/sql` package provides `BeginTx` to start a transaction.
+
+The method accepts a context and transaction options. It returns a `*sql.Tx`, which you use to execute SQL statements inside the transaction.
+
+### Basic syntax
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return err
+}
+```
+
+The first argument is the context. The second argument contains transaction options, such as the isolation level.
+
+Passing `nil` uses the database driver's default transaction settings.
+
+### Understanding sql.Tx
+
+The `sql.Tx` type represents an active transaction.
+
+It provides methods similar to the database handle:
+
+| Method | Purpose |
+|---|---|
+| `BeginTx` | Starts a transaction |
+| `ExecContext` | Executes statements that do not return rows |
+| `QueryContext` | Executes queries returning multiple rows |
+| `QueryRowContext` | Executes a query returning one row |
+| `Commit` | Commits the transaction |
+| `Rollback` | Rolls back the transaction |
+
+Once a transaction begins, use its methods for every operation that belongs to that transaction.
+
+Do not execute one part through `db` and another through `tx`, because those operations may run on different database connections and will not necessarily belong to the same transaction.
+
+---
+
+## 5. Committing and Rolling Back
+
+After executing all transaction operations, you must finish the transaction.
+
+Use `Commit` when every operation succeeds. Use `Rollback` when an operation fails and the changes should not be committed.
+
+### Committing a transaction
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return err
+}
+
+_, err = tx.ExecContext(
+ctx,
+"UPDATE accounts SET balance = balance - $1 WHERE id = $2",
+100,
+1,
+)
+if err != nil {
+tx.Rollback()
+return err
+}
+
+if err := tx.Commit(); err != nil {
+return err
+}
+```
+
+The update is committed only after `Commit` succeeds.
+
+### Using defer for Rollback
+
+A common Go pattern is to defer `Rollback` immediately after beginning a transaction.
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return err
+}
+defer tx.Rollback()
+```
+
+This ensures that an unfinished transaction is rolled back when the function returns.
+
+You might wonder why `Rollback` is deferred even when the function eventually commits. After a successful commit, a later rollback attempt returns `sql.ErrTxDone`, because the transaction has already finished.
+
+That is harmless when the rollback result is intentionally ignored.
+
+### The recommended pattern
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return err
+}
+defer tx.Rollback()
+
+// Execute transaction operations.
+
+if err := tx.Commit(); err != nil {
+return err
+}
+
+return nil
+```
+
+This pattern is convenient because every early return automatically triggers the deferred rollback.
+
+You do not need to write a separate rollback statement after every possible error.
+
+### Important detail
+
+A transaction can be committed only once. After a successful `Commit` or `Rollback`, the transaction is finished and cannot be reused.
+
+---
+
+## 6. Building a Money Transfer Operation
+
+Now implement a real transaction that transfers money between two accounts.
+
+The transfer must:
+
+1. Verify that the sender has enough money.
+2. Subtract the transfer amount from the sender.
+3. Add the same amount to the receiver.
+4. Commit both updates together.
+
+The transaction should also reject invalid amounts and missing accounts.
+
+### Why use conditional updates?
+
+A simple approach is to read the sender's balance and then update it. However, another transaction could modify the balance between the read and update.
+
+Instead, use a conditional update:
+
+```sql
+UPDATE accounts
+SET balance = balance - $1
+WHERE id = $2 AND balance >= $1;
+```
+
+The balance check and subtraction happen as one database operation.
+
+Then inspect `RowsAffected` to determine whether the sender had enough money and existed.
+
+### Implementing TransferMoney
+
+Create `transfer.go`.
+
+**File: `transfer.go`**
 
 ```go
 package main
 
-import "fmt"
+import (
+"context"
+"database/sql"
+"errors"
+"fmt"
+)
 
-func main() {
-	fmt.Println("Hello from Transactions")
+func TransferMoney(
+ctx context.Context,
+db *sql.DB,
+fromID int64,
+toID int64,
+amount float64,
+) error {
+if amount <= 0 {
+return fmt.Errorf("transfer amount must be positive")
+}
+
+if fromID == toID {
+return fmt.Errorf("cannot transfer to the same account")
+}
+
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return fmt.Errorf("begin transaction: %w", err)
+}
+defer tx.Rollback()
+
+debitResult, err := tx.ExecContext(
+ctx,
+`
+UPDATE accounts
+SET balance = balance - $1
+WHERE id = $2 AND balance >= $1
+`,
+amount,
+fromID,
+)
+if err != nil {
+return fmt.Errorf("debit sender: %w", err)
+}
+
+debited, err := debitResult.RowsAffected()
+if err != nil {
+return fmt.Errorf("check sender update: %w", err)
+}
+
+if debited == 0 {
+return fmt.Errorf("sender not found or insufficient funds")
+}
+
+creditResult, err := tx.ExecContext(
+ctx,
+`
+UPDATE accounts
+SET balance = balance + $1
+WHERE id = $2
+`,
+amount,
+toID,
+)
+if err != nil {
+return fmt.Errorf("credit receiver: %w", err)
+}
+
+credited, err := creditResult.RowsAffected()
+if err != nil {
+return fmt.Errorf("check receiver update: %w", err)
+}
+
+if credited == 0 {
+return fmt.Errorf("receiver account not found")
+}
+
+if err := tx.Commit(); err != nil {
+return fmt.Errorf("commit transfer: %w", err)
+}
+
+return nil
 }
 ```
 
-## Next Steps
+The transaction performs the debit and credit using the same `tx` object. If the receiver does not exist, the function returns an error and the deferred rollback undoes the sender's debit.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying transactions to a small project.
+The `CHECK` constraint provides additional protection against negative balances. The conditional update also ensures that a withdrawal cannot succeed when the available balance is insufficient.
+
+### Understanding the transfer
+
+The sender update uses both the account ID and a balance condition.
+
+If no row is updated, the sender either does not exist or does not have enough money. The function stops before crediting the receiver.
+
+The receiver update is then checked separately. If it affects zero rows, the transaction returns without committing, so the sender's debit is rolled back.
+
+### Running the transfer
+
+Create `main.go`.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+"log"
+"time"
+)
+
+func main() {
+db, err := openDB()
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+err = TransferMoney(ctx, db, 1, 2, 100)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Transfer completed successfully")
+
+var aliceBalance, bobBalance float64
+
+err = db.QueryRowContext(
+ctx,
+"SELECT balance FROM accounts WHERE id = $1",
+1,
+).Scan(&aliceBalance)
+if err != nil {
+log.Fatal(err)
+}
+
+err = db.QueryRowContext(
+ctx,
+"SELECT balance FROM accounts WHERE id = $1",
+2,
+).Scan(&bobBalance)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Printf("Alice balance: %.2f\n", aliceBalance)
+fmt.Printf("Bob balance: %.2f\n", bobBalance)
+
+_ = sql.ErrNoRows
+}
+```
+
+The `database/sql` import is unnecessary in this example. Remove it from the import block; the complete imports are:
+
+```go
+import (
+"context"
+"fmt"
+"log"
+"time"
+)
+```
+
+Run the application:
+
+```bash
+go run .
+```
+
+Expected output for the initial balances:
+
+```text
+Transfer completed successfully
+Alice balance: 900.00
+Bob balance: 600.00
+```
+
+The output assumes the transfer succeeds and the initial balances are unchanged.
+
+---
+
+## 7. Understanding Rollback in Practice
+
+A rollback is what makes a transaction valuable when something goes wrong.
+
+Consider a transfer where Alice sends money to an account that does not exist.
+
+The sender's balance update may succeed inside the transaction. However, the receiver update affects zero rows.
+
+Because the function returns before calling `Commit`, the deferred rollback undoes the sender's update.
+
+### Testing a failed transfer
+
+Temporarily call the function with a nonexistent receiver ID:
+
+```go
+err := TransferMoney(ctx, db, 1, 9999, 100)
+if err != nil {
+fmt.Println("Transfer failed:", err)
+}
+```
+
+Expected output:
+
+```text
+Transfer failed: receiver account not found
+```
+
+Check the sender's balance afterward:
+
+```sql
+SELECT owner, balance
+FROM accounts
+WHERE id = 1;
+```
+
+The balance remains unchanged because the transaction was rolled back.
+
+### What happens after Commit?
+
+After `Commit` succeeds, the database permanently accepts the transaction's changes.
+
+A later `Rollback` cannot undo a committed transaction. If you need to reverse a completed business operation, you generally create a new compensating transaction rather than trying to roll back the old one.
+
+---
+
+## 8. Using a Transaction Helper
+
+As applications grow, many repository operations need transactions.
+
+Writing `BeginTx`, `defer Rollback`, error handling, and `Commit` in every function can create repeated code.
+
+A helper can centralize the transaction lifecycle.
+
+### Designing withTx
+
+Create `transaction.go`.
+
+**File: `transaction.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+)
+
+func withTx(
+ctx context.Context,
+db *sql.DB,
+fn func(*sql.Tx) error,
+) error {
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return fmt.Errorf("begin transaction: %w", err)
+}
+
+defer tx.Rollback()
+
+if err := fn(tx); err != nil {
+return err
+}
+
+if err := tx.Commit(); err != nil {
+return fmt.Errorf("commit transaction: %w", err)
+}
+
+return nil
+}
+```
+
+The helper accepts a callback that receives the transaction.
+
+It begins the transaction, runs the callback, and commits only when the callback returns no error. If the callback fails, the deferred rollback handles cleanup.
+
+### Refactoring TransferMoney
+
+You can now move the transfer operations into the callback.
+
+**File: `transfer.go`**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+)
+
+func TransferMoney(
+ctx context.Context,
+db *sql.DB,
+fromID int64,
+toID int64,
+amount float64,
+) error {
+if amount <= 0 {
+return fmt.Errorf("transfer amount must be positive")
+}
+
+if fromID == toID {
+return fmt.Errorf("cannot transfer to the same account")
+}
+
+return withTx(ctx, db, func(tx *sql.Tx) error {
+debitResult, err := tx.ExecContext(
+ctx,
+`
+UPDATE accounts
+SET balance = balance - $1
+WHERE id = $2 AND balance >= $1
+`,
+amount,
+fromID,
+)
+if err != nil {
+return fmt.Errorf("debit sender: %w", err)
+}
+
+debited, err := debitResult.RowsAffected()
+if err != nil {
+return fmt.Errorf("check sender update: %w", err)
+}
+
+if debited == 0 {
+return fmt.Errorf("sender not found or insufficient funds")
+}
+
+creditResult, err := tx.ExecContext(
+ctx,
+`
+UPDATE accounts
+SET balance = balance + $1
+WHERE id = $2
+`,
+amount,
+toID,
+)
+if err != nil {
+return fmt.Errorf("credit receiver: %w", err)
+}
+
+credited, err := creditResult.RowsAffected()
+if err != nil {
+return fmt.Errorf("check receiver update: %w", err)
+}
+
+if credited == 0 {
+return fmt.Errorf("receiver account not found")
+}
+
+return nil
+})
+}
+```
+
+The business logic remains in `TransferMoney`, while the helper handles the transaction lifecycle.
+
+This separation makes transaction management easier to reuse and keeps repository functions focused on their actual work.
+
+### When should you use a helper?
+
+A transaction helper is useful when multiple repository operations need the same transaction management pattern.
+
+However, avoid building an overly complicated abstraction for a small application. A simple helper should make the code easier to understand, not hide important database behavior.
+
+---
+
+## 9. Isolation Levels
+
+Transactions can execute at the same time. Isolation levels define how much one transaction can observe the changes made by another transaction.
+
+PostgreSQL supports four standard SQL isolation-level names, but its behavior differs from some other database systems.
+
+### Read Uncommitted
+
+This level is intended to allow transactions to read uncommitted changes made by other transactions.
+
+PostgreSQL treats `READ UNCOMMITTED` as `READ COMMITTED`. It does not expose dirty reads.
+
+### Read Committed
+
+This is PostgreSQL's default isolation level.
+
+Each statement sees data committed before that statement begins. Two queries inside the same transaction may see different committed data if another transaction commits between them.
+
+### Repeatable Read
+
+This level provides a stable snapshot for the transaction.
+
+Repeated reads of the same rows see the same committed snapshot, rather than seeing changes committed by other transactions after the snapshot was established.
+
+PostgreSQL's implementation also prevents phantom reads under this level, although serialization anomalies involving more complex operations can still occur.
+
+### Serializable
+
+This is the strictest standard isolation level.
+
+PostgreSQL attempts to ensure that concurrent transactions behave as though they had executed one at a time in some serial order.
+
+A transaction can fail with a serialization error when PostgreSQL detects that concurrent execution cannot safely be treated as serial.
+
+### Isolation level comparison
+
+| Isolation level | General behavior |
+|---|---|
+| Read Uncommitted | Treated as Read Committed in PostgreSQL |
+| Read Committed | Each statement gets a fresh committed snapshot |
+| Repeatable Read | Transaction uses a stable snapshot |
+| Serializable | Detects executions that cannot be safely serialized |
+
+Higher isolation can provide stronger guarantees, but it may also cause transactions to fail and require retries.
+
+### Setting an isolation level in Go
+
+Pass `sql.TxOptions` to `BeginTx`.
+
+```go
+tx, err := db.BeginTx(ctx, &sql.TxOptions{
+Isolation: sql.LevelSerializable,
+})
+if err != nil {
+return err
+}
+defer tx.Rollback()
+```
+
+The isolation level should be selected based on the correctness requirements of your operation.
+
+Do not automatically choose the strictest level for every query. Stronger isolation can increase contention and serialization failures.
+
+---
+
+## 10. Deadlocks and Retry Basics
+
+A deadlock happens when two or more transactions wait for locks held by each other.
+
+Consider two accounts:
+
+- Transaction A updates account 1, then tries to update account 2.
+- Transaction B updates account 2, then tries to update account 1.
+
+Each transaction may hold a lock needed by the other. Neither can continue.
+
+PostgreSQL detects deadlocks and aborts one transaction so the other can proceed.
+
+### Reducing deadlocks
+
+You can reduce the chance of deadlocks by following consistent locking patterns.
+
+For example, when transferring money, always update the account with the smaller ID first and the larger ID second.
+
+This reduces the chance that two transfers acquire the same locks in opposite orders.
+
+Other useful practices include:
+
+- Keep transactions short.
+- Avoid waiting for user input while a transaction is open.
+- Access shared records in a consistent order.
+- Add appropriate indexes so statements do not lock more rows than necessary.
+- Avoid unnecessary database operations inside a transaction.
+
+### Retrying failed transactions
+
+Some transaction failures are temporary.
+
+PostgreSQL uses SQLSTATE codes to identify database errors. Two important codes are:
+
+| SQLSTATE | Meaning |
+|---|---|
+| `40P01` | Deadlock detected |
+| `40001` | Serialization failure |
+
+A transaction may be retried after either error, provided the operation is safe to execute again.
+
+The retry must start a completely new transaction. You cannot reuse a transaction that PostgreSQL has already aborted.
+
+### Identifying PostgreSQL errors with lib/pq
+
+The external `github.com/lib/pq` driver exposes PostgreSQL error details through `pq.Error`.
+
+**External package:** `github.com/lib/pq`
+
+Create a helper:
+
+**File: `retry.go`**
+
+```go
+package main
+
+import (
+"errors"
+
+"github.com/lib/pq"
+)
+
+func isRetryableTransactionError(err error) bool {
+var pgErr *pq.Error
+
+if !errors.As(err, &pgErr) {
+return false
+}
+
+return pgErr.Code == "40P01" || pgErr.Code == "40001"
+}
+```
+
+`errors.As` searches the error chain for a PostgreSQL error. The helper returns `true` only for the two transaction failures selected for retry.
+
+### Implementing a bounded retry
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"time"
+)
+
+func retryTransaction(
+ctx context.Context,
+maxAttempts int,
+operation func() error,
+) error {
+if maxAttempts < 1 {
+return fmt.Errorf("max attempts must be at least 1")
+}
+
+var lastErr error
+
+for attempt := 1; attempt <= maxAttempts; attempt++ {
+if err := ctx.Err(); err != nil {
+return err
+}
+
+err := operation()
+if err == nil {
+return nil
+}
+
+lastErr = err
+
+if !isRetryableTransactionError(err) {
+return err
+}
+
+if attempt == maxAttempts {
+break
+}
+
+delay := time.Duration(attempt) * 100 * time.Millisecond
+
+timer := time.NewTimer(delay)
+
+select {
+case <-ctx.Done():
+if !timer.Stop() {
+<-timer.C
+}
+return ctx.Err()
+case <-timer.C:
+}
+}
+
+return fmt.Errorf("transaction failed after retries: %w", lastErr)
+}
+```
+
+This helper retries only recognized deadlock and serialization errors. It also limits the number of attempts and uses a short increasing delay between retries.
+
+### Using the retry helper
+
+```go
+err := retryTransaction(ctx, 3, func() error {
+return TransferMoney(ctx, db, 1, 2, 100)
+})
+if err != nil {
+log.Println("transfer failed:", err)
+}
+```
+
+Each call to `TransferMoney` starts a new transaction through `withTx`.
+
+### Important retry considerations
+
+Do not retry every database error. Invalid input, insufficient funds, missing accounts, and uniqueness violations are not normally fixed by repeating the same operation.
+
+Also be careful with external side effects. If a transaction sends an email or calls a payment service before committing, retrying the transaction might send the email or perform the external action more than once.
+
+Keep retryable transaction logic inside the database boundary whenever possible. For external effects, consider patterns such as an outbox table and idempotent processing.
+
+---
+
+## 11. Understanding Savepoints
+
+A savepoint allows a transaction to roll back part of its work without discarding the entire transaction.
+
+Imagine an order transaction that creates an order and then attempts an optional operation. If the optional operation fails, the application might want to undo only that part while keeping the order.
+
+PostgreSQL supports three main savepoint statements:
+
+```sql
+SAVEPOINT savepoint_name;
+```
+
+Creates a savepoint.
+
+```sql
+ROLLBACK TO SAVEPOINT savepoint_name;
+```
+
+Reverts changes made after the savepoint.
+
+```sql
+RELEASE SAVEPOINT savepoint_name;
+```
+
+Removes the savepoint while keeping changes made after it.
+
+### Example with Go
+
+Go's `database/sql` package does not expose dedicated savepoint methods. You can execute PostgreSQL savepoint statements through the transaction.
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return err
+}
+defer tx.Rollback()
+
+_, err = tx.ExecContext(ctx, `
+INSERT INTO accounts (owner, balance)
+VALUES ($1, $2)
+`, "Charlie", 200)
+if err != nil {
+return err
+}
+
+_, err = tx.ExecContext(ctx, "SAVEPOINT optional_step")
+if err != nil {
+return err
+}
+
+_, err = tx.ExecContext(ctx, `
+UPDATE accounts
+SET balance = balance - $1
+WHERE id = $2
+`, 50, 1)
+if err != nil {
+return err
+}
+
+// If the optional operation must be undone:
+// _, err = tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT optional_step")
+
+_, err = tx.ExecContext(ctx, "RELEASE SAVEPOINT optional_step")
+if err != nil {
+return err
+}
+
+if err := tx.Commit(); err != nil {
+return err
+}
+```
+
+The example shows the savepoint lifecycle, but a real application should decide explicitly whether to release the savepoint or roll back to it after the optional operation.
+
+A savepoint does not create an independent transaction. It exists inside the current transaction, and the outer transaction still needs to be committed or rolled back.
+
+Savepoints are useful for complex workflows, but ordinary CRUD operations generally do not need them.
+
+---
+
+## 12. Runnable Transaction Example
+
+Now put the transaction code together into a small application.
+
+The project structure is:
+
+```text
+transactions-example/
+├── database.go
+├── main.go
+├── schema.sql
+├── transaction.go
+├── transfer.go
+└── go.mod
+```
+
+The example uses the `openDB` function from the earlier database lesson and the `withTx` helper.
+
+### Running the application
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"log"
+"time"
+)
+
+func main() {
+db, err := openDB()
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+err = TransferMoney(ctx, db, 1, 2, 100)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Money transferred successfully")
+
+rows, err := db.QueryContext(
+ctx,
+"SELECT owner, balance FROM accounts ORDER BY id",
+)
+if err != nil {
+log.Fatal(err)
+}
+defer rows.Close()
+
+for rows.Next() {
+var owner string
+var balance float64
+
+if err := rows.Scan(&owner, &balance); err != nil {
+log.Fatal(err)
+}
+
+fmt.Printf("%s: %.2f\n", owner, balance)
+}
+
+if err := rows.Err(); err != nil {
+log.Fatal(err)
+}
+}
+```
+
+Run the program:
+
+```bash
+go run .
+```
+
+Expected output if Alice starts with 1000 and Bob starts with 500:
+
+```text
+Money transferred successfully
+Alice: 900.00
+Bob: 600.00
+```
+
+Every successful execution transfers another 100. Reset the sample balances before rerunning if you want the same expected output.
+
+### What this example demonstrates
+
+The application opens one database handle and passes it to the repository operation.
+
+`TransferMoney` uses `withTx` to ensure the debit and credit happen within one transaction. The final query runs after the transaction has committed, so it can read the updated balances.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Forgetting to commit
+
+Incorrect:
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return err
+}
+
+_, err = tx.ExecContext(ctx, query, value)
+if err != nil {
+return err
+}
+
+return nil
+```
+
+The transaction is never committed. When the function returns, the deferred cleanup or connection handling may roll it back, so the application should not assume the changes were saved.
+
+Correct:
+
+```go
+if err := tx.Commit(); err != nil {
+return err
+}
+```
+
+Always commit after all required operations succeed.
+
+### 2. Forgetting rollback on errors
+
+If a function returns early without committing or rolling back, the transaction can remain open until its resources are cleaned up.
+
+Use the deferred rollback pattern immediately after a successful `BeginTx`.
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return err
+}
+defer tx.Rollback()
+```
+
+This protects all early-return paths.
+
+### 3. Mixing db and tx operations
+
+Incorrect:
+
+```go
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return err
+}
+
+_, err = db.ExecContext(ctx, query, value)
+```
+
+The statement uses `db`, not `tx`. It may execute outside the transaction on another connection.
+
+Correct:
+
+```go
+_, err = tx.ExecContext(ctx, query, value)
+```
+
+Use the transaction object for every operation that must participate in the transaction.
+
+### 4. Reusing a completed transaction
+
+After calling `Commit` or `Rollback`, the transaction is finished.
+
+Do not execute additional queries through the same transaction object. Start a new transaction when another unit of work is needed.
+
+### 5. Ignoring commit errors
+
+Incorrect:
+
+```go
+tx.Commit()
+return nil
+```
+
+A commit can fail, and ignoring that error makes the application report success when the database has not confirmed a successful commit.
+
+Correct:
+
+```go
+if err := tx.Commit(); err != nil {
+return fmt.Errorf("commit transaction: %w", err)
+}
+```
+
+Always check the result of `Commit`.
+
+### 6. Retrying every database error
+
+Not every database failure is temporary.
+
+Retrying invalid SQL, insufficient funds, or a missing account will not normally solve the problem. Retry only errors that are known to be safe and potentially temporary, such as deadlocks and serialization failures.
+
+### 7. Keeping transactions open too long
+
+Long-running transactions hold database resources and can interfere with other operations.
+
+Do not wait for user input, perform slow network requests, or process large unrelated tasks while a transaction is open. Keep the transaction focused on the database work that must succeed together.
+
+### 8. Using inconsistent lock order
+
+Two transactions that update the same records in opposite orders can deadlock.
+
+Use a consistent record access order, especially when updating multiple accounts or inventory records.
+
+### 9. Assuming rollback can undo a committed transaction
+
+Once `Commit` succeeds, the transaction is finished.
+
+A rollback cannot reverse it. If a business operation needs to be reversed, execute a new compensating transaction.
+
+### 10. Assuming a retry can reuse the same transaction
+
+A transaction aborted by PostgreSQL cannot be reused.
+
+Retry the complete operation by starting a new transaction. Do not simply repeat the failed SQL statement on the same transaction object.
+
+---
+
+## 14. Practice Exercises
+
+Use the `accounts` table to complete these exercises.
+
+### Exercise 1: Deposit Money
+
+Create a function named `DepositMoney`.
+
+Requirements:
+
+- Accept a context, database handle, account ID, and amount.
+- Reject zero or negative amounts.
+- Start a transaction.
+- Increase the account balance.
+- Check `RowsAffected`.
+- Commit only when the account exists and the update succeeds.
+- Roll back automatically on errors.
+
+Expected function signature:
+
+```go
+func DepositMoney(
+ctx context.Context,
+db *sql.DB,
+accountID int64,
+amount float64,
+) error
+```
+
+### Exercise 2: Transfer with Transaction Helper
+
+Refactor the money transfer function to use `withTx`.
+
+Requirements:
+
+- Validate the amount.
+- Reject transfers to the same account.
+- Subtract from the sender.
+- Add to the receiver.
+- Check both affected-row counts.
+- Return errors from the callback so the helper rolls back.
+
+Expected function signature:
+
+```go
+func TransferWithHelper(
+ctx context.Context,
+db *sql.DB,
+fromID int64,
+toID int64,
+amount float64,
+) error
+```
+
+### Exercise 3: Read an Account Balance Inside a Transaction
+
+Create a function named `GetBalance`.
+
+Requirements:
+
+- Accept a context, database handle, and account ID.
+- Start a read-only transaction.
+- Use `QueryRowContext` through the transaction.
+- Return `sql.ErrNoRows` when the account does not exist.
+- Commit the transaction after a successful read.
+- Roll back automatically if an error occurs.
+
+Expected function signature:
+
+```go
+func GetBalance(
+ctx context.Context,
+db *sql.DB,
+accountID int64,
+) (float64, error)
+```
+
+### Solutions
+
+Try implementing each exercise before checking the solutions.
+
+#### Solution 1: DepositMoney
+
+```go
+func DepositMoney(
+ctx context.Context,
+db *sql.DB,
+accountID int64,
+amount float64,
+) error {
+if amount <= 0 {
+return fmt.Errorf("deposit amount must be positive")
+}
+
+return withTx(ctx, db, func(tx *sql.Tx) error {
+result, err := tx.ExecContext(
+ctx,
+`
+UPDATE accounts
+SET balance = balance + $1
+WHERE id = $2
+`,
+amount,
+accountID,
+)
+if err != nil {
+return fmt.Errorf("deposit money: %w", err)
+}
+
+affected, err := result.RowsAffected()
+if err != nil {
+return fmt.Errorf("check affected rows: %w", err)
+}
+
+if affected == 0 {
+return fmt.Errorf("account not found")
+}
+
+return nil
+})
+}
+```
+
+The helper commits the balance update only when the account exists and the SQL operation succeeds.
+
+#### Solution 2: TransferWithHelper
+
+```go
+func TransferWithHelper(
+ctx context.Context,
+db *sql.DB,
+fromID int64,
+toID int64,
+amount float64,
+) error {
+if amount <= 0 {
+return fmt.Errorf("transfer amount must be positive")
+}
+
+if fromID == toID {
+return fmt.Errorf("cannot transfer to the same account")
+}
+
+return withTx(ctx, db, func(tx *sql.Tx) error {
+result, err := tx.ExecContext(
+ctx,
+`
+UPDATE accounts
+SET balance = balance - $1
+WHERE id = $2 AND balance >= $1
+`,
+amount,
+fromID,
+)
+if err != nil {
+return fmt.Errorf("debit account: %w", err)
+}
+
+affected, err := result.RowsAffected()
+if err != nil {
+return fmt.Errorf("check debit: %w", err)
+}
+
+if affected == 0 {
+return fmt.Errorf("sender not found or insufficient funds")
+}
+
+result, err = tx.ExecContext(
+ctx,
+`
+UPDATE accounts
+SET balance = balance + $1
+WHERE id = $2
+`,
+amount,
+toID,
+)
+if err != nil {
+return fmt.Errorf("credit account: %w", err)
+}
+
+affected, err = result.RowsAffected()
+if err != nil {
+return fmt.Errorf("check credit: %w", err)
+}
+
+if affected == 0 {
+return fmt.Errorf("receiver not found")
+}
+
+return nil
+})
+}
+```
+
+The callback contains the transfer logic, while `withTx` manages the transaction lifecycle.
+
+#### Solution 3: GetBalance
+
+```go
+func GetBalance(
+ctx context.Context,
+db *sql.DB,
+accountID int64,
+) (float64, error) {
+tx, err := db.BeginTx(ctx, &sql.TxOptions{
+ReadOnly: true,
+})
+if err != nil {
+return 0, fmt.Errorf("begin read transaction: %w", err)
+}
+defer tx.Rollback()
+
+var balance float64
+
+err = tx.QueryRowContext(
+ctx,
+"SELECT balance FROM accounts WHERE id = $1",
+accountID,
+).Scan(&balance)
+
+if err != nil {
+return 0, fmt.Errorf("get account balance: %w", err)
+}
+
+if err := tx.Commit(); err != nil {
+return 0, fmt.Errorf("commit read transaction: %w", err)
+}
+
+return balance, nil
+}
+```
+
+The read-only transaction communicates that this operation does not intend to modify database records. The query still returns `sql.ErrNoRows` when the requested account does not exist.
+
+---
+
+## Summary
+
+- A database transaction groups multiple SQL operations into one logical unit of work.
+- ACID stands for Atomicity, Consistency, Isolation, and Durability.
+- Use `db.BeginTx(ctx, options)` to start a transaction in Go.
+- Use the returned `*sql.Tx` for every database operation that belongs to the transaction.
+- Call `Commit` when all operations succeed and check its returned error.
+- Defer `Rollback` immediately after beginning a transaction to handle early returns safely.
+- A money transfer should debit the sender and credit the receiver within the same transaction.
+- Use conditional updates and `RowsAffected` checks to handle missing accounts and insufficient funds.
+- PostgreSQL supports Read Committed, Repeatable Read, and Serializable behavior, with Read Uncommitted treated as Read Committed.
+- Deadlocks and serialization failures can sometimes be retried using a completely new transaction.
+- Savepoints allow partial rollback inside a transaction without ending the outer transaction.
+- A reusable `withTx` helper keeps transaction management separate from repository business logic.

@@ -1,38 +1,1413 @@
 ---
 title: "Connection Pooling"
-description: "Learn about connection pooling in Go."
 order: 7
 section: "Go - Database Programming"
-slug: "connection-pooling"
+description: "Learn how Go manages reusable database connections with sql.DB, configure connection pool limits, monitor pool health, and prevent connection leaks."
 ---
 
-Connection Pooling is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine running a busy restaurant. If every customer required the restaurant to hire a new chef, prepare a new kitchen, and then dismiss the chef after one meal, service would become slow and expensive. Instead, the restaurant keeps a team of chefs ready to serve customers, reusing them whenever possible.
 
-## Overview
+A database connection pool works in a similar way. Opening a database connection requires time and resources, so Go reuses existing connections instead of creating a new connection for every query.
 
-Connection Pooling fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In Go, the `database/sql` package provides connection pooling through `sql.DB`. Understanding how to configure and monitor this pool helps your application handle concurrent requests without overwhelming PostgreSQL.
 
-## Key Concepts
+---
 
-- Understand the core idea behind connection pooling.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Connection Pooling?
 
-## Example
+A database connection is a communication channel between your Go application and a database server. Your application uses this channel to execute SQL queries, receive results, and manage transactions.
+
+Creating a new connection involves several operations:
+
+- Establishing a network connection.
+- Performing the database startup handshake.
+- Authenticating the application.
+- Allocating resources on the database server.
+- Preparing the connection for queries.
+
+Repeating these operations for every database request wastes time and resources.
+
+Connection pooling solves this problem by keeping a collection of database connections available for reuse.
+
+### How a Connection Pool Works
+
+Suppose your application receives five database requests and has three available connections.
+
+- The first three requests acquire a connection.
+- The remaining two requests wait until a connection becomes available.
+- When a request finishes, its connection is returned to the pool.
+- A waiting request can then acquire that connection.
+
+The connection is not normally closed when a query finishes. It becomes available for another operation.
+
+```text
+Go Application
+|
+Database Pool
+|
++----------+----------+
+| | |
+Conn 1 Conn 2 Conn 3
+| | |
++----------+----------+
+|
+PostgreSQL
+```
+
+The pool controls how many connections can be open simultaneously and how many unused connections can remain ready for future requests.
+
+### Why Pooling Matters
+
+Connection pooling provides several benefits:
+
+- **Better performance:** Reusing connections avoids repeatedly establishing network connections.
+- **Resource management:** The application can limit the number of open database connections.
+- **Concurrency control:** Multiple goroutines can safely request connections through the same pool.
+- **Predictable database load:** Connection limits help prevent an application from overwhelming PostgreSQL.
+- **Improved resource utilization:** Idle connections can be reused instead of constantly discarded and recreated.
+
+Without sensible pooling, a busy application might open too many connections and exhaust the database server's available connection slots.
+
+---
+
+## 2. Understanding sql.DB
+
+The `database/sql` package represents a connection pool with the `sql.DB` type.
+
+Despite its name, `sql.DB` is not a single database connection. It manages multiple connections and creates new ones when necessary.
+
+A typical application creates one `sql.DB` instance and shares it across handlers, services, and repositories.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"database/sql"
+	"log"
+	"net/http"
+
+	_ "github.com/lib/pq"
+)
 
 func main() {
-	fmt.Println("Hello from Connection Pooling")
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		if err := db.PingContext(r.Context()); err != nil {
+			http.Error(w, "Database unavailable", http.StatusServiceUnavailable)
+			return
+		}
+
+		w.Write([]byte("Database is healthy"))
+	})
+
+	log.Fatal(http.ListenAndServe(":8080", nil))
 }
 ```
 
-## Next Steps
+### Important: sql.Open Does Not Necessarily Connect
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying connection pooling to a small project.
+Calling `sql.Open` usually validates the driver name and stores the connection configuration. It does not guarantee that a database connection has been established.
+
+Use `Ping` or `PingContext` to check whether the database is reachable.
+
+```go
+db, err := sql.Open("postgres", connectionString)
+if err != nil {
+	log.Fatal(err)
+}
+
+if err := db.Ping(); err != nil {
+	log.Fatal(err)
+}
+```
+
+The `PingContext` method is preferable when you need a timeout or request cancellation.
+
+### Why Use One Shared sql.DB?
+
+The `sql.DB` type is safe for concurrent use by multiple goroutines.
+
+You generally should not create a new `sql.DB` for every HTTP request. Doing so creates separate pools, makes connection limits harder to control, and can overwhelm PostgreSQL.
+
+A shared pool is usually initialized during application startup and passed to the components that need database access.
+
+---
+
+## 3. Configuring Maximum Open Connections
+
+The first important pool setting is `SetMaxOpenConns`.
+
+It defines the maximum number of open connections that the pool can maintain at the same time.
+
+```go
+db.SetMaxOpenConns(25)
+```
+
+This means the pool can have up to 25 open connections, including connections currently being used and connections that are idle.
+
+If all 25 connections are occupied, additional operations that need a connection must wait.
+
+### What Happens When the Limit Is Reached?
+
+Imagine the pool has a maximum of two connections.
+
+```go
+db.SetMaxOpenConns(2)
+```
+
+Now suppose three goroutines execute database queries simultaneously.
+
+- Goroutine A acquires connection 1.
+- Goroutine B acquires connection 2.
+- Goroutine C waits because no connection is available.
+
+When A or B releases a connection, C can continue.
+
+This behavior prevents the application from opening unlimited database connections.
+
+However, a limit that is too low can cause unnecessary waiting and slow down requests.
+
+### Setting the Maximum Open Connections
+
+Create a small application to observe how a pool is configured.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"log"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	db.SetMaxOpenConns(10)
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	stats := db.Stats()
+
+	fmt.Println("Maximum open connections:", 10)
+	fmt.Println("Currently open connections:", stats.OpenConnections)
+
+	time.Sleep(time.Second)
+}
+```
+
+Run:
+
+```bash
+go mod init connection-pooling
+go get github.com/lib/pq
+go run .
+```
+
+Expected output:
+
+```text
+Maximum open connections: 10
+Currently open connections: 1
+```
+
+The exact number of open connections depends on when the statistics are collected and whether the pool has needed additional connections.
+
+---
+
+## 4. Configuring Maximum Idle Connections
+
+An idle connection is an open database connection that is not currently executing an operation.
+
+The pool can keep idle connections ready for future requests. This avoids creating a new connection every time the application needs to access PostgreSQL.
+
+Use `SetMaxIdleConns` to control the maximum number of idle connections.
+
+```go
+db.SetMaxIdleConns(5)
+```
+
+This allows the pool to retain up to five idle connections.
+
+### Open Connections vs Idle Connections
+
+These settings control different things:
+
+| Setting | Meaning |
+|---|---|
+| Max open connections | Maximum number of open connections |
+| Max idle connections | Maximum number of unused connections kept available |
+
+For example:
+
+```go
+db.SetMaxOpenConns(20)
+db.SetMaxIdleConns(5)
+```
+
+The pool can use up to 20 open connections, but it will retain no more than five idle connections.
+
+When more than five connections become idle, the pool may close the excess connections.
+
+### Why Not Keep Every Connection Idle?
+
+Keeping too many idle connections wastes resources.
+
+PostgreSQL must maintain resources for every open client connection, even when the application is not executing queries.
+
+On the other hand, keeping too few idle connections can cause frequent connection creation during traffic spikes.
+
+The right value depends on your application's workload and available database resources.
+
+---
+
+## 5. Configuring Connection Lifetime
+
+A database connection should not necessarily remain open forever.
+
+Connections can become stale because of network changes, database restarts, infrastructure timeouts, or other operational conditions.
+
+Use `SetConnMaxLifetime` to define the maximum amount of time a connection can be reused.
+
+```go
+db.SetConnMaxLifetime(30 * time.Minute)
+```
+
+After a connection reaches its maximum lifetime, the pool closes it when it is no longer in use and creates another connection when needed.
+
+The lifetime is not a guarantee that an active query will be interrupted exactly when the duration expires.
+
+### Why Set a Connection Lifetime?
+
+Consider an application deployed behind a network proxy. The proxy may close connections after a certain period.
+
+If your application keeps reusing an old connection, it might encounter unexpected connection failures.
+
+A reasonable connection lifetime helps rotate connections periodically.
+
+```go
+db.SetConnMaxLifetime(30 * time.Minute)
+```
+
+Choose a duration that works with your database infrastructure and any network connection limits.
+
+Do not assume that a shorter lifetime is always better. Extremely short lifetimes can cause unnecessary connection creation and authentication overhead.
+
+---
+
+## 6. Configuring Connection Idle Time
+
+Connection lifetime controls the maximum age of a connection.
+
+Connection idle time controls how long a connection can remain unused before the pool closes it.
+
+Use `SetConnMaxIdleTime` to configure this behavior.
+
+```go
+db.SetConnMaxIdleTime(5 * time.Minute)
+```
+
+If a connection remains idle longer than the configured duration, the pool can close it.
+
+This is useful when your application experiences irregular traffic.
+
+For example, an application might receive many requests during business hours but very few requests overnight. Keeping every connection open during long periods of inactivity may waste database resources.
+
+### Lifetime vs Idle Time
+
+| Method | Controls |
+|---|---|
+| SetConnMaxLifetime | Maximum age of a connection |
+| SetConnMaxIdleTime | Maximum duration a connection remains idle |
+
+You can configure both settings together.
+
+```go
+db.SetMaxOpenConns(20)
+db.SetMaxIdleConns(5)
+
+db.SetConnMaxLifetime(30 * time.Minute)
+db.SetConnMaxIdleTime(5 * time.Minute)
+```
+
+A connection can be closed because it reaches either configured limit.
+
+---
+
+## 7. Configuring a Complete Connection Pool
+
+Now combine the four pool settings into one initialization function.
+
+This approach keeps database configuration in one place and makes the application easier to maintain.
+
+**File: `database.go`**
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+func OpenDatabase(ctx context.Context, dsn string) (*sql.DB, error) {
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+
+	db.SetMaxOpenConns(20)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("ping database: %w", err)
+	}
+
+	return db, nil
+}
+```
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"time"
+)
+
+func main() {
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	db, err := OpenDatabase(
+		ctx,
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	log.Println("Database connection pool initialized")
+}
+```
+
+Run:
+
+```bash
+go mod init connection-pooling
+go get github.com/lib/pq
+go run .
+```
+
+Expected output:
+
+```text
+Database connection pool initialized
+```
+
+The example assumes PostgreSQL is running and the connection details are correct.
+
+For production applications, keep credentials in environment variables or a secrets manager instead of hardcoding them.
+
+---
+
+## 8. Sizing the Pool Against PostgreSQL
+
+Configuring the pool is not just about choosing a number that works for one application instance.
+
+PostgreSQL has a server-side connection limit controlled by `max_connections`.
+
+You can inspect the configured value with SQL:
+
+```sql
+SHOW max_connections;
+```
+
+You can also inspect how many connections are currently being used:
+
+```sql
+SELECT COUNT(*)
+FROM pg_stat_activity;
+```
+
+Each application connection consumes a PostgreSQL connection slot.
+
+If your application opens more connections than PostgreSQL can handle, new connections may fail.
+
+### Consider Multiple Application Instances
+
+Imagine your application has three deployed instances.
+
+Each instance is configured with:
+
+```go
+db.SetMaxOpenConns(20)
+```
+
+The maximum possible application connections are:
+
+```text
+3 instances × 20 connections = 60 connections
+```
+
+This is the total potential connection usage from your application, not just the connection count of one instance.
+
+Now imagine PostgreSQL allows 100 connections.
+
+Other services, administrative tools, background workers, and monitoring systems may also need connections.
+
+You should not allocate all 100 connections to your web application.
+
+### A Practical Sizing Example
+
+Suppose PostgreSQL has a connection limit of 100.
+
+You might plan the budget like this:
+
+| Connection consumer | Reserved connections |
+|---|---:|
+| Web application instances | 60 |
+| Background workers | 10 |
+| Administrative and monitoring tools | 10 |
+| Other services and safety margin | 20 |
+| Total | 100 |
+
+If the web application runs three instances, you could configure each instance with a maximum of 20 connections.
+
+```go
+db.SetMaxOpenConns(20)
+```
+
+The exact allocation depends on workload, infrastructure, and the number of application replicas.
+
+### Important Sizing Rules
+
+- Calculate the maximum connection usage across all application instances.
+- Include background workers and scheduled jobs in your calculation.
+- Reserve connections for administration and other services.
+- Avoid configuring every application instance to use the full PostgreSQL connection limit.
+- Monitor actual usage before increasing connection limits.
+
+Increasing PostgreSQL's `max_connections` is not a universal solution. Every connection consumes server resources, so a higher limit can increase memory usage and resource contention.
+
+### Connection Poolers
+
+For applications that need many short-lived database operations or have a large number of application instances, an external connection pooler may help.
+
+One popular option is PgBouncer.
+
+PgBouncer sits between your application and PostgreSQL. It can manage a larger number of client connections while reusing a smaller number of server connections.
+
+It introduces additional configuration and operational considerations, particularly around transaction pooling and session-level features.
+
+Do not add an external pooler automatically. First understand your application's connection usage and determine whether the built-in `sql.DB` pool is sufficient.
+
+---
+
+## 9. Monitoring Pool Statistics with db.Stats
+
+Configuring a pool is only part of the job. You also need to understand whether the pool is behaving as expected.
+
+Go provides the `db.Stats()` method to inspect connection pool statistics.
+
+```go
+stats := db.Stats()
+```
+
+It returns a `sql.DBStats` value containing information about the pool.
+
+### Important Statistics
+
+| Field | Meaning |
+|---|---|
+| OpenConnections | Current number of open connections |
+| InUse | Connections currently being used |
+| Idle | Connections currently idle |
+| WaitCount | Total number of times operations waited for a connection |
+| WaitDuration | Total time spent waiting for connections |
+| MaxOpenConnections | Configured maximum open connections |
+| MaxIdleClosed | Connections closed because the idle connection limit was exceeded |
+| MaxIdleTimeClosed | Connections closed because they exceeded the idle time |
+| MaxLifetimeClosed | Connections closed because they exceeded the maximum lifetime |
+
+These statistics help you identify connection pressure and potential pool configuration problems.
+
+### Understanding InUse and Idle
+
+Suppose your pool reports:
+
+```text
+OpenConnections: 10
+InUse: 7
+Idle: 3
+```
+
+This means:
+
+- Ten connections are currently open.
+- Seven connections are being used.
+- Three connections are available for reuse.
+
+The following relationship should normally hold:
+
+```text
+OpenConnections = InUse + Idle
+```
+
+### Understanding WaitCount
+
+`WaitCount` tells you how many times an operation had to wait for an available connection.
+
+A high value can indicate that your application frequently reaches its maximum connection limit.
+
+However, the value is cumulative. A high number alone does not prove that the pool is currently unhealthy.
+
+Monitor changes over time alongside `WaitDuration`, request latency, and the current number of connections in use.
+
+### Building a Pool Monitoring Function
+
+**File: `stats.go`**
+
+```go
+package main
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+func PrintPoolStats(db *sql.DB) {
+	stats := db.Stats()
+
+	fmt.Println("Database Pool Statistics")
+	fmt.Println("------------------------")
+
+	fmt.Println("Open connections:", stats.OpenConnections)
+	fmt.Println("In-use connections:", stats.InUse)
+	fmt.Println("Idle connections:", stats.Idle)
+
+	fmt.Println("Maximum open connections:", stats.MaxOpenConnections)
+	fmt.Println("Wait count:", stats.WaitCount)
+	fmt.Println("Wait duration:", stats.WaitDuration)
+
+	fmt.Println("Closed due to idle limit:", stats.MaxIdleClosed)
+	fmt.Println("Closed due to idle time:", stats.MaxIdleTimeClosed)
+	fmt.Println("Closed due to lifetime:", stats.MaxLifetimeClosed)
+}
+```
+
+Call it after initializing the database:
+
+```go
+PrintPoolStats(db)
+```
+
+Example output:
+
+```text
+Database Pool Statistics
+------------------------
+Open connections: 3
+In-use connections: 0
+Idle connections: 3
+Maximum open connections: 20
+Wait count: 0
+Wait duration: 0s
+Closed due to idle limit: 0
+Closed due to idle time: 0
+Closed due to lifetime: 0
+```
+
+These values are illustrative. Actual results depend on application activity and the pool's current state.
+
+### Monitoring Over Time
+
+A single statistics snapshot may not reveal the real problem.
+
+For production applications, collect pool statistics periodically and send them to your monitoring system.
+
+Useful metrics include:
+
+- Open connections.
+- Connections in use.
+- Idle connections.
+- Connection wait count.
+- Connection wait duration.
+- Connection closures due to lifetime or idle limits.
+
+Compare these metrics with request latency and PostgreSQL server metrics.
+
+If `InUse` stays close to `MaxOpenConnections` and `WaitCount` continues increasing, investigate whether the pool is undersized or database operations are taking too long.
+
+---
+
+## 10. What Happens When the Pool Is Exhausted?
+
+A pool is exhausted when every allowed open connection is currently occupied and another operation needs a connection.
+
+For example:
+
+```go
+db.SetMaxOpenConns(2)
+```
+
+If two goroutines are already using database connections, a third goroutine must wait.
+
+The `database/sql` package does not normally create unlimited additional connections beyond the configured maximum.
+
+Instead, it waits for a connection to become available.
+
+### Why Waiting Can Become a Problem
+
+Imagine an HTTP server receiving hundreds of requests.
+
+If database queries take a long time, requests can accumulate while waiting for connections.
+
+This can increase response latency and consume application resources.
+
+A query that waits indefinitely because its context has no deadline can make the problem worse.
+
+Use `QueryContext`, `QueryRowContext`, `ExecContext`, and other context-aware methods when operations should respect cancellation or timeouts.
+
+### Demonstrating Pool Exhaustion
+
+This example intentionally limits the pool to one connection.
+
+The first operation holds that connection briefly. The second operation has a short timeout and cannot acquire the connection before its deadline.
+
+**File: `pool-exhaustion.go`**
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	db.SetMaxOpenConns(1)
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	// Hold the only connection.
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		500*time.Millisecond,
+	)
+	defer cancel()
+
+	var result int
+
+	err = db.QueryRowContext(ctx, "SELECT 1").Scan(&result)
+	if err != nil {
+		fmt.Println("Query failed:", err)
+		return
+	}
+
+	fmt.Println("Query result:", result)
+}
+```
+
+Run:
+
+```bash
+go run pool-exhaustion.go
+```
+
+Expected output:
+
+```text
+Query failed: context deadline exceeded
+```
+
+The first connection remains occupied until `conn.Close()` runs. The second operation cannot acquire a connection before its context expires.
+
+This demonstrates why context timeouts are important when pool resources are limited.
+
+### Handling Timeouts in HTTP Handlers
+
+An HTTP request should not wait forever for a database connection.
+
+You can create a timeout using the request context:
+
+```go
+func GetUserHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(
+			r.Context(),
+			3*time.Second,
+		)
+		defer cancel()
+
+		var name string
+
+		err := db.QueryRowContext(
+			ctx,
+			"SELECT name FROM users WHERE id = $1",
+			1,
+		).Scan(&name)
+
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				http.Error(
+					w,
+					"Database operation timed out",
+					http.StatusGatewayTimeout,
+				)
+				return
+			}
+
+			if errors.Is(err, sql.ErrNoRows) {
+				http.Error(w, "User not found", http.StatusNotFound)
+				return
+			}
+
+			http.Error(
+				w,
+				"Internal server error",
+				http.StatusInternalServerError,
+			)
+			return
+		}
+
+		fmt.Fprintln(w, name)
+	}
+}
+```
+
+The required imports are:
+
+```go
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+)
+```
+
+A context timeout can stop an operation while it is waiting for a connection or executing a database operation, depending on the driver and operation.
+
+Use reasonable deadlines based on your application's response-time requirements.
+
+---
+
+## 11. Preventing Connection Leaks
+
+A connection leak occurs when an application keeps database resources occupied longer than necessary.
+
+This can happen when rows are not closed, transactions are not completed, or a connection is held unnecessarily.
+
+Leaks are particularly dangerous because they can gradually exhaust the connection pool.
+
+### Problem 1: Not Closing Rows
+
+When you call `Query` or `QueryContext`, the returned `*sql.Rows` must be closed.
+
+Incorrect:
+
+```go
+rows, err := db.Query("SELECT id, name FROM users")
+if err != nil {
+	return err
+}
+
+// Rows are never explicitly closed.
+for rows.Next() {
+	// Process results.
+}
+
+return nil
+```
+
+Correct:
+
+```go
+rows, err := db.Query("SELECT id, name FROM users")
+if err != nil {
+	return err
+}
+defer rows.Close()
+
+for rows.Next() {
+	var id int
+	var name string
+
+	if err := rows.Scan(&id, &name); err != nil {
+		return err
+	}
+
+	fmt.Println(id, name)
+}
+
+if err := rows.Err(); err != nil {
+	return err
+}
+
+return nil
+```
+
+Calling `rows.Close()` releases the resources associated with the result set.
+
+Although Rows may automatically close when iteration reaches the end, explicitly closing it with defer is a safer habit.
+
+Always check `rows.Err()` after iteration because an error can occur while fetching results.
+
+### Problem 2: Not Finishing Transactions
+
+A transaction holds a database connection until it is committed or rolled back.
+
+Incorrect:
+
+```go
+tx, err := db.Begin()
+if err != nil {
+	return err
+}
+
+// Perform database operations.
+
+// Transaction is never committed or rolled back.
+return nil
+```
+
+Correct:
+
+```go
+tx, err := db.Begin()
+if err != nil {
+	return err
+}
+
+defer tx.Rollback()
+
+_, err = tx.Exec(
+	"UPDATE accounts SET balance = balance - $1 WHERE id = $2",
+	100,
+	1,
+)
+if err != nil {
+	return err
+}
+
+if err := tx.Commit(); err != nil {
+	return err
+}
+
+return nil
+```
+
+The deferred rollback is a safety measure. After a successful commit, the transaction is already finished, so the deferred rollback has no effect.
+
+If an error occurs before the commit, the rollback releases the transaction's connection.
+
+### Problem 3: Holding Connections Too Long
+
+Avoid performing unrelated work while holding a transaction or manually acquired connection.
+
+For example, do not make a slow external HTTP request between two database operations inside a transaction unless the workflow truly requires it.
+
+Long-running transactions reduce the number of connections available to other requests and can also increase database locking and maintenance problems.
+
+Keep database operations focused and complete transactions as quickly as practical.
+
+### Problem 4: Returning Before Closing Rows
+
+Consider a function that returns from inside a loop after finding a matching record.
+
+If it does not close the rows, it may keep resources occupied longer than necessary.
+
+Using `defer rows.Close()` immediately after a successful query protects every return path.
+
+This is one reason to establish cleanup immediately after acquiring a resource.
+
+---
+
+## 12. Using QueryContext and ExecContext Consistently
+
+The `database/sql` package provides context-aware methods for database operations.
+
+These methods allow operations to respond to cancellation and deadlines.
+
+Common context-aware methods include:
+
+| Method | Purpose |
+|---|---|
+| QueryContext | Execute a query that returns multiple rows |
+| QueryRowContext | Execute a query that returns one row |
+| ExecContext | Execute a statement without returning rows |
+| BeginTx | Start a transaction with a context |
+
+Example:
+
+```go
+func CreateUser(
+	ctx context.Context,
+	db *sql.DB,
+	name string,
+	email string,
+) error {
+	_, err := db.ExecContext(
+		ctx,
+		"INSERT INTO users (name, email) VALUES ($1, $2)",
+		name,
+		email,
+	)
+
+	if err != nil {
+		return fmt.Errorf("create user: %w", err)
+	}
+
+	return nil
+}
+```
+
+The caller controls the context deadline:
+
+```go
+ctx, cancel := context.WithTimeout(
+	context.Background(),
+	3*time.Second,
+)
+defer cancel()
+
+err := CreateUser(ctx, db, "Siam", "siam@example.com")
+if err != nil {
+	log.Println(err)
+}
+```
+
+Using context-aware methods does not automatically guarantee that every driver operation can be interrupted immediately. Driver support and the operation being performed affect cancellation behavior.
+
+Still, passing request contexts through your database layer is a strong default for server applications.
+
+---
+
+## 13. A Runnable Pool Monitoring Example
+
+Now combine connection configuration, a database query, and pool monitoring into a complete program.
+
+The program will:
+
+- Open a PostgreSQL database.
+- Configure the connection pool.
+- Check the database connection.
+- Execute a query.
+- Print the current pool statistics.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+func main() {
+	dsn := "postgres://postgres:password@localhost:5432/appdb?sslmode=disable"
+
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	// Configure the connection pool.
+	db.SetMaxOpenConns(10)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+
+	// Check database connectivity.
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	if err := db.PingContext(ctx); err != nil {
+		log.Fatal(err)
+	}
+
+	// Execute a simple query.
+	var result int
+
+	if err := db.QueryRowContext(
+		ctx,
+		"SELECT 1",
+	).Scan(&result); err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("Query result:", result)
+
+	// Display connection pool statistics.
+	stats := db.Stats()
+
+	fmt.Println("\nConnection Pool")
+	fmt.Println("---------------")
+	fmt.Println("Open:", stats.OpenConnections)
+	fmt.Println("In use:", stats.InUse)
+	fmt.Println("Idle:", stats.Idle)
+	fmt.Println("Maximum:", stats.MaxOpenConnections)
+	fmt.Println("Wait count:", stats.WaitCount)
+	fmt.Println("Wait duration:", stats.WaitDuration)
+}
+```
+
+Run:
+
+```bash
+go mod init connection-pooling
+go get github.com/lib/pq
+go run .
+```
+
+Expected output:
+
+```text
+Query result: 1
+
+Connection Pool
+---------------
+Open: 1
+In use: 0
+Idle: 1
+Maximum: 10
+Wait count: 0
+Wait duration: 0s
+```
+
+The actual statistics can vary. A connection might be created during `PingContext` and reused for the query.
+
+The example uses `github.com/lib/pq` as an external PostgreSQL driver. The connection pool itself is provided by Go's standard `database/sql` package.
+
+---
+
+## 14. Common Mistakes
+
+### 1. Creating a New sql.DB for Every Request
+
+A common mistake is calling `sql.Open` inside every HTTP handler.
+
+Each `sql.DB` maintains its own pool, so this can create many independent pools and excessive database connections.
+
+Better approach: Initialize one shared `sql.DB` during application startup and reuse it throughout the application.
+
+### 2. Setting MaxOpenConns Too High
+
+A large connection limit does not automatically improve performance.
+
+Too many simultaneous connections can consume PostgreSQL resources and increase contention.
+
+Better approach: Calculate a connection budget across all application instances and other database clients.
+
+### 3. Setting MaxIdleConns to Zero Without a Reason
+
+Keeping no idle connections can cause the application to repeatedly establish new connections under normal workloads.
+
+Better approach: Keep a reasonable number of idle connections based on traffic patterns and available database capacity.
+
+### 4. Forgetting to Close Rows
+
+Leaving query results open can prevent connections from returning to the pool.
+
+Better approach: Call `defer rows.Close()` immediately after a successful query and check `rows.Err()` after iteration.
+
+### 5. Forgetting to Commit or Roll Back Transactions
+
+An unfinished transaction can hold a connection and potentially keep locks active.
+
+Better approach: Add `defer tx.Rollback()` immediately after beginning a transaction, then explicitly commit when all operations succeed.
+
+### 6. Ignoring Connection Wait Statistics
+
+A pool can become a bottleneck even when every query is correct.
+
+Better approach: Monitor `InUse`, `WaitCount`, and `WaitDuration` alongside request latency.
+
+### 7. Using Queries Without Context Timeouts
+
+A request can wait too long for an available connection or a database operation to finish.
+
+Better approach: Use context-aware database methods and set reasonable deadlines for operations.
+
+### 8. Confusing Connection Lifetime With Idle Time
+
+`SetConnMaxLifetime` and `SetConnMaxIdleTime` control different conditions.
+
+Better approach: Use lifetime to rotate old connections and idle time to remove connections that remain unused for too long.
+
+---
+
+## 15. Practice Exercises
+
+### Exercise 1: Configure a Connection Pool
+
+Create a Go program that connects to PostgreSQL and configures the following settings:
+
+- Maximum open connections: 15.
+- Maximum idle connections: 5.
+- Maximum connection lifetime: 20 minutes.
+- Maximum idle time: 3 minutes.
+
+Print the configured maximum open connections using `db.Stats()`.
+
+Requirements:
+
+- Use `sql.Open`.
+- Check the connection with `Ping`.
+- Close the database when the program exits.
+- Handle errors properly.
+
+### Exercise 2: Monitor Pool Statistics
+
+Create a function named `PrintPoolStats` that accepts `*sql.DB`.
+
+Print these fields:
+
+- OpenConnections
+- InUse
+- Idle
+- MaxOpenConnections
+- WaitCount
+- WaitDuration
+
+Call the function after executing at least one database query.
+
+Requirements:
+
+- Use `db.Stats()`.
+- Keep the function reusable.
+- Display each statistic with a readable label.
+
+### Exercise 3: Simulate Pool Exhaustion
+
+Create a program that demonstrates what happens when a connection pool reaches its maximum.
+
+Requirements:
+
+- Configure `SetMaxOpenConns(1)`.
+- Acquire a connection using `db.Conn`.
+- Keep that connection occupied.
+- Attempt another database operation with a context timeout.
+- Print the timeout error.
+- Release the first connection.
+- Observe the `WaitCount` and `WaitDuration` values after the waiting operation finishes.
+
+### Solutions
+
+#### Solution 1: Configure a Connection Pool
+
+```go
+package main
+
+import (
+	"database/sql"
+	"fmt"
+	"log"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	db.SetMaxOpenConns(15)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxLifetime(20 * time.Minute)
+	db.SetConnMaxIdleTime(3 * time.Minute)
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("Maximum open connections:", db.Stats().MaxOpenConnections)
+}
+```
+
+#### Solution 2: Monitor Pool Statistics
+
+```go
+package main
+
+import (
+	"database/sql"
+	"fmt"
+)
+
+func PrintPoolStats(db *sql.DB) {
+	stats := db.Stats()
+
+	fmt.Println("Open:", stats.OpenConnections)
+	fmt.Println("In use:", stats.InUse)
+	fmt.Println("Idle:", stats.Idle)
+	fmt.Println("Maximum:", stats.MaxOpenConnections)
+	fmt.Println("Wait count:", stats.WaitCount)
+	fmt.Println("Wait duration:", stats.WaitDuration)
+}
+```
+
+Call it from your application:
+
+```go
+PrintPoolStats(db)
+```
+
+#### Solution 3: Simulate Pool Exhaustion
+
+```go
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"time"
+
+	_ "github.com/lib/pq"
+)
+
+func main() {
+	db, err := sql.Open(
+		"postgres",
+		"postgres://postgres:password@localhost:5432/appdb?sslmode=disable",
+	)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer db.Close()
+
+	db.SetMaxOpenConns(1)
+
+	if err := db.Ping(); err != nil {
+		log.Fatal(err)
+	}
+
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		500*time.Millisecond,
+	)
+	defer cancel()
+
+	var result int
+
+	err = db.QueryRowContext(ctx, "SELECT 1").Scan(&result)
+	if err != nil {
+		fmt.Println("Expected error:", err)
+	}
+
+	stats := db.Stats()
+
+	fmt.Println("Wait count:", stats.WaitCount)
+	fmt.Println("Wait duration:", stats.WaitDuration)
+}
+```
+
+The second query should fail because the only connection remains occupied until the deferred `conn.Close()` executes.
+
+You should see a context deadline error and a positive wait count.
+
+---
+
+## Summary
+
+- Connection pooling allows Go applications to reuse database connections instead of creating a new connection for every query.
+- `sql.DB` represents a connection pool, not a single database connection.
+- `SetMaxOpenConns` controls the maximum number of open connections.
+- `SetMaxIdleConns` controls how many unused connections the pool can retain.
+- `SetConnMaxLifetime` limits how long a connection can be reused.
+- `SetConnMaxIdleTime` limits how long an unused connection can remain open.
+- Pool sizing must account for PostgreSQL's `max_connections` and every application instance.
+- `db.Stats()` provides useful information about connection usage, waiting, and connection closures.
+- When the pool is exhausted, new database operations wait for an available connection.
+- Context deadlines help prevent database operations from waiting indefinitely.
+- Always close query rows and finish transactions to avoid holding connections unnecessarily.
+- A shared `sql.DB`, sensible pool limits, and regular monitoring are essential for reliable Go database applications.

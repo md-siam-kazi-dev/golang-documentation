@@ -1,25 +1,31 @@
 ---
 title: "Database Fundamentals"
-description: "Learn about database fundamentals in Go."
 order: 1
 section: "Go - Database Programming"
-slug: "database-fundamentals"
+description: "Learn relational database concepts, SQL fundamentals, PostgreSQL, and how Go applications store and retrieve structured data."
 ---
 
-Database Fundamentals is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Think of a database as a well-organized digital filing cabinet. Imagine running an online shopping application where thousands of users create accounts, browse products, and place orders. You need a reliable way to store all this information, find it quickly, update it when something changes, and retrieve it whenever necessary.
 
-## Overview
+Without a database, you might try storing information in variables, arrays, or files. However, that approach becomes difficult to maintain when multiple users interact with your application, the server restarts, or the amount of data grows. Databases solve these problems by providing structured, persistent, and efficient data storage.
 
-Database Fundamentals fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In this lesson, you will learn the fundamentals of relational databases, understand SQL, explore PostgreSQL, and discover how Go applications communicate with databases.
 
-## Key Concepts
+---
 
-- Understand the core idea behind database fundamentals.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Why Applications Need Databases
 
-## Example
+Every application that works with persistent information needs a storage solution.
+
+Consider a user registration system. When someone creates an account, the application needs to remember their name, email address, and password hash even after the server shuts down.
+
+A database makes this possible by storing information independently of your application's running process.
+
+### Problems Without a Database
+
+Consider this simple Go program:
+
+**File: `main.go`**
 
 ```go
 package main
@@ -27,12 +33,1098 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Database Fundamentals")
+users := []string{
+"Siam",
+"Rahim",
+"Karim",
+}
+
+for _, user := range users {
+fmt.Println(user)
+}
 }
 ```
 
-## Next Steps
+Run it:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying database fundamentals to a small project.
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Siam
+Rahim
+Karim
+```
+
+The program stores users in memory. Once the program exits, that information disappears.
+
+This approach also creates problems when applications become more complex.
+
+- **Data persistence:** Information must survive application restarts.
+- **Data organization:** Related information needs a consistent structure.
+- **Concurrent access:** Multiple users may read or modify information simultaneously.
+- **Data consistency:** Important relationships and constraints must remain valid.
+- **Data retrieval:** Applications need efficient ways to search and filter information.
+- **Scalability:** Storage should handle growing amounts of information.
+
+### What a Database Provides
+
+A database is an organized collection of information that can be accessed, managed, and updated.
+
+A Database Management System (DBMS) is software responsible for managing databases. PostgreSQL, MySQL, and SQLite are examples of relational database management systems.
+
+A DBMS typically provides:
+
+- Persistent storage.
+- Query execution.
+- Data validation through constraints.
+- Transaction management.
+- Access control.
+- Backup and recovery capabilities.
+
+Your Go application communicates with the DBMS instead of managing persistent data entirely by itself.
+
+---
+
+## 2. Understanding the Relational Database Model
+
+A relational database organizes information into tables. Tables contain rows and columns, and relationships connect related records across different tables.
+
+Imagine an application that manages users and their orders.
+
+Instead of putting everything into one large table, you can separate users and orders into two related tables.
+
+### Tables
+
+A table represents a particular type of information.
+
+For example, a `users` table stores user information, while an `orders` table stores order information.
+
+### Columns
+
+Columns define the properties of each record.
+
+A users table might contain:
+
+| Column | Description |
+|---|---|
+| id | Unique user identifier |
+| name | User's name |
+| email | User's email address |
+| password_hash | Securely hashed password |
+| created_at | Account creation timestamp |
+
+Each column has a data type that determines what kind of information it can store.
+
+### Rows
+
+A row represents one individual record.
+
+For example:
+
+| id | name | email |
+|---|---|---|
+| 1 | Siam | siam@example.com |
+| 2 | Rahim | rahim@example.com |
+| 3 | Karim | karim@example.com |
+
+Each row represents one user.
+
+### Primary Keys
+
+A primary key uniquely identifies every row in a table.
+
+For example, the `id` column can be the primary key of the users table.
+
+Important properties include:
+
+- Every primary key must be unique.
+- A primary key cannot contain NULL.
+- A table can have only one primary key constraint, although that key can contain multiple columns.
+
+An email address might also be unique, but using an independent numeric identifier is often convenient.
+
+### Foreign Keys
+
+A foreign key connects one table to another.
+
+Suppose an order belongs to a particular user. The orders table can contain a `user_id` column referencing the `id` column in the users table.
+
+This creates a relationship between users and orders.
+
+For example:
+
+**Users table**
+
+| id | name |
+|---|---|
+| 1 | Siam |
+| 2 | Rahim |
+
+**Orders table**
+
+| id | user_id | total |
+|---|---|---|
+| 101 | 1 | 1500 |
+| 102 | 1 | 2500 |
+| 103 | 2 | 900 |
+
+Here, `user_id` is a foreign key referencing `users.id`.
+
+This relationship tells us that orders 101 and 102 belong to Siam, while order 103 belongs to Rahim.
+
+A foreign key also helps prevent invalid relationships. For example, the database can reject an order referencing a user who does not exist.
+
+### Common Relationships
+
+Relational databases support several types of relationships.
+
+**One-to-One**
+
+One record in a table relates to one record in another table.
+
+Example: One user has one profile.
+
+**One-to-Many**
+
+One record relates to multiple records in another table.
+
+Example: One user can have many orders.
+
+**Many-to-Many**
+
+Multiple records in one table relate to multiple records in another table.
+
+Example: Students can enroll in multiple courses, and each course can have multiple students.
+
+Many-to-many relationships are commonly implemented using a junction table.
+
+---
+
+## 3. Understanding SQL
+
+SQL stands for Structured Query Language. It is the standard language used to communicate with relational databases.
+
+You use SQL to create tables, insert records, retrieve information, update existing data, and delete records.
+
+SQL statements are generally grouped into categories.
+
+- **DDL:** Data Definition Language, used to define database structures.
+- **DML:** Data Manipulation Language, used to modify data.
+- **DQL:** Data Query Language, commonly associated with retrieving data.
+- **DCL:** Data Control Language, used to manage permissions.
+- **TCL:** Transaction Control Language, used to manage transactions.
+
+For now, focus on the SQL operations you will frequently use when developing Go applications.
+
+### SELECT: Retrieve Data
+
+The SELECT statement retrieves information from a table.
+
+**File: `select.sql`**
+
+```sql
+SELECT * FROM users;
+```
+
+This retrieves every column and row from the users table.
+
+To retrieve specific columns:
+
+```sql
+SELECT id, name, email
+FROM users;
+```
+
+Selecting only the required columns is generally preferable to retrieving unnecessary information.
+
+### WHERE: Filter Data
+
+The WHERE clause filters records based on a condition.
+
+**File: `where.sql`**
+
+```sql
+SELECT id, name, email
+FROM users
+WHERE id = 1;
+```
+
+Expected result:
+
+```text
+id | name | email
+----+------+-------------------
+1 | Siam | siam@example.com
+```
+
+You can also use comparison operators:
+
+```sql
+SELECT *
+FROM users
+WHERE id > 1;
+```
+
+Other useful operators include:
+
+- `=` equal to
+- `!=` or `<>` not equal to
+- `>` greater than
+- `<` less than
+- `>=` greater than or equal to
+- `<=` less than or equal to
+- `AND` combine conditions
+- `OR` match either condition
+- `LIKE` perform pattern matching
+- `IN` match values from a list
+
+Example:
+
+```sql
+SELECT *
+FROM users
+WHERE id > 1 AND name = 'Rahim';
+```
+
+### INSERT: Add Data
+
+The INSERT statement creates new records.
+
+**File: `insert.sql`**
+
+```sql
+INSERT INTO users (name, email, password_hash)
+VALUES (
+'Siam',
+'siam@example.com',
+'example_hash'
+);
+```
+
+The database creates a new row containing the supplied values.
+
+If the primary key uses an automatically generated identity column, PostgreSQL generates the ID.
+
+### UPDATE: Modify Data
+
+The UPDATE statement changes existing records.
+
+**File: `update.sql`**
+
+```sql
+UPDATE users
+SET name = 'Siam Kazi'
+WHERE id = 1;
+```
+
+This changes the name of the user whose ID is 1.
+
+Always pay attention to the WHERE clause.
+
+Without it, an UPDATE statement can modify every row in the table.
+
+### DELETE: Remove Data
+
+The DELETE statement removes records.
+
+**File: `delete.sql`**
+
+```sql
+DELETE FROM users
+WHERE id = 1;
+```
+
+This removes the user whose ID is 1.
+
+Without a WHERE clause, the statement deletes every row in the table.
+
+The table itself remains.
+
+### Running SQL Commands
+
+You can execute SQL commands using PostgreSQL's command-line client, `psql`.
+
+Connect to your database:
+
+```bash
+psql -h localhost -U postgres -d shop
+```
+
+Run an SQL file:
+
+```bash
+psql -h localhost -U postgres -d shop -f select.sql
+```
+
+You can also enter SQL statements directly into the interactive terminal.
+
+To exit:
+
+```sql
+\q
+```
+
+---
+
+## 4. Choosing PostgreSQL
+
+There are several relational databases available, but PostgreSQL is an excellent choice for learning database programming with Go.
+
+PostgreSQL is an open-source relational database management system known for its reliability, SQL support, extensibility, and strong data integrity features.
+
+### Why PostgreSQL?
+
+Some important features include:
+
+- **ACID transactions:** Helps maintain reliable database operations.
+- **Foreign keys:** Enforces relationships between tables.
+- **Indexes:** Improves query performance when used appropriately.
+- **JSON and JSONB:** Supports structured and semi-structured data.
+- **Constraints:** Prevents invalid data from entering tables.
+- **Concurrency:** Supports multiple database operations efficiently.
+- **Extensibility:** Supports extensions and custom database functionality.
+
+PostgreSQL also provides advanced features such as full-text search, common table expressions, window functions, and sophisticated indexing options.
+
+### When Should You Use PostgreSQL?
+
+PostgreSQL is suitable for many types of applications:
+
+- E-commerce platforms.
+- Banking and financial applications.
+- SaaS products.
+- Content management systems.
+- REST APIs.
+- User authentication systems.
+- Analytics applications.
+
+For example, an e-commerce application can use PostgreSQL to manage users, products, orders, payments, and inventory.
+
+### Installing PostgreSQL
+
+On Ubuntu, install PostgreSQL using:
+
+```bash
+sudo apt update
+sudo apt install postgresql postgresql-contrib
+```
+
+Check whether the service is running:
+
+```bash
+sudo systemctl status postgresql
+```
+
+Open the PostgreSQL terminal:
+
+```bash
+sudo -u postgres psql
+```
+
+Create a database:
+
+```sql
+CREATE DATABASE shop;
+```
+
+Connect to it:
+
+```sql
+\c shop
+```
+
+Expected output:
+
+```text
+You are now connected to database "shop".
+```
+
+To list databases:
+
+```sql
+\l
+```
+
+To list tables:
+
+```sql
+\dt
+```
+
+To exit PostgreSQL:
+
+```sql
+\q
+```
+
+### Creating Your First Table
+
+Create a users table inside the `shop` database.
+
+**File: `create-users.sql`**
+
+```sql
+CREATE TABLE users (
+id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+name VARCHAR(100) NOT NULL,
+email VARCHAR(255) UNIQUE NOT NULL,
+password_hash TEXT NOT NULL,
+created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+Run the file:
+
+```bash
+psql -U postgres -d shop -f create-users.sql
+```
+
+Expected output:
+
+```text
+CREATE TABLE
+```
+
+Understanding the column definitions:
+
+- `BIGINT` stores large integer values.
+- `GENERATED ALWAYS AS IDENTITY` generates identifiers automatically.
+- `PRIMARY KEY` uniquely identifies each user.
+- `VARCHAR(100)` stores text with a maximum length of 100 characters.
+- `UNIQUE` prevents duplicate email addresses.
+- `NOT NULL` requires a value.
+- `TEXT` stores variable-length text.
+- `TIMESTAMPTZ` stores timestamps with time zone awareness.
+- `DEFAULT NOW()` supplies the current timestamp when no value is provided.
+
+The password column stores a password hash, never a user's original password.
+
+---
+
+## 5. How Go Applications Communicate With Databases
+
+Go applications generally communicate with relational databases through database drivers and the standard library's `database/sql` package.
+
+The `database/sql` package provides a common interface for working with SQL databases. It handles operations such as querying, executing statements, managing connections, and working with transactions.
+
+However, `database/sql` does not include a PostgreSQL driver.
+
+You need a compatible driver to translate database operations into the protocol understood by PostgreSQL.
+
+### Understanding the Architecture
+
+A typical Go database architecture looks like this:
+
+```text
+Go Application
+|
+v
+database/sql
+|
+v
+PostgreSQL Driver
+|
+v
+Connection Pool
+|
+v
+PostgreSQL
+|
+v
+Database
+```
+
+Here is what each component does.
+
+**1. Go Application**
+
+Your application contains business logic, HTTP handlers, and database operations.
+
+**2. database/sql**
+
+The standard library provides common database interfaces, including `DB`, `Rows`, `Row`, and `Tx`.
+
+**3. Database Driver**
+
+The driver implements the communication protocol required by a specific database.
+
+**4. Connection Pool**
+
+The connection pool manages reusable database connections to avoid establishing a completely new connection for every operation.
+
+**5. PostgreSQL**
+
+The database executes SQL statements and returns results.
+
+### Understanding Connection Pools
+
+Opening a new database connection for every query is inefficient.
+
+Instead, Go's `database/sql` package provides a connection pool through `sql.DB`.
+
+Despite its name, `sql.DB` is not a single database connection. It represents a database handle that manages a pool of connections.
+
+For example:
+
+```go
+db, err := sql.Open("postgres", connectionString)
+```
+
+This creates a database handle. It does not necessarily establish a connection immediately.
+
+You can configure the pool:
+
+```go
+db.SetMaxOpenConns(25)
+db.SetMaxIdleConns(10)
+db.SetConnMaxLifetime(5 * time.Minute)
+```
+
+These settings control:
+
+- Maximum number of open connections.
+- Maximum number of idle connections.
+- Maximum lifetime of a connection.
+
+The correct values depend on your application's workload and database capacity.
+
+### Connecting Go to PostgreSQL
+
+The following example uses an external PostgreSQL driver.
+
+**External package:** `github.com/lib/pq`
+
+Install it:
+
+```bash
+go mod init database-fundamentals
+go get github.com/lib/pq
+```
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"database/sql"
+"fmt"
+"log"
+"os"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func main() {
+connectionString := os.Getenv("DATABASE_URL")
+
+if connectionString == "" {
+log.Fatal("DATABASE_URL is not configured")
+}
+
+db, err := sql.Open("postgres", connectionString)
+if err != nil {
+log.Fatal(err)
+}
+defer db.Close()
+
+db.SetMaxOpenConns(25)
+db.SetMaxIdleConns(10)
+db.SetConnMaxLifetime(5 * time.Minute)
+
+if err := db.Ping(); err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Connected to PostgreSQL successfully!")
+}
+```
+
+Set your connection string:
+
+```bash
+export DATABASE_URL="postgres://postgres:your_password@localhost:5432/shop?sslmode=disable"
+```
+
+Run the application:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Connected to PostgreSQL successfully!
+```
+
+Replace the password with your actual PostgreSQL password.
+
+The blank import registers the PostgreSQL driver with `database/sql`. The application can then use the driver name `postgres`.
+
+Notice the difference between `sql.Open` and `db.Ping`.
+
+- `sql.Open` initializes the database handle.
+- `db.Ping` checks whether the database can actually be reached.
+- `defer db.Close()` closes the database handle when the application exits.
+
+For production applications, store database credentials in environment variables or a secure secrets manager rather than hardcoding them.
+
+---
+
+## 6. Data Modelling: Users and Orders
+
+Data modelling is the process of designing how information is organized and how different records relate to one another.
+
+A good database design makes applications easier to maintain, query, and extend.
+
+Let's design a small e-commerce database with two tables: users and orders.
+
+### Understanding the Requirements
+
+Our application needs to:
+
+- Store user information.
+- Allow users to place multiple orders.
+- Store the total amount of each order.
+- Associate every order with its owner.
+
+This naturally creates a one-to-many relationship between users and orders.
+
+### Creating the Users Table
+
+**File: `users.sql`**
+
+```sql
+CREATE TABLE users (
+id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+name VARCHAR(100) NOT NULL,
+email VARCHAR(255) UNIQUE NOT NULL,
+created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+The `id` column uniquely identifies each user.
+
+The email column is unique because two accounts should not share the same email address in this design.
+
+### Creating the Orders Table
+
+**File: `orders.sql`**
+
+```sql
+CREATE TABLE orders (
+id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+user_id BIGINT NOT NULL,
+total NUMERIC(12, 2) NOT NULL CHECK (total >= 0),
+status VARCHAR(30) NOT NULL DEFAULT 'pending',
+created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+CONSTRAINT fk_orders_user
+FOREIGN KEY (user_id)
+REFERENCES users(id)
+);
+```
+
+The important column is `user_id`.
+
+It references the primary key of the users table, ensuring that each order belongs to an existing user.
+
+The `CHECK` constraint prevents negative order totals.
+
+The `NUMERIC(12, 2)` data type is useful for storing decimal monetary amounts without the binary floating-point precision issues associated with floating-point types.
+
+### Inserting Sample Data
+
+**File: `seed.sql`**
+
+```sql
+INSERT INTO users (name, email)
+VALUES
+('Siam', 'siam@example.com'),
+('Rahim', 'rahim@example.com');
+
+INSERT INTO orders (user_id, total, status)
+VALUES
+(1, 1500.00, 'completed'),
+(1, 2500.00, 'pending'),
+(2, 900.00, 'completed');
+```
+
+Run the SQL files in the correct order:
+
+```bash
+psql -U postgres -d shop -f users.sql
+psql -U postgres -d shop -f orders.sql
+psql -U postgres -d shop -f seed.sql
+```
+
+Expected output:
+
+```text
+CREATE TABLE
+CREATE TABLE
+INSERT 0 2
+INSERT 0 3
+```
+
+The users table must exist before creating the orders table because the foreign key references it.
+
+### Retrieving Related Information
+
+Suppose you want to retrieve every order together with the name of the user who placed it.
+
+You can use a JOIN.
+
+**File: `user-orders.sql`**
+
+```sql
+SELECT
+users.name,
+orders.id AS order_id,
+orders.total,
+orders.status
+FROM users
+INNER JOIN orders
+ON users.id = orders.user_id
+ORDER BY orders.id;
+```
+
+Expected output:
+
+```text
+name | order_id | total | status
+-------+----------+---------+-----------
+Siam | 1 | 1500.00 | completed
+Siam | 2 | 2500.00 | pending
+Rahim | 3 | 900.00 | completed
+```
+
+The JOIN combines records from two tables based on their relationship.
+
+An INNER JOIN returns records where the joining condition matches in both tables.
+
+### Important Data Modelling Principles
+
+Keep these principles in mind when designing database structures.
+
+**1. Avoid Unnecessary Duplication**
+
+Do not repeatedly store the same user's information in every order.
+
+Instead, store user information once and reference it using a foreign key.
+
+**2. Use Appropriate Data Types**
+
+Choose data types based on the information being stored.
+
+For example, use BIGINT for large identifiers, TIMESTAMPTZ for timestamps, and NUMERIC for precise decimal amounts.
+
+**3. Define Constraints**
+
+Use PRIMARY KEY, FOREIGN KEY, UNIQUE, NOT NULL, and CHECK constraints to protect data integrity.
+
+**4. Think About Relationships**
+
+Understand whether your data represents one-to-one, one-to-many, or many-to-many relationships before creating tables.
+
+**5. Design for Future Queries**
+
+Consider how your application will retrieve information.
+
+For example, if you frequently retrieve orders by user ID, an index on `orders.user_id` may improve query performance.
+
+PostgreSQL automatically creates indexes for primary keys and unique constraints, but it does not automatically create an index on every foreign key column.
+
+---
+
+## 7. Common Mistakes
+
+Beginners frequently make database design and SQL mistakes that can cause data loss, performance problems, or unexpected application behavior.
+
+### 1. Forgetting the WHERE Clause
+
+Consider:
+
+```sql
+UPDATE users
+SET name = 'Siam';
+```
+
+This changes the name of every user.
+
+Similarly:
+
+```sql
+DELETE FROM users;
+```
+
+This removes every record from the table.
+
+Always verify your WHERE condition before running UPDATE or DELETE statements.
+
+### 2. Using SELECT * Everywhere
+
+This query retrieves every column:
+
+```sql
+SELECT * FROM users;
+```
+
+It may work for simple examples, but retrieving unnecessary columns can waste resources and expose information your application does not need.
+
+Prefer selecting specific columns:
+
+```sql
+SELECT id, name, email
+FROM users;
+```
+
+### 3. Storing Passwords as Plain Text
+
+Never store original passwords directly in a database.
+
+Store securely generated password hashes using an appropriate password-hashing algorithm such as bcrypt or Argon2.
+
+A database leak should not immediately expose users' original passwords.
+
+### 4. Forgetting Foreign Key Constraints
+
+Without foreign keys, an order could reference a user that does not exist.
+
+Use database constraints to enforce relationships rather than relying entirely on application code.
+
+### 5. Opening a New Database Connection for Every Query
+
+Creating independent connections repeatedly wastes resources and can overwhelm the database.
+
+Use a shared `sql.DB` handle, which manages reusable connections through its connection pool.
+
+### 6. Confusing sql.Open With an Actual Connection
+
+Calling `sql.Open` does not guarantee that the database is reachable.
+
+Use `db.Ping()` or `db.PingContext()` to verify connectivity.
+
+### 7. Using Floating-Point Types for Money
+
+Floating-point values cannot represent every decimal fraction exactly.
+
+For monetary values, use PostgreSQL's NUMERIC type and an appropriate representation in Go.
+
+### 8. Ignoring Database Errors
+
+Database operations can fail because of invalid queries, connection problems, constraint violations, or unavailable services.
+
+Always check returned errors instead of assuming that database operations succeed.
+
+---
+
+## 8. Practice Exercises
+
+Complete these exercises before moving to the next lesson.
+
+### Exercise 1: Create a Products Table
+
+Create a table named `products` with the following columns:
+
+- `id`: Automatically generated primary key.
+- `name`: Required product name, maximum 150 characters.
+- `price`: Required decimal amount.
+- `stock`: Required integer quantity.
+- `created_at`: Timestamp with a default current time.
+
+Add a CHECK constraint that prevents negative prices and stock quantities.
+
+**Expected skills:** Table creation, data types, primary keys, and constraints.
+
+### Exercise 2: Write SQL Queries
+
+Using the products table, write SQL statements to:
+
+1. Insert three products.
+2. Retrieve all products.
+3. Retrieve products with a price greater than 1000.
+4. Update the stock of a product with a particular ID.
+5. Delete a product with a particular ID.
+
+**Expected skills:** INSERT, SELECT, WHERE, UPDATE, and DELETE.
+
+### Exercise 3: Design a Users and Orders Database
+
+Create two related tables:
+
+**Users**
+
+- `id`
+- `name`
+- `email`
+
+**Orders**
+
+- `id`
+- `user_id`
+- `total`
+- `status`
+
+Requirements:
+
+1. Make each table's ID a primary key.
+2. Make the user's email unique.
+3. Connect orders to users through a foreign key.
+4. Insert two users and three orders.
+5. Write a JOIN query that displays each order with its owner's name.
+
+**Expected skills:** Relational modelling, foreign keys, and JOIN operations.
+
+### Solutions
+
+Try completing the exercises independently before checking these solutions.
+
+#### Solution 1: Products Table
+
+**File: `solution-1.sql`**
+
+```sql
+CREATE TABLE products (
+id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+name VARCHAR(150) NOT NULL,
+price NUMERIC(12, 2) NOT NULL CHECK (price >= 0),
+stock INTEGER NOT NULL CHECK (stock >= 0),
+created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+Run:
+
+```bash
+psql -U postgres -d shop -f solution-1.sql
+```
+
+Expected output:
+
+```text
+CREATE TABLE
+```
+
+#### Solution 2: SQL Operations
+
+**File: `solution-2.sql`**
+
+```sql
+INSERT INTO products (name, price, stock)
+VALUES
+('Keyboard', 1500.00, 20),
+('Mouse', 750.00, 35),
+('Monitor', 12000.00, 10);
+
+SELECT * FROM products;
+
+SELECT *
+FROM products
+WHERE price > 1000;
+
+UPDATE products
+SET stock = 25
+WHERE id = 1;
+
+DELETE FROM products
+WHERE id = 2;
+```
+
+Run:
+
+```bash
+psql -U postgres -d shop -f solution-2.sql
+```
+
+Expected output includes:
+
+```text
+INSERT 0 3
+UPDATE 1
+DELETE 1
+```
+
+The SELECT statements also display their matching records.
+
+#### Solution 3: Users and Orders
+
+**File: `solution-3.sql`**
+
+```sql
+CREATE TABLE users (
+id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+name VARCHAR(100) NOT NULL,
+email VARCHAR(255) UNIQUE NOT NULL
+);
+
+CREATE TABLE orders (
+id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+user_id BIGINT NOT NULL REFERENCES users(id),
+total NUMERIC(12, 2) NOT NULL,
+status VARCHAR(30) NOT NULL
+);
+
+INSERT INTO users (name, email)
+VALUES
+('Siam', 'siam@example.com'),
+('Rahim', 'rahim@example.com');
+
+INSERT INTO orders (user_id, total, status)
+VALUES
+(1, 1500.00, 'completed'),
+(1, 2500.00, 'pending'),
+(2, 900.00, 'completed');
+
+SELECT
+users.name,
+orders.id AS order_id,
+orders.total,
+orders.status
+FROM users
+INNER JOIN orders
+ON users.id = orders.user_id
+ORDER BY orders.id;
+```
+
+Run:
+
+```bash
+psql -U postgres -d shop -f solution-3.sql
+```
+
+Expected result:
+
+```text
+name | order_id | total | status
+-------+----------+---------+-----------
+Siam | 1 | 1500.00 | completed
+Siam | 2 | 2500.00 | pending
+Rahim | 3 | 900.00 | completed
+```
+
+Note: Run these solutions in a clean database or use different table names if the original exercise tables already exist.
+
+---
+
+## Summary
+
+- A database provides persistent, organized storage for application information.
+- A relational database organizes information into tables containing rows and columns.
+- Primary keys uniquely identify records, while foreign keys establish relationships between tables.
+- SQL is used to create, retrieve, update, and delete database information.
+- SELECT retrieves records, INSERT adds records, UPDATE modifies records, DELETE removes records, and WHERE filters records.
+- PostgreSQL is a powerful open-source relational database suitable for Go applications.
+- Go applications commonly use the standard `database/sql` package together with a database-specific driver.
+- The `sql.DB` type manages a connection pool rather than representing one individual connection.
+- Data modelling helps organize information and establish relationships between entities.
+- Database constraints protect data integrity and help prevent invalid records.
+- Always handle database errors, protect credentials, and use appropriate data types.
+
+**Next lesson:** Connecting Go to PostgreSQL — learn how to configure database connections, initialize a shared database handle, execute queries, and retrieve records using Go's `database/sql` package.

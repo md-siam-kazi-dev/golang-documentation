@@ -1,36 +1,676 @@
 ---
 title: "container/heap"
-description: "Learn about container/heap in Go."
+description: "The container/heap package turns a slice into a priority queue: implementing heap.Interface, pushing and popping the smallest item, and fixing priorities in place."
 order: 14
 section: "Go - Standard Library"
-slug: "container-heap"
 ---
 
-## Overview
+A queue is fair: first in, first out. But real life is rarely fair — an emergency patient jumps the hospital queue, a high-priority task jumps the work queue, the shortest job jumps the print queue. What you need is not a queue, but a **priority queue**: whoever has the highest priority comes out first, no matter when they arrived.
 
-container/heap fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A **heap** is the data structure that makes a priority queue fast. Picture a family tree where every parent is smaller than its children. The smallest element is always at the top — the root — so taking it out is instant. Adding a new element means putting it at the bottom and letting it "bubble up" past any larger parents until it finds its place. Both operations take about log(n) steps, even for a million elements.
 
-## Key Concepts
+`container/heap` does not give you a heap type. It gives you **functions that operate on your type**, provided your type implements the `heap.Interface`. That sounds backwards at first — but it is a beautiful example of Go's interface design, and once you see it, you will recognize the pattern everywhere.
 
-- Understand the core idea behind container/heap.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. The heap.Interface: Five Methods
+
+A heap in Go is any type that implements this interface:
+
+```go
+type Interface interface {
+	sort.Interface        // Len, Less, Swap
+	Push(x any)           // add x as element Len()
+	Pop() any             // remove and return element Len() - 1
+}
+```
+
+It embeds `sort.Interface`, which you met on the `sort` page: `Len()`, `Less(i, j int)`, `Swap(i, j int)`. Then it adds two methods of its own, `Push` and `Pop`. Together, five methods — and they are the *only* thing you write. The `heap` package supplies the algorithms (`heap.Push`, `heap.Pop`, `heap.Init`, `heap.Fix`, `heap.Remove`) that call your methods in the right order.
+
+Here is the smallest complete example — a heap of integers, smallest first:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"container/heap"
+	"fmt"
+)
+
+// IntHeap is a min-heap of ints.
+type IntHeap []int
+
+func (h IntHeap) Len() int            { return len(h) }
+func (h IntHeap) Less(i, j int) bool  { return h[i] < h[j] }
+func (h IntHeap) Swap(i, j int)       { h[i], h[j] = h[j], h[i] }
+
+func (h *IntHeap) Push(x any) {
+	*h = append(*h, x.(int))
+}
+
+func (h *IntHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[0 : n-1]
+	return x
+}
 
 func main() {
-	fmt.Println("Hello from container/heap")
+	h := &IntHeap{5, 2, 9, 1, 7}
+	heap.Init(h)
+	fmt.Println("after Init:", *h)
+
+	heap.Push(h, 3)
+	fmt.Println("after Push(3):", *h)
+
+	for h.Len() > 0 {
+		fmt.Print(heap.Pop(h), " ")
+	}
+	fmt.Println()
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying container/heap to a small project.
+```text
+after Init: [1 2 9 5 7]
+after Push(3): [1 2 3 5 7 9]
+1 2 3 5 7 9
+```
+
+Read that output carefully, because it teaches the most important fact about heaps:
+
+- **After `Init`, the slice is `[1 2 9 5 7]` — not sorted!** A heap is not a sorted list. It only guarantees one thing: the smallest element is at index 0, and every parent is smaller than its children. `9` sits at index 2 because it is a child of `1`, and being larger than its parent is fine.
+- **But popping gives sorted order.** Each `heap.Pop` removes the smallest element and repairs the heap, so the pops come out `1 2 3 5 7 9` — perfectly sorted.
+
+A heap is a machine for producing the smallest element on demand, not for keeping everything in order all the time. That is why it is faster than sorting after every insertion.
+
+Two details in the code deserve attention:
+
+1. `Push` and `Pop` have **pointer receivers** (`*IntHeap`) because they change the slice's length. `Len`, `Less`, and `Swap` have value receivers because they only read and rearrange.
+2. `Push(x any)` receives `any` and asserts it: `x.(int)`. Like `container/list`, the heap interface is generic in the old, pre-generics style. Keep one type per heap, and the assertion is safe.
+
+---
+
+## 2. Always Use heap.Push, Never h.Push
+
+This is the single most important rule on this page, and the most common mistake. There are **two** Push functions, and they do different things:
+
+- `h.Push(x)` — *your* method. It just appends to the slice. It does **not** repair the heap.
+- `heap.Push(h, x)` — the *package* function. It calls your `Push`, then bubbles the new element up into its correct place.
+
+The same applies to Pop:
+
+```go
+package main
+
+import (
+	"container/heap"
+	"fmt"
+)
+
+type IntHeap []int
+
+func (h IntHeap) Len() int           { return len(h) }
+func (h IntHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h IntHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *IntHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *IntHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[0 : n-1]
+	return x
+}
+
+func main() {
+	h := &IntHeap{1, 2, 9}
+	heap.Init(h)
+
+	// Wrong way: direct method call, heap property broken.
+	h.Push(0)
+	fmt.Println("after h.Push(0):", *h, "— smallest is NOT at the front!")
+
+	// Right way: package function, heap repaired.
+	h2 := &IntHeap{1, 2, 9}
+	heap.Init(h2)
+	heap.Push(h2, 0)
+	fmt.Println("after heap.Push(h2, 0):", *h2, "— smallest is at the front.")
+	fmt.Println("pop:", heap.Pop(h2))
+}
+```
+
+Output:
+
+```text
+after h.Push(0): [1 2 9 0] — smallest is NOT at the front!
+after heap.Push(h2, 0): [0 2 9 1] — smallest is at the front.
+pop: 0
+```
+
+After `h.Push(0)`, the `0` sits at the end, and the heap is broken — the next `heap.Pop` would wrongly return `1`. After `heap.Push`, the `0` bubbled up to the front where it belongs.
+
+A memory trick: **your methods are the engine parts; the package functions are the driver.** You build the parts, `heap` drives them. Never call the parts directly.
+
+---
+
+## 3. Min-Heap vs Max-Heap: Flip Less
+
+A heap returns the element that `Less` calls "smallest". Flip `Less`, and the same code becomes a max-heap — largest first:
+
+```go
+package main
+
+import (
+	"container/heap"
+	"fmt"
+)
+
+type IntHeap []int
+
+func (h IntHeap) Len() int           { return len(h) }
+func (h IntHeap) Less(i, j int) bool { return h[i] > h[j] } // > makes it a MAX-heap
+func (h IntHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *IntHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *IntHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[0 : n-1]
+	return x
+}
+
+func main() {
+	h := &IntHeap{5, 2, 9, 1, 7}
+	heap.Init(h)
+	for h.Len() > 0 {
+		fmt.Print(heap.Pop(h), " ")
+	}
+	fmt.Println()
+	// 9 7 5 2 1
+}
+```
+
+One character changed — `<` to `>` — and the whole structure reverses. That is the power of defining order through `Less`: the heap algorithm never cares what "priority" means, only that `Less` can compare two elements.
+
+---
+
+## 4. A Real Priority Queue: Tasks with Priorities
+
+Integers are a toy. Real priority queues hold structs — tasks, patients, jobs — with a priority field, and often an `index` field so you can find and update an item later (more on that in section 5).
+
+```go
+package main
+
+import (
+	"container/heap"
+	"fmt"
+)
+
+// Task is an item in the priority queue.
+type Task struct {
+	name     string
+	priority int // lower number = higher priority (1 is most urgent)
+	index    int // position in the heap, maintained by the queue
+}
+
+type TaskQueue []*Task
+
+func (q TaskQueue) Len() int { return len(q) }
+
+func (q TaskQueue) Less(i, j int) bool {
+	// Lower priority number comes out first.
+	return q[i].priority < q[j].priority
+}
+
+func (q TaskQueue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].index = i
+	q[j].index = j
+}
+
+func (q *TaskQueue) Push(x any) {
+	n := len(*q)
+	task := x.(*Task)
+	task.index = n
+	*q = append(*q, task)
+}
+
+func (q *TaskQueue) Pop() any {
+	old := *q
+	n := len(old)
+	task := old[n-1]
+	old[n-1] = nil // avoid a memory leak
+	task.index = -1 // mark as removed
+	*q = old[0 : n-1]
+	return task
+}
+
+func main() {
+	tasks := &TaskQueue{
+		{name: "Write report", priority: 3},
+		{name: "Fix production bug", priority: 1},
+		{name: "Review code", priority: 2},
+		{name: "Water the plants", priority: 5},
+		{name: "Reply to emails", priority: 4},
+	}
+	heap.Init(tasks)
+
+	fmt.Println("Working in priority order:")
+	for tasks.Len() > 0 {
+		t := heap.Pop(tasks).(*Task)
+		fmt.Printf("  priority %d: %s\n", t.priority, t.name)
+	}
+}
+```
+
+Output:
+
+```text
+Working in priority order:
+  priority 1: Fix production bug
+  priority 2: Review code
+  priority 3: Write report
+  priority 4: Reply to emails
+  priority 5: Water the plants
+```
+
+Notice the `index` field and the two lines that maintain it: `Swap` updates both swapped tasks' indices, and `Push` sets the new task's index. Without this bookkeeping, you cannot do the next section's trick — changing a task's priority after it is already in the queue.
+
+Also notice `old[n-1] = nil` in `Pop`. The popped slot still holds a pointer to the task; setting it to `nil` lets the garbage collector free it. For a slice of pointers, this is good hygiene; for a slice of values, it does not matter.
+
+---
+
+## 5. Changing a Priority: heap.Fix and heap.Remove
+
+Priorities change. A bug becomes more urgent; a task gets postponed. If you just change the `priority` field, the heap does not know — the element sits in the wrong place until something re-sorts it. `heap.Fix` tells the heap: "this element's priority changed; move it to where it belongs now."
+
+```go
+package main
+
+import (
+	"container/heap"
+	"fmt"
+)
+
+type Task struct {
+	name     string
+	priority int
+	index    int
+}
+
+type TaskQueue []*Task
+
+func (q TaskQueue) Len() int           { return len(q) }
+func (q TaskQueue) Less(i, j int) bool { return q[i].priority < q[j].priority }
+func (q TaskQueue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].index = i
+	q[j].index = j
+}
+func (q *TaskQueue) Push(x any) {
+	n := len(*q)
+	task := x.(*Task)
+	task.index = n
+	*q = append(*q, task)
+}
+func (q *TaskQueue) Pop() any {
+	old := *q
+	n := len(old)
+	task := old[n-1]
+	old[n-1] = nil
+	task.index = -1
+	*q = old[0 : n-1]
+	return task
+}
+
+func (q *TaskQueue) update(task *Task, priority int) {
+	task.priority = priority
+	heap.Fix(q, task.index)
+}
+
+func main() {
+	tasks := &TaskQueue{}
+	heap.Init(tasks)
+	report := &Task{name: "Write report", priority: 3}
+	bug := &Task{name: "Fix bug", priority: 2}
+	heap.Push(tasks, report)
+	heap.Push(tasks, bug)
+
+	fmt.Println("first out:", heap.Pop(tasks).(*Task).name) // Fix bug
+
+	// Start over, then change a priority mid-queue.
+	tasks2 := &TaskQueue{}
+	heap.Init(tasks2)
+	a := &Task{name: "Task A", priority: 1}
+	b := &Task{name: "Task B", priority: 3}
+	c := &Task{name: "Task C", priority: 2}
+	heap.Push(tasks2, a)
+	heap.Push(tasks2, b)
+	heap.Push(tasks2, c)
+
+	// Task B just became urgent.
+	tasks2.update(b, 0)
+	fmt.Println("after making B urgent, first out:", heap.Pop(tasks2).(*Task).name) // Task B
+
+	// Remove a task entirely, wherever it is.
+	heap.Remove(tasks2, c.index)
+	fmt.Println("remaining:", tasks2.Len(), "task(s)")
+	for tasks2.Len() > 0 {
+		fmt.Println(" ", heap.Pop(tasks2).(*Task).name)
+	}
+}
+```
+
+Output:
+
+```text
+first out: Fix bug
+after making B urgent, first out: Task B
+remaining: 1 task(s)
+  Task A
+```
+
+This is why the `index` field exists: `heap.Fix` and `heap.Remove` need to know *where* the element is, and the only way to know is to track it in `Swap` and `Push`. Without `index`, you would have to search the whole heap to find the element — defeating the purpose.
+
+The pattern to remember:
+
+- **Priority changed** → change the field, then `heap.Fix(h, task.index)`.
+- **Item cancelled** → `heap.Remove(h, task.index)`.
+- **New item** → `heap.Push(h, task)`.
+- **Next item** → `heap.Pop(h)`.
+
+---
+
+## 6. Heap Sort, and When Not to Use a Heap
+
+Popping everything out of a heap produces sorted order — so a heap can sort. But it is not the best sorter:
+
+```go
+// Heap sort: push everything, pop everything. O(n log n), but
+// sort.Slice does the same job faster and with less code.
+```
+
+Use a heap when you need **the smallest (or largest) item repeatedly, with new items arriving in between** — a scheduler, a timer queue, a streaming top-N list, Dijkstra's shortest-path algorithm. Use `sort` when you have all the data at once and just want it ordered.
+
+A classic heap job is **top N**: find the 3 largest numbers in a stream without storing everything:
+
+```go
+package main
+
+import (
+	"container/heap"
+	"fmt"
+)
+
+type IntHeap []int
+
+func (h IntHeap) Len() int           { return len(h) }
+func (h IntHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h IntHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *IntHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *IntHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[0 : n-1]
+	return x
+}
+
+func main() {
+	// Keep only the 3 largest of a stream, using a min-heap of size 3.
+	h := &IntHeap{}
+	heap.Init(h)
+	for _, n := range []int{5, 2, 9, 1, 7, 12, 4, 8} {
+		if h.Len() < 3 {
+			heap.Push(h, n)
+		} else if n > (*h)[0] {
+			// New number beats the smallest of the top 3 — replace it.
+			heap.Pop(h)
+			heap.Push(h, n)
+		}
+	}
+	fmt.Println("top 3 smallest-first:", *h) // [8 9 12]
+	fmt.Print("top 3 largest-first: ")
+	for h.Len() > 0 {
+		fmt.Print(heap.Pop(h), " ") // 8 9 12
+	}
+	fmt.Println()
+}
+```
+
+The heap never holds more than 3 elements, yet it finds the top 3 out of any size of stream. That is the heap's superpower: **bounded memory for an unbounded stream**, as long as you only care about the extreme end.
+
+---
+
+## Common Mistakes
+
+### 1. Calling h.Push / h.Pop directly
+
+Your `Push` only appends; your `Pop` only removes the last element. Neither repairs the heap. Always use `heap.Push` and `heap.Pop`. See section 2.
+
+### 2. Forgetting heap.Init
+
+If you create a heap from an existing slice (`&IntHeap{5, 2, 9, 1, 7}`), you must call `heap.Init(h)` before using it — otherwise the slice is just unsorted data, and the first `Pop` returns the wrong element. If you start empty and only ever use `heap.Push`, `Init` is unnecessary (an empty heap is already valid).
+
+### 3. Expecting the heap slice to be sorted
+
+After `Init` or `Push`, only index 0 is guaranteed to be the smallest. The rest is heap-ordered, not sorted. If you print the slice and it looks "wrong", it is probably right — pop everything to see the sorted order.
+
+### 4. Changing a priority without heap.Fix
+
+Changing `task.priority` directly leaves the element in the wrong position. Always follow it with `heap.Fix(h, task.index)`.
+
+### 5. Forgetting to maintain index
+
+If your elements carry an `index` field, `Swap` must update it for both elements, and `Push` must set it. If `index` drifts, `Fix` and `Remove` will move the wrong element.
+
+### 6. Not setting the popped slot to nil
+
+For a heap of pointers, `Pop` should set `old[n-1] = nil` so the garbage collector can free the removed element. Otherwise the slice keeps referencing it forever — a quiet memory leak.
+
+---
+
+## Practice Exercises
+
+### Exercise 1 — Smallest first
+
+Implement `IntHeap` (min-heap) as in section 1. Push `7, 3, 9, 1, 5`, then pop everything and print each value. Confirm they come out `1 3 5 7 9`.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"container/heap"
+	"fmt"
+)
+
+type IntHeap []int
+
+func (h IntHeap) Len() int           { return len(h) }
+func (h IntHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h IntHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *IntHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *IntHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[0 : n-1]
+	return x
+}
+
+func main() {
+	h := &IntHeap{}
+	heap.Init(h)
+	for _, n := range []int{7, 3, 9, 1, 5} {
+		heap.Push(h, n)
+	}
+	for h.Len() > 0 {
+		fmt.Print(heap.Pop(h), " ")
+	}
+	fmt.Println()
+	// 1 3 5 7 9
+}
+```
+
+</details>
+
+### Exercise 2 — Max-heap
+
+Change `Less` to `h[i] > h[j]` in the exercise 1 program. Push the same numbers and confirm they now pop out `9 7 5 3 1`.
+
+<details>
+<summary>Solution</summary>
+
+```go
+// Only Less changes:
+func (h IntHeap) Less(i, j int) bool { return h[i] > h[j] }
+// Pops: 9 7 5 3 1
+```
+
+</details>
+
+### Exercise 3 — A hospital queue
+
+Create a priority queue of patients (`name`, `severity` — lower number means more severe). Add `"Rahim (3)"`, `"Ayesha (1)"`, `"Karim (2)"`, then pop them all and print the treatment order. Ayesha should be first.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"container/heap"
+	"fmt"
+)
+
+type Patient struct {
+	name     string
+	severity int
+	index    int
+}
+
+type PatientQueue []*Patient
+
+func (q PatientQueue) Len() int           { return len(q) }
+func (q PatientQueue) Less(i, j int) bool { return q[i].severity < q[j].severity }
+func (q PatientQueue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].index = i
+	q[j].index = j
+}
+func (q *PatientQueue) Push(x any) {
+	n := len(*q)
+	p := x.(*Patient)
+	p.index = n
+	*q = append(*q, p)
+}
+func (q *PatientQueue) Pop() any {
+	old := *q
+	n := len(old)
+	p := old[n-1]
+	old[n-1] = nil
+	p.index = -1
+	*q = old[0 : n-1]
+	return p
+}
+
+func main() {
+	q := &PatientQueue{}
+	heap.Init(q)
+	heap.Push(q, &Patient{Name: "Rahim", severity: 3})
+	heap.Push(q, &Patient{Name: "Ayesha", severity: 1})
+	heap.Push(q, &Patient{Name: "Karim", severity: 2})
+	for q.Len() > 0 {
+		p := heap.Pop(q).(*Patient)
+		fmt.Printf("%s (severity %d)\n", p.Name, p.severity)
+	}
+}
+// Ayesha (1), Karim (2), Rahim (3)
+```
+
+</details>
+
+### Exercise 4 — Fix a priority
+
+Using the task queue from section 4, push three tasks with priorities 1, 2, 3, then change the priority-3 task to 0 and call `heap.Fix`. Pop everything and confirm the updated task comes out first. Then repeat *without* the `heap.Fix` call and observe that it does not.
+
+<details>
+<summary>Solution</summary>
+
+```go
+// With Fix: the updated task pops first.
+// Without Fix: the heap still believes the old priority, so the
+// task stays where the old ordering put it — usually not first.
+// The lesson: a heap only knows what Fix / Push / Pop tell it.
+```
+
+</details>
+
+### Exercise 5 — Top 5
+
+Adapt the top-3 program from section 6 to keep the 5 largest numbers from `[]int{12, 4, 19, 7, 25, 3, 30, 11, 8, 22}`. Print them largest-first by popping the heap.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"container/heap"
+	"fmt"
+)
+
+type IntHeap []int
+
+func (h IntHeap) Len() int           { return len(h) }
+func (h IntHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h IntHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *IntHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *IntHeap) Pop() any {
+	old := *h
+	n := len(old)
+	x := old[n-1]
+	*h = old[0 : n-1]
+	return x
+}
+
+func main() {
+	h := &IntHeap{}
+	heap.Init(h)
+	for _, n := range []int{12, 4, 19, 7, 25, 3, 30, 11, 8, 22} {
+		if h.Len() < 5 {
+			heap.Push(h, n)
+		} else if n > (*h)[0] {
+			heap.Pop(h)
+			heap.Push(h, n)
+		}
+	}
+	// Pop smallest-first, then reverse for largest-first.
+	top := []int{}
+	for h.Len() > 0 {
+		top = append(top, heap.Pop(h).(int))
+	}
+	fmt.Println(top) // [12 19 22 25 30] — the 5 largest, smallest-first.
+}
+```
+
+</details>
+
+---
+
+## Summary
+
+- A heap keeps the smallest (or largest) element at index 0, so a priority queue can always produce its most urgent item in about log(n) steps.
+- You implement `heap.Interface`: `Len`, `Less`, `Swap` (from `sort.Interface`) plus `Push` and `Pop`. The `heap` package provides the algorithms.
+- **Always use `heap.Push` / `heap.Pop`, never `h.Push` / `h.Pop`** — only the package functions repair the heap. Call `heap.Init` on a pre-filled slice.
+- Flip `Less` to flip min-heap to max-heap. Track an `index` field on elements so `heap.Fix` can repair a changed priority and `heap.Remove` can cancel an item.
+- Use a heap for repeated "give me the most urgent item" with new items arriving; use `sort` when all the data is present at once.
+
+Next, `sync` — the last page in this section — gathers the tools that keep goroutines from tripping over each other: mutexes, wait groups, once, conditions, maps, and pools.

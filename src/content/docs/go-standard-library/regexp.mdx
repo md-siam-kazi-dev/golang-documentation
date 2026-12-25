@@ -1,38 +1,802 @@
 ---
 title: "regexp"
-description: "Learn about regexp in Go."
+description: "The regexp package finds and validates text with regular expressions: matching, extracting groups, replacing, splitting, and compiling patterns safely."
 order: 11
 section: "Go - Standard Library"
-slug: "regexp"
 ---
 
-regexp is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+A regular expression is a **pattern for text** — a small, precise description of what a piece of text should look like. "Three digits, a dash, four digits" is a pattern. So is "an email address" or "a word that starts with a capital letter."
 
-## Overview
+Think of it like a stencil. You cut a shape out of cardboard, hold it over a page, and only the words that fit through the hole show up. `regexp` is Go's stencil cutter: you describe the shape once, then test, find, replace, or split any text with it.
 
-regexp fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Go's regular expressions use the RE2 syntax — powerful, but deliberately without backreferences and lookahead, so a pattern can never take forever to run. That is a safety feature, not a limitation: a pattern from user input cannot freeze your program.
 
-## Key Concepts
+---
 
-- Understand the core idea behind regexp.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Your First Match: MatchString
 
-## Example
+The simplest question is yes or no: does this text contain the pattern?
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"regexp"
+)
 
 func main() {
-	fmt.Println("Hello from regexp")
+	matched, _ := regexp.MatchString("go", "I love Go programming")
+	fmt.Println("contains 'go':", matched)
+
+	matched, _ = regexp.MatchString("cat", "I love Go programming")
+	fmt.Println("contains 'cat':", matched)
+
+	// Case matters: "Go" is not "go".
+	matched, _ = regexp.MatchString("Go", "I love Go programming")
+	fmt.Println("contains 'Go':", matched)
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying regexp to a small project.
+```text
+contains 'go': false
+contains 'cat': false
+contains 'Go': true
+```
+
+Wait — why is the first one `false`? The text is "I love Go programming" — it contains "Go" with a capital G, but the pattern `"go"` is lowercase. Regular expressions are **case-sensitive** by default. That surprise is the first lesson: a pattern matches exactly what you wrote, nothing more.
+
+`regexp.MatchString` is a shortcut: it compiles the pattern and matches it in one call, and returns an error if the pattern is invalid. For one-off checks it is fine. For repeated use, compile once — next section.
+
+---
+
+## 2. Compile Once, Use Many Times
+
+Compiling turns a pattern string into a `*regexp.Regexp` you can reuse. Compile it once at the start of your program, then call its methods as often as you like.
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	re, err := regexp.Compile(`\d+`)
+	if err != nil {
+		fmt.Println("bad pattern:", err)
+		return
+	}
+
+	fmt.Println(re.MatchString("abc123"))  // true: contains digits
+	fmt.Println(re.MatchString("abcdef"))  // false: no digits
+	fmt.Println(re.FindString("abc123def456"))
+	fmt.Println(re.FindAllString("abc123def456", -1))
+}
+```
+
+Output:
+
+```text
+true
+false
+123
+[123 456]
+```
+
+Notice the backquotes around `` `\d+` ``. In a regular (double-quoted) Go string, `\d` would need to be written `"\\d"`. Raw strings with backquotes let you write the pattern exactly as it looks — **always use backquotes for patterns**.
+
+Two compile functions, and the difference matters:
+
+- `regexp.Compile(pattern)` — returns `(*Regexp, error)`. Use it when the pattern comes from a user, a config file, or anywhere it might be wrong.
+- `regexp.MustCompile(pattern)` — returns only `*Regexp`, and **panics** if the pattern is invalid. Use it only for a pattern you wrote yourself and know is valid, usually as a package-level variable:
+
+```go
+var digits = regexp.MustCompile(`\d+`)
+```
+
+If `MustCompile` panics, your program crashes at startup — which is actually what you want for a hard-coded pattern, because it fails loudly and immediately instead of silently misbehaving later. Never use it on user input.
+
+---
+
+## 3. The Building Blocks: Characters, Classes, Anchors
+
+Every pattern is built from small pieces. Learn them one at a time, and you can read any pattern.
+
+### Literal characters and the dot
+
+Most characters match themselves. A dot `.` matches **any single character** (except a newline):
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	fmt.Println(regexp.MustCompile(`cat`).FindString("concatenate")) // cat
+	fmt.Println(regexp.MustCompile(`c.t`).FindString("cat"))        // cat
+	fmt.Println(regexp.MustCompile(`c.t`).FindString("cut"))        // cut
+	fmt.Println(regexp.MustCompile(`c.t`).FindString("ct"))         // "" (needs 3 chars)
+}
+```
+
+### Character classes
+
+Square brackets mean "any one of these characters":
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	fmt.Println(regexp.MustCompile(`[aeiou]`).FindAllString("hello world", -1))
+	fmt.Println(regexp.MustCompile(`[0-9]`).FindAllString("a1b2c3", -1))
+	fmt.Println(regexp.MustCompile(`[^0-9]`).FindAllString("a1b2c3", -1))
+	fmt.Println(regexp.MustCompile(`[A-Z][a-z]+`).FindAllString("Go Python Java", -1))
+}
+```
+
+Output:
+
+```text
+[e o o]
+[1 2 3]
+[a b c]
+[Go Python Java]
+```
+
+The `^` inside brackets means **not**: `[^0-9]` is "any character that is not a digit." Outside brackets, `^` means something else entirely — see anchors below.
+
+### Shorthand classes
+
+These save you from writing long bracket lists:
+
+| Shorthand | Means | Same as |
+|-----------|-------|---------|
+| `\d` | a digit | `[0-9]` |
+| `\D` | not a digit | `[^0-9]` |
+| `\w` | a word character (letter, digit, underscore) | `[0-9A-Za-z_]` |
+| `\W` | not a word character | `[^0-9A-Za-z_]` |
+| `\s` | whitespace (space, tab, newline) | `[\t\n\f\r ]` |
+| `\S` | not whitespace | `[^\t\n\f\r ]` |
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	fmt.Println(regexp.MustCompile(`\w+`).FindAllString("hello, world!", -1))
+	fmt.Println(regexp.MustCompile(`\s`).FindString("a b"))
+	fmt.Println(regexp.MustCompile(`\d\d\d`).FindString("call 555-1234"))
+}
+```
+
+Output:
+
+```text
+[hello world]
+" "
+555
+```
+
+### Anchors: start and end
+
+`^` anchors to the **start** of the text, `$` to the **end**. Without them, a pattern can match anywhere inside the text — with them, the whole text must fit:
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	re := regexp.MustCompile(`^\d+$`)
+	fmt.Println(re.MatchString("12345"))   // true
+	fmt.Println(re.MatchString("12a45"))   // false
+	fmt.Println(re.MatchString("12345 "))  // false: trailing space
+
+	// Without anchors, the same pattern matches a substring.
+	loose := regexp.MustCompile(`\d+`)
+	fmt.Println(loose.MatchString("12a45")) // true
+}
+```
+
+This is the difference between "contains a number" and "is a number." For validation — is this whole input a phone number, a username, a postcode — you almost always want both anchors.
+
+---
+
+## 4. Quantifiers: How Many?
+
+A quantifier says how many times the thing before it may appear:
+
+| Quantifier | Means |
+|------------|-------|
+| `*` | zero or more |
+| `+` | one or more |
+| `?` | zero or one (optional) |
+| `{n}` | exactly n |
+| `{n,}` | n or more |
+| `{n,m}` | between n and m |
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	fmt.Println(regexp.MustCompile(`go+`).FindString("gooooogle"))     // goooo
+	fmt.Println(regexp.MustCompile(`go*`).FindString("g"))             // g
+	fmt.Println(regexp.MustCompile(`colou?r`).FindAllString("color colour", -1))
+	fmt.Println(regexp.MustCompile(`\d{3}`).FindString("call 555-1234"))
+	fmt.Println(regexp.MustCompile(`\d{3,4}`).FindString("call 5555-1234"))
+	fmt.Println(regexp.MustCompile(`a{2,3}`).FindAllString("a aa aaa aaaa", -1))
+}
+```
+
+Output:
+
+```text
+goooo
+g
+[color colour]
+555
+5555
+[aa aaa aaa]
+```
+
+Look at the last line carefully: `a{2,3}` on `"aaaa"` matched `"aaa"` — the first three a's — because quantifiers are **greedy** by default: they take as much as they can. The remaining single `a` is left over and does not match, so it is skipped. Greedy matching is the default in almost every regex engine, and it causes the classic surprise in the next section.
+
+---
+
+## 5. Greedy vs Lazy: The `<b>...</b>` Surprise
+
+Greedy quantifiers take the longest match possible. With `.*` that can swallow far more than you intended:
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	text := "<b>one</b> and <b>two</b>"
+
+	greedy := regexp.MustCompile(`<b>.*</b>`)
+	fmt.Println("greedy:", greedy.FindString(text))
+
+	lazy := regexp.MustCompile(`<b>.*?</b>`)
+	fmt.Println("lazy:  ", lazy.FindString(text))
+	fmt.Println("lazy all:", lazy.FindAllString(text, -1))
+}
+```
+
+Output:
+
+```text
+greedy: <b>one</b> and <b>two</b>
+lazy:   <b>one</b>
+lazy all: [<b>one</b> <b>two</b>]
+```
+
+The greedy `.*` stretched from the first `<b>` all the way to the **last** `</b>`, eating the middle. Adding a `?` after the quantifier makes it **lazy** — take as little as possible — and now each bold section matches separately.
+
+Rule of thumb: when a pattern has something on both sides of `.*` (like tags or quotes), you almost always want `.*?`.
+
+---
+
+## 6. Groups and Alternation
+
+Parentheses do two jobs: they group part of a pattern, and they **capture** what matched, so you can use it later.
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	re := regexp.MustCompile(`(\w+)@(\w+)\.(\w+)`)
+	m := re.FindStringSubmatch("contact me at siam@example.com today")
+	fmt.Printf("%q\n", m)
+	// m[0] is the whole match; m[1], m[2], m[3] are the groups.
+	fmt.Println("user:", m[1])
+	fmt.Println("domain:", m[2])
+	fmt.Println("tld:", m[3])
+}
+```
+
+Output:
+
+```text
+["siam@example.com" "siam" "example" "com"]
+user: siam
+domain: example
+tld: com
+```
+
+`FindStringSubmatch` returns a slice where index 0 is the whole match and the rest are the groups in order. `FindAllStringSubmatch` does the same for every match.
+
+The pipe `|` means **or** — alternation:
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	re := regexp.MustCompile(`cat|dog`)
+	fmt.Println(re.FindAllString("a cat and a dog and a bird", -1))
+
+	// Group the alternation so it applies to whole words.
+	re2 := regexp.MustCompile(`\b(go|java|python)\b`)
+	fmt.Println(re2.FindAllString("I know go and python", -1))
+}
+```
+
+Output:
+
+```text
+[cat dog]
+[go python]
+```
+
+`\b` is a **word boundary** — the invisible edge between a word character and a non-word character. `\bgo\b` matches the word "go" but not the "go" inside "golang". Without it, searching for "go" would match inside "gopher", "gold", and "tango".
+
+To group without capturing, use `(?:...)`:
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	re := regexp.MustCompile(`(?:Mr|Ms|Mrs)\. (\w+)`)
+	fmt.Println(re.FindStringSubmatch("Hello Mrs. Rahman"))
+	// Only one group: the name. The title is grouped, not captured.
+}
+```
+
+Output:
+
+```text
+[Mrs. Rahman Rahman]
+```
+
+---
+
+## 7. Replacing and Splitting
+
+Finding is only half the job. `regexp` can also rewrite text.
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	re := regexp.MustCompile(`\d+`)
+
+	// Replace every number with "#".
+	fmt.Println(re.ReplaceAllString("order 42, item 7, qty 3", "#"))
+
+	// $1 refers to the first captured group.
+	dates := regexp.MustCompile(`(\d{4})-(\d{2})-(\d{2})`)
+	fmt.Println(dates.ReplaceAllString("2026-03-05", "$3/$2/$1"))
+
+	// Replace with a function, for logic ReplaceAllString cannot express.
+	double := regexp.MustCompile(`\d+`)
+	fmt.Println(double.ReplaceAllStringFunc("a1 b2 c3", func(s string) string {
+		return "[" + s + s + "]"
+	}))
+
+	// Split on one or more commas or spaces.
+	parts := regexp.MustCompile(`[,\s]+`).Split("apple, banana  cherry,dates", -1)
+	fmt.Printf("%q\n", parts)
+}
+```
+
+Output:
+
+```text
+order #, item #, qty #
+05/03/2026
+a[11] b[22] c[33]
+["apple" "banana" "cherry" "dates"]
+```
+
+Three tools, three uses:
+
+- `ReplaceAllString` — simple substitution, with `$1`, `$2` for captured groups. In the replacement string, write `$1` for group 1; write `$1` as `${1}` when the next character could be confused for part of the name.
+- `ReplaceAllStringFunc` — when the replacement needs real logic, like doubling a number or looking a value up in a map.
+- `Split` — the opposite of joining: break text apart on a pattern. The `-1` means "no limit on the number of pieces."
+
+---
+
+## 8. A Real Example: Validating and Extracting
+
+Two jobs dominate real-world regexp use: **validation** ("is this input shaped correctly?") and **extraction** ("pull the pieces out of this text").
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+var (
+	emailRe = regexp.MustCompile(`^[\w.+-]+@[\w-]+\.[\w.]+$`)
+	phoneRe = regexp.MustCompile(`^\+?\d[\d\s-]{7,14}$`)
+	urlRe   = regexp.MustCompile(`https?://([\w.-]+)(/\S*)?`)
+)
+
+func main() {
+	// Validation: anchored, whole-string matches.
+	for _, email := range []string{"siam@example.com", "not-an-email", "a@b"} {
+		fmt.Printf("%-20q valid email: %v\n", email, emailRe.MatchString(email))
+	}
+	for _, phone := range []string{"+880 1712-345678", "123", "01-234-567"} {
+		fmt.Printf("%-20q valid phone: %v\n", phone, phoneRe.MatchString(phone))
+	}
+
+	// Extraction: find every URL and pull out its host.
+	text := "See https://go.dev/doc and http://example.com/blog for details."
+	for _, m := range urlRe.FindAllStringSubmatch(text, -1) {
+		fmt.Println("url:", m[0], "| host:", m[1], "| path:", m[2])
+	}
+}
+```
+
+Output:
+
+```text
+"siam@example.com"     valid email: true
+"not-an-email"         valid email: false
+"a@b"                  valid email: false
+"+880 1712-345678"     valid phone: true
+"123"                  valid phone: false
+"01-234-567"           valid phone: true
+url: https://go.dev/doc | host: go.dev | path: /doc
+url: http://example.com/blog | host: example.com | path: /blog
+```
+
+Two honest warnings about validation:
+
+1. These patterns are **practical, not perfect**. A truly complete email pattern is hundreds of characters long and still wrong in edge cases. For real systems, validate the shape with a pattern, then verify by actually sending a confirmation email.
+2. Never validate a password with a regex alone, and never use a regex as your only security check. Patterns check *shape*, not *meaning*.
+
+And one more extraction pattern you will reuse constantly — log lines:
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	line := `192.168.1.10 - - [05/Mar/2026:10:30:45 +0600] "GET /docs HTTP/1.1" 200 1234`
+	re := regexp.MustCompile(`^(\S+) \S+ \S+ \[([^\]]+)\] "(\w+) (\S+) [^"]+" (\d{3})`)
+	m := re.FindStringSubmatch(line)
+	fmt.Println("IP:     ", m[1])
+	fmt.Println("Time:   ", m[2])
+	fmt.Println("Method: ", m[3])
+	fmt.Println("Path:   ", m[4])
+	fmt.Println("Status: ", m[5])
+}
+```
+
+Output:
+
+```text
+IP:      192.168.1.10
+Time:    05/Mar/2026:10:30:45 +0600
+Method:  GET
+Path:    /docs
+Status:  200
+```
+
+---
+
+## 9. Flags and Useful Methods
+
+A flag goes at the very start of a pattern, inside `(?...)`:
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	// (?i) makes the match case-insensitive.
+	fmt.Println(regexp.MustCompile(`(?i)go`).FindString("GO Language"))
+	// (?m) makes ^ and $ match at line starts/ends, not just text starts/ends.
+	text := "first line\nsecond line"
+	fmt.Println(regexp.MustCompile(`(?m)^second`).FindString(text))
+	// (?s) makes . match newlines too.
+	fmt.Println(regexp.MustCompile(`(?s)a.b`).FindString("a\nb"))
+}
+```
+
+Output:
+
+```text
+GO
+second
+a
+b
+```
+
+Other methods worth knowing:
+
+- `re.FindStringIndex(s)` — returns `[start, end]` byte positions instead of the text, so you can slice the original string yourself.
+- `re.FindAllString(s, n)` — the `n` limits the number of matches; `-1` means all of them.
+- `re.Longest()` — makes quantifiers prefer the longest match (RE2's default is leftmost-first, which usually matches the same thing, but differs for patterns like `a|ab`).
+- `regexp.QuoteMeta(s)` — escapes every special character in `s`, so a literal string can be safely embedded in a pattern: `regexp.MustCompile(regexp.QuoteMeta("a+b"))` matches the literal text `a+b`, not "one or more a's followed by b".
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	// Without QuoteMeta, "v1.2" would match "v1x2" too — . means any char.
+	fmt.Println(regexp.MustCompile(`v1.2`).MatchString("v1x2")) // true (wrong!)
+	safe := regexp.MustCompile(regexp.QuoteMeta("v1.2"))
+	fmt.Println(safe.MatchString("v1x2"))   // false
+	fmt.Println(safe.MatchString("v1.2"))   // true
+}
+```
+
+---
+
+## Common Mistakes
+
+### 1. Forgetting the anchors when validating
+
+```go
+// Wrong: "contains a digit somewhere" is not "is a number".
+regexp.MustCompile(`\d+`).MatchString("abc123") // true
+```
+
+```go
+// Right: anchor both ends.
+regexp.MustCompile(`^\d+$`).MatchString("abc123") // false
+regexp.MustCompile(`^\d+$`).MatchString("123")    // true
+```
+
+### 2. Using double-quoted strings for patterns
+
+```go
+// Wrong: "\\d+" works, but "\d+" is a compile error or a wrong pattern.
+re := regexp.MustCompile("\d+") // "\d" is not a valid Go escape
+```
+
+```go
+// Right: raw strings, always.
+re := regexp.MustCompile(`\d+`)
+```
+
+### 3. Using MustCompile on user input
+
+```go
+// Wrong: a bad pattern from a user crashes your program.
+re := regexp.MustCompile(userPattern) // panic on "("
+```
+
+```go
+// Right: Compile, check the error, and tell the user.
+re, err := regexp.Compile(userPattern)
+if err != nil {
+	fmt.Println("invalid pattern:", err)
+	return
+}
+```
+
+### 4. Greedy `.*` eating too much
+
+See section 5: `<b>.*</b>` on `"<b>one</b> and <b>two</b>"` matches the whole line. Use `.*?` when you want the shortest match.
+
+### 5. Forgetting that `.` does not match newlines
+
+A pattern like `start.*end` will not match across a line break unless you add the `(?s)` flag. If your text is multi-line and your pattern mysteriously fails, this is usually why.
+
+### 6. Treating a regex as a parser
+
+Regular expressions are for *patterns in text*, not for nested structures. Do not parse HTML, JSON, or Go code with a regex — use `encoding/html`, `encoding/json`, or `go/parser`. A regex that "mostly works" on nested input will fail on exactly the input that matters most.
+
+---
+
+## Practice Exercises
+
+### Exercise 1 — Find the numbers
+
+Write a program that uses `FindAllString` with `\d+` on `"Room 101, floor 2, building 7"` and prints `[101 2 7]`. Then change the pattern to `\d{2,}` and explain why the output changes.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	re := regexp.MustCompile(`\d+`)
+	fmt.Println(re.FindAllString("Room 101, floor 2, building 7", -1))
+	// [101 2 7]
+
+	re2 := regexp.MustCompile(`\d{2,}`)
+	fmt.Println(re2.FindAllString("Room 101, floor 2, building 7", -1))
+	// [101] — "2" and "7" are single digits, so {2,} skips them.
+}
+```
+
+</details>
+
+### Exercise 2 — A username validator
+
+A username is valid if it is 3–16 characters, starts with a letter, and contains only letters, digits, and underscores. Write the pattern with anchors and test it on `"siam_21"` (valid), `"21siam"` (invalid), `"ab"` (invalid), and `"siam-21"` (invalid).
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	re := regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{2,15}$`)
+	for _, u := range []string{"siam_21", "21siam", "ab", "siam-21"} {
+		fmt.Printf("%-10q valid: %v\n", u, re.MatchString(u))
+	}
+}
+// siam_21: true, 21siam: false, ab: false, siam-21: false
+// The first character class is one letter; {2,15} more makes 3–16 total.
+```
+
+</details>
+
+### Exercise 3 — Extract dates
+
+Use `FindAllStringSubmatch` with `(\d{4})-(\d{2})-(\d{2})` on `"Born 2004-05-12, started 2026-03-05"` and print each date as `day/month/year`.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	re := regexp.MustCompile(`(\d{4})-(\d{2})-(\d{2})`)
+	text := "Born 2004-05-12, started 2026-03-05"
+	for _, m := range re.FindAllStringSubmatch(text, -1) {
+		fmt.Printf("%s/%s/%s\n", m[3], m[2], m[1])
+	}
+}
+// 12/05/2004
+// 05/03/2026
+```
+
+</details>
+
+### Exercise 4 — Redact the secrets
+
+Given `"Call me at 01712-345678 or 01812-987654"`, replace every phone-like number (`\d{5}-\d{6}`) with `"[REDACTED]"` using `ReplaceAllString`.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+)
+
+func main() {
+	re := regexp.MustCompile(`\d{5}-\d{6}`)
+	fmt.Println(re.ReplaceAllString("Call me at 01712-345678 or 01812-987654", "[REDACTED]"))
+	// Call me at [REDACTED] or [REDACTED]
+}
+```
+
+</details>
+
+### Exercise 5 — Split a CSV line, carefully
+
+Split `"apple,banana,,cherry"` on commas with `strings.Split` and with a regexp `Split`, and compare. Then write a pattern that splits on one or more commas and explain when the regexp version is better (hint: `"a,,b"` and `"a, b"`).
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+func main() {
+	fmt.Printf("%q\n", strings.Split("apple,banana,,cherry", ","))
+	// ["apple" "banana" "" "cherry"] — the empty field is preserved.
+
+	re := regexp.MustCompile(`,+`)
+	fmt.Printf("%q\n", re.Split("apple,banana,,cherry", -1))
+	// ["apple" "banana" "cherry"] — consecutive commas collapse.
+
+	re2 := regexp.MustCompile(`[,\s]+`)
+	fmt.Printf("%q\n", re2.Split("apple, banana  cherry", -1))
+	// ["apple" "banana" "cherry"] — commas AND spaces both split.
+	// Use the regexp when the separator is messy; use strings.Split
+	// when every comma — including empty fields — matters.
+}
+```
+
+</details>
+
+---
+
+## Summary
+
+- A regular expression is a pattern for text. Compile it once with `Compile` (user input) or `MustCompile` (your own code), and write patterns in **backquoted raw strings**.
+- `\d`, `\w`, `\s` are shorthand classes; `^` and `$` anchor to the ends; `*`, `+`, `?`, `{n,m}` control how many; `()` captures groups; `|` means or.
+- Quantifiers are **greedy** by default — add `?` for the shortest match.
+- `FindString`, `FindAllString`, and `FindStringSubmatch` extract; `ReplaceAllString` (with `$1` groups) and `Split` rewrite.
+- For validation, always anchor with `^...$`. For real data, remember a pattern checks shape, not meaning — and never parse nested formats like HTML or JSON with a regex.
+
+Next, `sort` puts slices in order — and teaches you how Go lets you define "in order" for your own types.

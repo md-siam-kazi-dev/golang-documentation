@@ -1,36 +1,683 @@
 ---
 title: "sort"
-description: "Learn about sort in Go."
+description: "The sort package puts slices in order: sorting numbers and strings, sorting structs with your own rules, stable sorting, reversing, and fast searching in sorted data."
 order: 12
 section: "Go - Standard Library"
-slug: "sort"
 ---
 
-## Overview
+Sorting is one of those jobs that looks trivial until you try to do it well. Put these numbers in order: 5, 2, 9, 1. Easy for a human. Now put 10,000 exam scores in order, or sort students first by grade and then by name, or find whether a name exists in a sorted list without scanning the whole thing.
 
-sort fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+The `sort` package does all of that, and it does it with one idea you need to understand first: **Go sorts a slice in place, using a rule you supply for what "smaller" means.** For numbers and strings the rule is obvious. For your own structs, you write the rule — and once you can write that rule, you can sort anything.
 
-## Key Concepts
+> A note on modern Go: since Go 1.21, the `slices` package offers `slices.Sort` and `slices.SortFunc` as a simpler alternative for many jobs. This page teaches `sort` because it is the package your site documents, it is what you will meet in existing code, and its `sort.Interface` pattern is the one that teaches you how ordering really works. The ideas transfer directly to `slices`.
 
-- Understand the core idea behind sort.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Sorting Numbers and Strings
+
+The simplest functions sort a slice of one basic type, in place — the original slice changes, and nothing is returned:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"sort"
+)
 
 func main() {
-	fmt.Println("Hello from sort")
+	nums := []int{5, 2, 9, 1, 7}
+	sort.Ints(nums)
+	fmt.Println(nums)
+
+	names := []string{"Rahim", "Ayesha", "Siam", "Karim"}
+	sort.Strings(names)
+	fmt.Println(names)
+
+	prices := []float64{49.99, 9.99, 19.99, 4.99}
+	sort.Float64s(prices)
+	fmt.Println(prices)
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying sort to a small project.
+```text
+[1 2 5 7 9]
+[Ayesha Karim Rahim Siam]
+[4.99 9.99 19.99 49.99]
+```
+
+Notice two things:
+
+1. **In place.** `sort.Ints(nums)` does not return a new slice — it rearranges `nums` itself. If you need the original order, copy the slice first: `sorted := append([]int(nil), nums...)`, then sort the copy.
+2. **Strings sort by Unicode code point**, which for plain English means alphabetical, capital letters before lowercase: `"Zebra"` sorts before `"apple"`, because `Z` (90) is smaller than `a` (97). For case-insensitive sorting, see section 4.
+
+Check whether a slice is already sorted with `sort.IntsAreSorted`, `sort.StringsAreSorted`, and `sort.Float64sAreSorted` — handy before a search (section 5), which only works on sorted data.
+
+---
+
+## 2. Sorting with Your Own Rule: sort.Slice
+
+What if the obvious order is not the order you want? Sort numbers by their last digit, or strings by length, or students by score. `sort.Slice` takes your slice and a `less` function — a function that answers one question: **should element i come before element j?**
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+func main() {
+	// Sort by length, shortest first.
+	words := []string{"golang", "go", "programming", "code"}
+	sort.Slice(words, func(i, j int) bool {
+		return len(words[i]) < len(words[j])
+	})
+	fmt.Println(words)
+
+	// Sort numbers descending — just flip the comparison.
+	nums := []int{5, 2, 9, 1, 7}
+	sort.Slice(nums, func(i, j int) bool {
+		return nums[i] > nums[j]
+	})
+	fmt.Println(nums)
+
+	// Sort by last digit.
+	mixed := []int{21, 13, 35, 42}
+	sort.Slice(mixed, func(i, j int) bool {
+		return mixed[i]%10 < mixed[j]%10
+	})
+	fmt.Println(mixed)
+}
+```
+
+Output:
+
+```text
+[go code golang programming]
+[9 7 5 2 1]
+[21 42 13 35]
+```
+
+Check the last one: last digits are 1, 3, 5, 2 — sorted by last digit that is 1, 2, 3, 5, giving 21, 42, 13, 35. The `less` function is the whole secret of sorting in Go. Everything else in this lesson is a variation on it.
+
+A warning about the closure: the `less` function receives **indices**, not values. It is easy to write `len(words[i])` correctly, and just as easy to accidentally capture the wrong variable. Keep the function short and use only `i` and `j`.
+
+---
+
+## 3. Sorting Structs: One Key, Then Two
+
+Real data is structs, and real sorting is usually by one field — with a second field breaking ties.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+type Student struct {
+	Name  string
+	Score int
+	Age   int
+}
+
+func main() {
+	students := []Student{
+		{"Rahim", 88, 20},
+		{"Ayesha", 95, 19},
+		{"Siam", 88, 21},
+		{"Karim", 72, 22},
+	}
+
+	// Highest score first.
+	sort.Slice(students, func(i, j int) bool {
+		return students[i].Score > students[j].Score
+	})
+	fmt.Println("by score:")
+	for _, s := range students {
+		fmt.Printf("  %s: %d\n", s.Name, s.Score)
+	}
+
+	// Score first, then name alphabetically for ties.
+	sort.Slice(students, func(i, j int) bool {
+		if students[i].Score != students[j].Score {
+			return students[i].Score > students[j].Score
+		}
+		return students[i].Name < students[j].Name
+	})
+	fmt.Println("by score, then name:")
+	for _, s := range students {
+		fmt.Printf("  %s: %d\n", s.Name, s.Score)
+	}
+}
+```
+
+Output:
+
+```text
+by score:
+  Ayesha: 95
+  Rahim: 88
+  Siam: 88
+  Karim: 72
+by score, then name:
+  Ayesha: 95
+  Rahim: 88
+  Siam: 88
+  Karim: 72
+```
+
+Rahim and Siam both scored 88. In the first sort their order is whatever the sort algorithm happened to produce — it is not guaranteed. In the second sort, the tie-breaker makes it deterministic: Rahim before Siam, alphabetically, every time.
+
+The multi-key pattern is always the same:
+
+```go
+if a.Key1 != b.Key1 {
+	return a.Key1 < b.Key1   // primary key
+}
+return a.Key2 < b.Key2       // tie-breaker
+```
+
+Chain as many keys as you need, in priority order.
+
+---
+
+## 4. Stable Sorting: Keeping Equal Elements in Order
+
+Sometimes the *original* order of equal elements matters. Imagine a list of tasks already ordered by the time they arrived, and you sort them by priority. Two tasks with the same priority should stay in arrival order — the one that arrived first should still come first. That is a **stable** sort.
+
+`sort.Slice` is **not** stable. `sort.SliceStable` is.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+type Task struct {
+	Name     string
+	Priority int
+	Arrived  int // arrival order: smaller arrived earlier
+}
+
+func main() {
+	tasks := []Task{
+		{"Write report", 2, 1},
+		{"Fix bug", 1, 2},
+		{"Review code", 2, 3},
+		{"Deploy", 1, 4},
+	}
+
+	sort.SliceStable(tasks, func(i, j int) bool {
+		return tasks[i].Priority < tasks[j].Priority
+	})
+	for _, t := range tasks {
+		fmt.Printf("priority %d: %s (arrived %d)\n", t.Priority, t.Name, t.Arrived)
+	}
+}
+```
+
+Output:
+
+```text
+priority 1: Fix bug (arrived 2)
+priority 1: Deploy (arrived 4)
+priority 2: Write report (arrived 1)
+priority 2: Review code (arrived 3)
+```
+
+Within each priority, arrival order is preserved: "Fix bug" (2) before "Deploy" (4), and "Write report" (1) before "Review code" (3). With plain `sort.Slice`, that guarantee disappears — equal elements may come out in any order.
+
+Rule: **if equal elements have a meaningful original order, use `SliceStable`.** It costs a little more time and memory, but correctness first. A common trick is to sort by the least important key first with a stable sort, then by the next key, and so on — each stable pass preserves the previous ordering for ties.
+
+Case-insensitive string sorting is another place the `less` function earns its keep:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+)
+
+func main() {
+	names := []string{"banana", "Apple", "cherry", "apricot"}
+	sort.Slice(names, func(i, j int) bool {
+		return strings.ToLower(names[i]) < strings.ToLower(names[j])
+	})
+	fmt.Println(names)
+	// [Apple apricot banana cherry]
+}
+```
+
+---
+
+## 5. Searching Sorted Data: sort.Search
+
+Sorting is not just for display — it makes **searching fast**. Finding an item in an unsorted list means checking every element (linear search). In a sorted list, you can jump to the middle, decide which half it must be in, and repeat — binary search, which finds an item in a million-element list in about 20 steps.
+
+`sort.Search` does the jumping for you. You give it the length and a function that answers: **is the element at this index greater than or equal to what I am looking for?** It returns the smallest index where that is true.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+func main() {
+	nums := []int{10, 20, 30, 40, 50}
+
+	// Find 30.
+	i := sort.Search(len(nums), func(i int) bool {
+		return nums[i] >= 30
+	})
+	fmt.Println("index of 30:", i, "value:", nums[i])
+
+	// Find 35 — not present. Search returns where it WOULD go.
+	j := sort.Search(len(nums), func(i int) bool {
+		return nums[i] >= 35
+	})
+	fmt.Println("35 would go at index:", j)
+
+	// Always check the result before using it.
+	if j < len(nums) && nums[j] == 35 {
+		fmt.Println("found 35")
+	} else {
+		fmt.Println("35 is not in the list")
+	}
+}
+```
+
+Output:
+
+```text
+index of 30: 2 value: 30
+35 would go at index: 3
+35 is not in the list
+```
+
+The two-step check — `j < len(nums) && nums[j] == 35` — is essential. `Search` never tells you "not found" directly; it tells you the *insertion point*. Forgetting the check is the most common `Search` bug, and it causes an index-out-of-range panic when the value is larger than everything in the list.
+
+Convenience wrappers exist for the basic types:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+func main() {
+	nums := []int{10, 20, 30, 40, 50}
+	fmt.Println(sort.SearchInts(nums, 30)) // 2
+	fmt.Println(sort.SearchInts(nums, 35)) // 3 (insertion point)
+
+	names := []string{"Ayesha", "Karim", "Rahim", "Siam"}
+	fmt.Println(sort.SearchStrings(names, "Rahim")) // 2
+	fmt.Println(sort.SearchStrings(names, "Mina"))  // 1 (would go between Karim and Rahim)
+}
+```
+
+And the golden rule: **`Search` only works on sorted data.** Run it on an unsorted slice and it will return a confident, wrong answer with no error. If you are not sure the slice is sorted, check with `sort.IntsAreSorted` first — or sort it.
+
+---
+
+## 6. Reversing and the sort.Interface Pattern
+
+`sort.Reverse` flips a `less` function, so you can sort descending without rewriting the comparison:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+func main() {
+	nums := []int{5, 2, 9, 1, 7}
+	sort.Sort(sort.Reverse(sort.IntSlice(nums)))
+	fmt.Println(nums) // [9 7 5 2 1]
+}
+```
+
+That line introduces `sort.IntSlice` — a type that implements the `sort.Interface`. This is the older, more explicit way to sort, and it is worth understanding because you will meet it in real codebases:
+
+```go
+type Interface interface {
+	Len() int
+	Less(i, j int) bool
+	Swap(i, j int)
+}
+```
+
+Any type with those three methods can be sorted with `sort.Sort`. Here is a complete example — a type that sorts by score, descending:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+type Student struct {
+	Name  string
+	Score int
+}
+
+// ByScore implements sort.Interface.
+type ByScore []Student
+
+func (s ByScore) Len() int           { return len(s) }
+func (s ByScore) Less(i, j int) bool { return s[i].Score > s[j].Score }
+func (s ByScore) Swap(i, j int)      { s[i], s[j] = s[j], s[i] }
+
+func main() {
+	students := []Student{
+		{"Rahim", 88},
+		{"Ayesha", 95},
+		{"Karim", 72},
+	}
+	sort.Sort(ByScore(students))
+	fmt.Println(students)
+	// [{Ayesha 95} {Rahim 88} {Karim 72}]
+}
+```
+
+When should you use `sort.Interface` instead of `sort.Slice`? When the ordering belongs to the *type* — when "students are ordered by score" is a fact about students, not just a one-off need in one function. For one-off sorting, `sort.Slice` with a closure is shorter and clearer. Both are correct; pick the one that matches how reusable the rule is.
+
+---
+
+## 7. A Real Example: A Leaderboard
+
+Put it together: a leaderboard that sorts players by points (highest first), breaks ties by fewest games played, and finds a player's rank with binary search.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+type Player struct {
+	Name   string
+	Points int
+	Games  int
+}
+
+func main() {
+	players := []Player{
+		{"Siam", 120, 10},
+		{"Ayesha", 150, 12},
+		{"Rahim", 120, 8},
+		{"Karim", 90, 5},
+		{"Mina", 150, 10},
+	}
+
+	// Sort: most points first; ties broken by fewest games.
+	sort.SliceStable(players, func(i, j int) bool {
+		if players[i].Points != players[j].Points {
+			return players[i].Points > players[j].Points
+		}
+		return players[i].Games < players[j].Games
+	})
+
+	fmt.Println("Leaderboard:")
+	for rank, p := range players {
+		fmt.Printf("%d. %s — %d points in %d games\n", rank+1, p.Name, p.Points, p.Games)
+	}
+
+	// What rank is Rahim? Find him by name after sorting by name.
+	byName := append([]Player(nil), players...)
+	sort.Slice(byName, func(i, j int) bool { return byName[i].Name < byName[j].Name })
+	i := sort.Search(len(byName), func(i int) bool {
+		return byName[i].Name >= "Rahim"
+	})
+	fmt.Println("Rahim found:", byName[i].Name, "with", byName[i].Points, "points")
+}
+```
+
+Output:
+
+```text
+Leaderboard:
+1. Mina — 150 points in 10 games
+2. Ayesha — 150 points in 12 games
+3. Rahim — 120 points in 8 games
+4. Siam — 120 points in 10 games
+5. Karim — 90 points in 5 games
+```
+
+Notice Mina beats Ayesha on the tie-breaker (fewer games), and Rahim beats Siam the same way. The ranking is fully deterministic — run it a hundred times, get the same board.
+
+---
+
+## Common Mistakes
+
+### 1. Sorting the original when you needed a copy
+
+```go
+// Wrong: the original order is gone forever.
+sort.Ints(scores)
+```
+
+```go
+// Right: sort a copy.
+sorted := append([]int(nil), scores...)
+sort.Ints(sorted)
+```
+
+### 2. An inconsistent `less` function
+
+`less` must define a strict order: if `less(a, b)` is true, `less(b, a)` must be false, and the relation must be transitive. A `less` that uses `<=` instead of `<`, or that compares floating-point values with `==` tricks, can make the sort produce garbage or even loop. Always use `<` (or `>`) between two values, never `<=`.
+
+### 3. Searching unsorted data
+
+```go
+nums := []int{30, 10, 50, 20, 40}
+sort.SearchInts(nums, 20) // wrong answer — the slice is not sorted
+```
+
+Sort first. Always.
+
+### 4. Forgetting to check the Search result
+
+`Search` returns an insertion point, not a found/not-found answer. Always check `i < len(s) && s[i] == target` before using the index.
+
+### 5. Using sort.Slice when stability matters
+
+If equal elements have a meaningful order — arrival time, original position, a previous sort key — use `sort.SliceStable`. The plain version is faster, but it owes you nothing about ties.
+
+### 6. Sorting strings and expecting case-insensitive order
+
+`sort.Strings` puts `"Zebra"` before `"apple"`. If your users expect alphabetical order, sort with `strings.ToLower` in the `less` function (section 4).
+
+---
+
+## Practice Exercises
+
+### Exercise 1 — Sort and check
+
+Sort `[]int{42, 7, 19, 3, 28}` with `sort.Ints`, then use `sort.IntsAreSorted` to confirm. Print the smallest and largest values using the sorted slice's first and last elements.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+func main() {
+	nums := []int{42, 7, 19, 3, 28}
+	sort.Ints(nums)
+	fmt.Println(nums)                        // [3 7 19 28 42]
+	fmt.Println("sorted:", sort.IntsAreSorted(nums)) // true
+	fmt.Println("min:", nums[0], "max:", nums[len(nums)-1])
+}
+```
+
+</details>
+
+### Exercise 2 — Longest word first
+
+Sort `[]string{"go", "programming", "code", "golang", "a"}` by length, longest first. If two words have the same length, sort them alphabetically.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+func main() {
+	words := []string{"go", "programming", "code", "golang", "a"}
+	sort.Slice(words, func(i, j int) bool {
+		if len(words[i]) != len(words[j]) {
+			return len(words[i]) > len(words[j])
+		}
+		return words[i] < words[j]
+	})
+	fmt.Println(words)
+	// [programming golang code go a]
+}
+```
+
+</details>
+
+### Exercise 3 — Is it there?
+
+Given a sorted slice `[]string{"apple", "banana", "cherry", "mango"}`, use `sort.SearchStrings` to check for `"cherry"` (present) and `"grape"` (absent). Print "found at index X" or "not present, would go at index Y" for each.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+func main() {
+	fruits := []string{"apple", "banana", "cherry", "mango"}
+	for _, target := range []string{"cherry", "grape"} {
+		i := sort.SearchStrings(fruits, target)
+		if i < len(fruits) && fruits[i] == target {
+			fmt.Printf("%q found at index %d\n", target, i)
+		} else {
+			fmt.Printf("%q not present, would go at index %d\n", target, i)
+		}
+	}
+}
+// "cherry" found at index 2
+// "grape" not present, would go at index 3
+```
+
+</details>
+
+### Exercise 4 — Stable sort a queue
+
+Create five tasks with priorities and arrival numbers (like section 4), sort them by priority with `sort.SliceStable`, and print them. Then repeat with `sort.Slice` several times in a loop and observe whether the order of equal-priority tasks ever changes.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+type Task struct {
+	Name     string
+	Priority int
+	Arrived  int
+}
+
+func main() {
+	tasks := []Task{
+		{"A", 2, 1}, {"B", 1, 2}, {"C", 2, 3}, {"D", 1, 4}, {"E", 2, 5},
+	}
+	sort.SliceStable(tasks, func(i, j int) bool {
+		return tasks[i].Priority < tasks[j].Priority
+	})
+	for _, t := range tasks {
+		fmt.Printf("%s (priority %d, arrived %d)\n", t.Name, t.Priority, t.Arrived)
+	}
+	// B, D, A, C, E — equal priorities keep arrival order.
+	// With sort.Slice the equal-priority order is not guaranteed.
+}
+```
+
+</details>
+
+### Exercise 5 — Implement sort.Interface
+
+Define a `ByAge` type for `[]Person` (with `Name` and `Age` fields) that implements `Len`, `Less`, and `Swap`, sorting youngest first. Sort a slice of three people with `sort.Sort` and print the result.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"sort"
+)
+
+type Person struct {
+	Name string
+	Age  int
+}
+
+type ByAge []Person
+
+func (p ByAge) Len() int           { return len(p) }
+func (p ByAge) Less(i, j int) bool { return p[i].Age < p[j].Age }
+func (p ByAge) Swap(i, j int)      { p[i], p[j] = p[j], p[i] }
+
+func main() {
+	people := []Person{{"Karim", 30}, {"Siam", 21}, {"Ayesha", 25}}
+	sort.Sort(ByAge(people))
+	fmt.Println(people)
+	// [{Siam 21} {Ayesha 25} {Karim 30}]
+}
+```
+
+</details>
+
+---
+
+## Summary
+
+- `sort.Ints`, `sort.Strings`, and `sort.Float64s` sort basic slices **in place** — copy first if you need the original order.
+- `sort.Slice` sorts anything, with a `less` function that answers "should i come before j?" — that function is the whole idea.
+- Multi-key sorting chains comparisons: primary key first, tie-breaker second. Use `sort.SliceStable` when equal elements must keep their original order.
+- `sort.Search` (and `SearchInts`/`SearchStrings`) finds an insertion point in **sorted** data with binary search — always check the result before using it.
+- `sort.Interface` (`Len`, `Less`, `Swap`) is the explicit form for orderings that belong to a type; `sort.Reverse` flips any ordering.
+
+Next, `container/list` trades the slice's simplicity for a linked list — and teaches you when that trade is worth making.

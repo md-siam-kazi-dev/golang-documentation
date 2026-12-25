@@ -1,36 +1,718 @@
 ---
 title: "Configuration Files"
-description: "Learn about configuration files in Go."
+description: "Configuration files in Go: layering defaults, a JSON config file, environment variables, and command-line flags into one validated config, with secrets kept out of logs."
 order: 10
 section: "Go - File & Data Handling"
-slug: "configuration-files"
 ---
 
-## Overview
+A program's configuration is the answer to one question: **how does this program know how to behave here?** The port, the host, the theme, the API key, the number of workers — each value can come from several places, and a real program needs a clear rule for which place wins.
 
-Configuration Files fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+That rule is called **precedence**, and it is almost always this ladder, from weakest to strongest:
 
-## Key Concepts
+```text
+   weakest                                  strongest
+   defaults  <  config file  <  environment  <  command-line flags
 
-- Understand the core idea behind configuration files.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+   built into      settings.json      PORT=8080         --port 9090
+   the code                           (deployment)        (this one run)
+```
 
-## Example
+Each layer overrides the ones below it. The code ships with sane defaults so it runs with no setup at all. A config file customizes it for a machine. Environment variables customize it for a deployment. Flags customize a single run — the most specific, so they win. When two layers disagree, the stronger one wins, and the program never has to guess.
+
+This lesson builds the whole ladder, then validates the result, because a config that is wrong should stop the program at startup — not halfway through its work.
+
+---
+
+## 1. The Layers, One at a Time
+
+Before combining them, here is each layer in its simplest form:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"flag"
+	"fmt"
+	"os"
+)
 
 func main() {
-	fmt.Println("Hello from Configuration Files")
+	// Layer 1: defaults, built into the code.
+	port := 3000
+
+	// Layer 4 (preview): a flag overrides everything if the user passes it.
+	flagPort := flag.Int("port", 0, "port to listen on (0 = use config)")
+	flag.Parse()
+
+	// Layer 3: the environment overrides the default.
+	if v := os.Getenv("PORT"); v != "" {
+		fmt.Sscanf(v, "%d", &port)
+	}
+
+	// Layer 4: a flag the user actually passed beats the environment.
+	// flag.Visit visits only the flags that were set on the command line.
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			port = *flagPort
+		}
+	})
+
+	fmt.Println("effective port:", port)
 }
 ```
 
-## Next Steps
+Run it three ways and watch the ladder work:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying configuration files to a small project.
+```bash
+$ go run .                    # nothing set
+effective port: 3000
+
+$ PORT=8080 go run .          # environment wins over the default
+effective port: 8080
+
+$ PORT=8080 go run . --port 9090   # the flag wins over the environment
+effective port: 9090
+```
+
+Two details in that code deserve attention:
+
+- `flag.Int("port", 0, ...)` registers a flag with a default of `0`, and `flag.Parse()` reads the command line. The `0` is a deliberate sentinel: it means "no flag given". A real default would hide whether the user passed the flag at all.
+- `flag.Visit` runs only for flags the user actually set. Without it, you cannot tell `--port 0` (deliberate) from "no flag" (default 0) — and the environment would be wrongly overwritten by the default.
+
+`fmt.Sscanf` is used here only to keep the example short; the `strconv.Atoi` helper from lesson 9 is the careful version, with a warning when the value is not a number.
+
+---
+
+## 2. Layer 2: The Config File
+
+The config file sits between the defaults and the environment. It is usually JSON (lesson 6) — readable, typed, and easy to edit by hand:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+type Config struct {
+	Port    int    `json:"port"`
+	Host    string `json:"host"`
+	Theme   string `json:"theme"`
+	Verbose bool   `json:"verbose"`
+}
+
+func loadFile(path string, cfg *Config) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(data, cfg)
+}
+
+func main() {
+	defer os.Remove("app-config.json")
+
+	cfg := Config{Port: 3000, Host: "localhost", Theme: "light", Verbose: false}
+	fmt.Printf("defaults: %+v\n", cfg)
+
+	// Write a config file, then load it over the defaults.
+	os.WriteFile("app-config.json", []byte("{\n  \"port\": 8080,\n  \"theme\": \"dark\"\n}\n"), 0644)
+	if err := loadFile("app-config.json", &cfg); err != nil {
+		fmt.Println("config file failed:", err)
+		return
+	}
+	fmt.Printf("after file: %+v\n", cfg)
+}
+```
+
+Output:
+
+```text
+defaults: {Port:3000 Host:localhost Theme:light Verbose:false}
+after file: {Port:8080 Host:localhost Theme:dark Verbose:false}
+```
+
+The file mentioned only two fields; the other two kept their defaults — the same "defaults first, file second" trick from the JSON lesson. `Host` stayed `localhost` and `Verbose` stayed `false`, exactly as designed.
+
+Where should the file live? Common answers, in order of preference:
+
+- A path the user gives with a flag: `--config ./myapp.json`.
+- A path from the environment: `APP_CONFIG=/etc/myapp/config.json`.
+- A conventional place: `./config.json` next to the program, or `$HOME/.config/myapp/config.json` (build it with `os.UserHomeDir()` and `filepath.Join`).
+
+A missing config file is usually **not** an error — it just means "no overrides". But a config file that exists and is broken (bad JSON, wrong types) **is** an error, and the program should say so and stop.
+
+---
+
+## 3. Putting the Ladder Together
+
+Here is the complete loader: defaults, then file, then environment, then flags. Each layer is a small function, and `main` reads like a recipe:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"strconv"
+)
+
+type Config struct {
+	Port    int    `json:"port"`
+	Host    string `json:"host"`
+	Theme   string `json:"theme"`
+	Verbose bool   `json:"verbose"`
+	APIKey  string `json:"api_key"`
+}
+
+func defaults() Config {
+	return Config{Port: 3000, Host: "localhost", Theme: "light"}
+}
+
+func loadFile(path string, cfg *Config) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return // no file: no overrides, no error
+	}
+	if err := json.Unmarshal(data, cfg); err != nil {
+		fmt.Println("warning: config file is invalid:", err)
+	}
+}
+
+func applyEnv(cfg *Config) {
+	if v, ok := os.LookupEnv("PORT"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Port = n
+		}
+	}
+	if v, ok := os.LookupEnv("HOST"); ok {
+		cfg.Host = v
+	}
+	if v, ok := os.LookupEnv("THEME"); ok {
+		cfg.Theme = v
+	}
+	if v, ok := os.LookupEnv("VERBOSE"); ok {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.Verbose = b
+		}
+	}
+	if v, ok := os.LookupEnv("API_KEY"); ok {
+		cfg.APIKey = v
+	}
+}
+
+func applyFlags(cfg *Config) {
+	port := flag.Int("port", 0, "port to listen on")
+	host := flag.String("host", "", "host to bind")
+	theme := flag.String("theme", "", "colour theme")
+	verbose := flag.Bool("verbose", false, "verbose logging")
+	flag.Parse()
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "port":
+			cfg.Port = *port
+		case "host":
+			cfg.Host = *host
+		case "theme":
+			cfg.Theme = *theme
+		case "verbose":
+			cfg.Verbose = *verbose
+		}
+	})
+}
+
+func main() {
+	cfg := defaults()
+	loadFile("app-config.json", &cfg)
+	applyEnv(&cfg)
+	applyFlags(&cfg)
+
+	fmt.Printf("effective config: port=%d host=%s theme=%s verbose=%t api key set=%t\n",
+		cfg.Port, cfg.Host, cfg.Theme, cfg.Verbose, cfg.APIKey != "")
+}
+```
+
+Run it with nothing set and no file present:
+
+```text
+effective config: port=3000 host=localhost theme=light verbose=false api key set=false
+```
+
+Now add a file with `{"port": 8080}` and `THEME=dark` in the environment, and run with `--verbose`:
+
+```text
+effective config: port=8080 host=localhost theme=dark verbose=true api key set=false
+```
+
+Every value can be traced to exactly one layer, and the order is visible in `main`: defaults, file, env, flags. When a value surprises you, walk the ladder from the top — the strongest layer that set it is the answer.
+
+One design choice to notice: `loadFile` prints a warning for an invalid file instead of failing. For a tutorial that keeps the example running; in a real program, an invalid file that the user *explicitly* asked for (with `--config`) should be a hard error, while a missing default file is fine. Distinguish "the user pointed at this file" from "we looked for a conventional file and it was not there".
+
+---
+
+## 4. Validating the Result
+
+A loaded config can still be wrong: a port of 99999, a negative worker count, a missing API key. Validate once, at startup, and report **all** the problems at once — not one per restart:
+
+```go
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+type Config struct {
+	Port    int
+	Host    string
+	Workers int
+	APIKey  string
+}
+
+func (c Config) Validate() error {
+	var problems []string
+	if c.Port < 1 || c.Port > 65535 {
+		problems = append(problems, fmt.Sprintf("port %d is out of range (1-65535)", c.Port))
+	}
+	if strings.TrimSpace(c.Host) == "" {
+		problems = append(problems, "host must not be empty")
+	}
+	if c.Workers < 1 {
+		problems = append(problems, fmt.Sprintf("workers %d must be at least 1", c.Workers))
+	}
+	if c.APIKey == "" {
+		problems = append(problems, "api key is required")
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("invalid configuration:\n  - %s", strings.Join(problems, "\n  - "))
+}
+
+func main() {
+	bad := Config{Port: 99999, Host: " ", Workers: 0, APIKey: ""}
+	if err := bad.Validate(); err != nil {
+		fmt.Println(err)
+	}
+
+	good := Config{Port: 8080, Host: "localhost", Workers: 4, APIKey: "secret-123"}
+	if err := good.Validate(); err != nil {
+		fmt.Println("unexpected:", err)
+		return
+	}
+	fmt.Println("good config: valid")
+}
+```
+
+Output:
+
+```text
+invalid configuration:
+  - port 99999 is out of range (1-65535)
+  - host must not be empty
+  - workers 0 must be at least 1
+  - api key is required
+good config: valid
+```
+
+The port range is real: TCP ports run from 1 to 65535, and 0 means "pick one for me" to the operating system (which is why the flag sentinel in section 1 was safe). Validating in one method, on the struct, keeps the rules next to the data they guard — and `main` becomes two lines: load, then validate, then run.
+
+---
+
+## 5. Secrets, Logging, and Reloading
+
+Three finishing rules for configuration in real programs:
+
+**Never log a secret.** Print the config with the secret masked:
+
+```go
+func (c Config) String() string {
+	key := "not set"
+	if c.APIKey != "" {
+		key = "set (hidden)"
+	}
+	return fmt.Sprintf("port=%d host=%s api key: %s", c.Port, c.Host, key)
+}
+```
+
+Give the struct a `String()` method and `fmt` uses it automatically — the same Stringer idea from the `fmt` lesson. Once it exists, an accidental `%v` of the whole config can no longer leak the key.
+
+**Keep secrets out of the file when you can.** A config file in the repo with a real API key is a leaked secret (lesson 9's `.env` rule applies here too). The file holds the non-secret settings; the environment holds the secrets. A config file that needs a key should contain a placeholder (`"api_key": "set API_KEY env var"`) and the loader should prefer the environment.
+
+**Reloading is a separate problem.** Some servers re-read their config when they receive a signal (SIGHUP on Unix) or watch the file for changes. That is a real feature with real pitfalls — a half-written file during reload, a validation failure mid-run — and it belongs in a program that needs it, not in every program. For most programs, "restart to pick up new config" is the honest, simple answer, and the loader you have now is enough.
+
+---
+
+## 6. Putting It Together: A Config You Can Actually Ship
+
+One final program that assembles the whole section: a JSON file, environment overrides, flags, validation, and safe logging:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+type Config struct {
+	Port    int    `json:"port"`
+	Host    string `json:"host"`
+	Theme   string `json:"theme"`
+	Workers int    `json:"workers"`
+	APIKey  string `json:"api_key"`
+}
+
+func (c Config) Validate() error {
+	var problems []string
+	if c.Port < 1 || c.Port > 65535 {
+		problems = append(problems, fmt.Sprintf("port %d out of range", c.Port))
+	}
+	if strings.TrimSpace(c.Host) == "" {
+		problems = append(problems, "host must not be empty")
+	}
+	if c.Workers < 1 {
+		problems = append(problems, "workers must be at least 1")
+	}
+	if c.APIKey == "" {
+		problems = append(problems, "api key is required")
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("invalid configuration: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func (c Config) String() string {
+	key := "not set"
+	if c.APIKey != "" {
+		key = "set (hidden)"
+	}
+	return fmt.Sprintf("port=%d host=%s theme=%s workers=%d api key: %s",
+		c.Port, c.Host, c.Theme, c.Workers, key)
+}
+
+func loadConfig(path string) (Config, error) {
+	cfg := Config{Port: 3000, Host: "localhost", Theme: "light", Workers: 4}
+
+	if data, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			return cfg, fmt.Errorf("bad config file %s: %w", path, err)
+		}
+	}
+	if v, ok := os.LookupEnv("PORT"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Port = n
+		}
+	}
+	if v, ok := os.LookupEnv("THEME"); ok {
+		cfg.Theme = v
+	}
+	if v, ok := os.LookupEnv("API_KEY"); ok {
+		cfg.APIKey = v
+	}
+	if v, ok := os.LookupEnv("WORKERS"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Workers = n
+		}
+	}
+
+	port := flag.Int("port", 0, "port to listen on")
+	flag.Parse()
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			cfg.Port = *port
+		}
+	})
+
+	return cfg, cfg.Validate()
+}
+
+func main() {
+	defer os.Remove("ship-config.json")
+
+	os.WriteFile("ship-config.json", []byte("{\n  \"port\": 8080,\n  \"workers\": 2\n}\n"), 0644)
+	os.Setenv("THEME", "dark")
+	os.Setenv("API_KEY", "super-secret")
+
+	cfg, err := loadConfig("ship-config.json")
+	if err != nil {
+		fmt.Println("startup failed:", err)
+		os.Exit(1)
+	}
+	fmt.Println("starting with", cfg)
+}
+```
+
+Output:
+
+```text
+starting with port=8080 host=localhost theme=dark workers=2 api key: set (hidden)
+```
+
+Trace every value: `port` 8080 came from the file, `theme` dark from the environment, `workers` 2 from the file, `host` localhost from the defaults, and the API key from the environment — present, validated, and never printed. That is a configuration system you can ship.
+
+---
+
+## 7. Common Mistakes
+
+### Mistake 1: Letting a flag's default overwrite the environment
+
+```go
+port := flag.Int("port", 3000, "port") // default 3000
+flag.Parse()
+cfg.Port = *port // overwrites PORT=8080 with 3000 when no flag was given!
+```
+
+A flag's default is applied whether or not the user passed the flag. Use a sentinel default (`0` for a port, `""` for a string) and apply the flag only when `flag.Visit` shows it was actually set — otherwise the environment layer is silently erased.
+
+### Mistake 2: Treating a missing config file as an error
+
+```go
+data, err := os.ReadFile("config.json")
+if err != nil {
+	log.Fatal(err) // the program cannot run without a file it never needed
+}
+```
+
+A missing file usually means "no overrides". Only fail when the file was explicitly requested (a `--config` flag, an environment variable pointing at it) and cannot be read, or when a file that exists is invalid.
+
+### Mistake 3: Validating each value as it loads
+
+```go
+// Fails on the FIRST problem. The user fixes it, restarts, and hits the SECOND.
+```
+
+Validate once, at the end, and report every problem together (section 4). One restart to learn everything that is wrong beats five restarts to learn them one by one.
+
+### Mistake 4: Printing the config with `%v` or `%+v`
+
+```go
+fmt.Printf("config: %+v\n", cfg) // APIKey printed in full, straight into the logs
+```
+
+`%+v` prints every field, including secrets. Give the config a `String()` method that masks secrets (section 5), and log that instead. The same applies to error messages: never include a secret value in an error.
+
+### Mistake 5: Hard-coding paths
+
+```go
+os.ReadFile("/home/siam/app/config.json") // works on your machine, nowhere else
+```
+
+Paths belong in flags or environment variables, with a sensible conventional default. A path baked into the code breaks on every other machine, in every container, and in every test.
+
+---
+
+## 8. Practice Exercises
+
+Try these yourself before peeking at the solutions.
+
+1. Write a `Config` struct with `Port int` and `Host string`, create it with defaults `Port: 3000, Host: "localhost"`, and print it with `%+v`.
+2. Write the JSON `{"port": 9000}` to `cfg.json`, unmarshal it over your defaults from exercise 1, and print the result. Which fields changed?
+3. Set the environment variable `MYAPP_PORT` to `7000`, write a function that applies it over a config (using `strconv.Atoi`), and print the final port.
+4. Register a flag `--port` with `flag.Int`, parse the command line, and use `flag.Visit` to apply it only if it was set. (Run with `--port 5000` to test it.)
+5. Write a `Validate()` method for a config with `Port` and `Workers` that rejects a port outside 1–65535 and workers below 1. Test it with `Port: 0, Workers: 0` and print the error.
+
+### Solutions
+
+**Exercise 1:**
+
+```go
+package main
+
+import (
+	"fmt"
+)
+
+type Config struct {
+	Port int
+	Host string
+}
+
+func main() {
+	cfg := Config{Port: 3000, Host: "localhost"}
+	fmt.Printf("%+v\n", cfg)
+}
+```
+
+Output:
+
+```text
+{Port:3000 Host:localhost}
+```
+
+**Exercise 2:**
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+type Config struct {
+	Port int    `json:"port"`
+	Host string `json:"host"`
+}
+
+func main() {
+	defer os.Remove("cfg.json")
+
+	cfg := Config{Port: 3000, Host: "localhost"}
+	os.WriteFile("cfg.json", []byte(`{"port": 9000}`), 0644)
+
+	data, _ := os.ReadFile("cfg.json")
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		fmt.Println("unmarshal failed:", err)
+		return
+	}
+	fmt.Printf("%+v\n", cfg)
+	fmt.Println("port changed; host kept its default")
+}
+```
+
+Output:
+
+```text
+{Port:9000 Host:localhost}
+port changed; host kept its default
+```
+
+**Exercise 3:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+)
+
+type Config struct {
+	Port int
+}
+
+func applyEnv(cfg *Config) {
+	if v, ok := os.LookupEnv("MYAPP_PORT"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Port = n
+		}
+	}
+}
+
+func main() {
+	os.Setenv("MYAPP_PORT", "7000")
+	cfg := Config{Port: 3000}
+	applyEnv(&cfg)
+	fmt.Println("port:", cfg.Port)
+}
+```
+
+Output:
+
+```text
+port: 7000
+```
+
+**Exercise 4:**
+
+```go
+package main
+
+import (
+	"flag"
+	"fmt"
+)
+
+func main() {
+	port := flag.Int("port", 0, "port to listen on")
+	flag.Parse()
+
+	effective := 3000
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			effective = *port
+		}
+	})
+	fmt.Println("effective port:", effective)
+}
+```
+
+Run it two ways:
+
+```bash
+$ go run .                  # no flag
+effective port: 3000
+
+$ go run . --port 5000      # flag given
+effective port: 5000
+```
+
+**Exercise 5:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"strings"
+)
+
+type Config struct {
+	Port    int
+	Workers int
+}
+
+func (c Config) Validate() error {
+	var problems []string
+	if c.Port < 1 || c.Port > 65535 {
+		problems = append(problems, fmt.Sprintf("port %d out of range", c.Port))
+	}
+	if c.Workers < 1 {
+		problems = append(problems, "workers must be at least 1")
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("invalid configuration: %s", strings.Join(problems, "; "))
+}
+
+func main() {
+	bad := Config{Port: 0, Workers: 0}
+	if err := bad.Validate(); err != nil {
+		fmt.Println(err)
+	}
+}
+```
+
+Output:
+
+```text
+invalid configuration: port 0 out of range; workers must be at least 1
+```
+
+---
+
+## Summary
+
+- Configuration is a **precedence ladder**: defaults < config file < environment variables < command-line flags. Each layer overrides the weaker ones.
+- Start from a defaults struct and unmarshal the file over it, so missing fields keep sane values.
+- The environment overrides the file; use the `LookupEnv` + `strconv` helpers from lesson 9, with fallbacks and warnings for bad values.
+- Flags override everything — but only when actually passed. Use a sentinel default (`0`, `""`) and `flag.Visit` to detect that, or a flag's default will silently erase the environment.
+- A missing config file usually means "no overrides"; a present-but-invalid file is an error.
+- **Validate once, at startup, and report every problem together.** Ports are 1–65535, required values must be present, counts must be positive.
+- Never log a secret: give the config a `String()` method that masks it, and keep secrets in the environment rather than in files that might be committed.
+- Paths belong in flags or environment variables, never hard-coded.
+
+You now have the whole section: files, reading, writing, directories, CSV, JSON, XML, serialization, environment variables, and configuration — the complete toolkit for a Go program that remembers things. The next section is **Testing** — proving that all of this actually works.

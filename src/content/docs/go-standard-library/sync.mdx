@@ -1,38 +1,842 @@
 ---
 title: "sync"
-description: "Learn about sync in Go."
+description: "The sync package coordinates goroutines safely: Mutex and RWMutex for shared data, WaitGroup for waiting, Once for one-time setup, Cond for signaling, and Map and Pool for concurrent use."
 order: 15
 section: "Go - Standard Library"
-slug: "sync"
 ---
 
-sync is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+One goroutine is simple. Ten goroutines sharing one variable is not — they can read and write it at the same moment, and the result depends on timing you cannot control. That is a **race condition**, and the Concurrency section of this site already showed you what it looks like and how `-race` catches it.
 
-## Overview
+The `sync` package is the toolbox for preventing races. It does not change how goroutines work; it gives them **rules for sharing**. Each tool in the package solves one sharing problem:
 
-sync fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+| Tool | Problem it solves |
+|------|-------------------|
+| `Mutex` | Only one goroutine may touch this data at a time |
+| `RWMutex` | Many may read, but only one may write |
+| `WaitGroup` | Wait until a group of goroutines finishes |
+| `Once` | Run this setup exactly once, no matter how many goroutines ask |
+| `Cond` | Wait until a condition becomes true, then wake up |
+| `Map` | A map that goroutines can use concurrently |
+| `Pool` | Reuse expensive objects instead of allocating new ones |
 
-## Key Concepts
+If you have already read the Concurrency section, `Mutex`, `RWMutex`, `WaitGroup`, and `Once` will look familiar — they are covered in depth there, with races and deadlocks. This page is the **package reference**: what each tool is for, how to use it correctly as part of `sync`, and the traps that are specific to the package itself. Read the Concurrency pages for the deep stories; read this page to know which tool to reach for.
 
-- Understand the core idea behind sync.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+> The golden rule of this whole page: **share memory by communicating, but when you must share memory, synchronize it.** A `sync` tool is never decoration — if a value is touched by more than one goroutine, it needs a rule.
 
-## Example
+---
+
+## 1. The Problem, in Ten Lines
+
+Before the tools, the problem — so you can feel why each tool exists:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 func main() {
-	fmt.Println("Hello from sync")
+	counter := 0
+	for i := 0; i < 1000; i++ {
+		go func() {
+			counter++ // read, add 1, write back — three steps, not one
+		}()
+	}
+	time.Sleep(100 * time.Millisecond)
+	fmt.Println("counter:", counter)
 }
 ```
 
-## Next Steps
+Run this and you will not get 1000. You will get something like 973, or 941, or a different number every time. Two goroutines read `counter` as 500 at the same moment, both add 1, both write back 501 — one increment is lost. The fix is a `Mutex`, and it is the first tool.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying sync to a small project.
+---
+
+## 2. Mutex: One at a Time
+
+A `Mutex` is a lock on a door. A goroutine calls `Lock()`, does its work, and calls `Unlock()`. While it holds the lock, every other goroutine that calls `Lock()` waits.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	var mu sync.Mutex
+	counter := 0
+
+	var wg sync.WaitGroup
+	for i := 0; i < 1000; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mu.Lock()
+			counter++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	fmt.Println("counter:", counter) // 1000, every time
+}
+```
+
+Output:
+
+```text
+counter: 1000
+```
+
+Three rules, and they are non-negotiable:
+
+1. **Never copy a Mutex.** A `Mutex` contains state about who holds it. Copying it copies that state, and two copies will disagree about whether the lock is held. Pass mutexes by pointer, embed them in a struct and pass the struct by pointer, and never return a struct containing a Mutex by value. The `go vet` tool warns you about this — listen to it.
+2. **Lock and Unlock in the same function, as close together as possible.** The most common pattern is `mu.Lock()` followed immediately by `defer mu.Unlock()` — the unlock is guaranteed even if the function returns early or panics.
+3. **Hold the lock for the shortest time possible.** Do the shared-data work under the lock; do everything else (network calls, printing, heavy computation) outside it. A lock held during a slow operation makes every other goroutine wait for no reason.
+
+The idiomatic shape is to **hide the mutex inside a struct** with the data it protects:
+
+```go
+type Counter struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (c *Counter) Inc() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.n++
+}
+
+func (c *Counter) Value() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
+}
+```
+
+Callers never see the mutex. They just call `Inc()` and `Value()`, and the struct guarantees safety. This is the pattern to copy for every shared value in your programs.
+
+---
+
+## 3. RWMutex: Many Readers, One Writer
+
+A `Mutex` is exclusive: even readers block each other. But reading is safe — ten goroutines can read the same value at once without any harm. `RWMutex` (read-write mutex) exploits that: many readers may hold the read lock together, but a writer needs exclusive access.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+type Cache struct {
+	mu   sync.RWMutex
+	data map[string]string
+}
+
+func (c *Cache) Get(key string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	v, ok := c.data[key]
+	return v, ok
+}
+
+func (c *Cache) Set(key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.data[key] = value
+}
+
+func main() {
+	cache := &Cache{data: make(map[string]string)}
+	cache.Set("name", "Siam")
+
+	var wg sync.WaitGroup
+	// Many readers at once — all fine.
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			v, _ := cache.Get("name")
+			fmt.Printf("reader %d: %s\n", id, v)
+		}(i)
+	}
+	wg.Wait()
+
+	// A writer waits for readers, then writes alone.
+	cache.Set("name", "Ayesha")
+	v, _ := cache.Get("name")
+	fmt.Println("after write:", v)
+}
+```
+
+Output:
+
+```text
+reader 0: Siam
+reader 1: Siam
+reader 2: Siam
+reader 3: Siam
+reader 4: Siam
+after write: Ayesha
+```
+
+(The reader lines may appear in a different order each run — that is normal for goroutines.)
+
+When to choose `RWMutex` over `Mutex`? When reads are far more frequent than writes — a cache, a configuration, a registry. If writes are frequent, the extra bookkeeping of `RWMutex` buys you nothing, and a plain `Mutex` is simpler and often faster.
+
+One deadlock to never write: **do not upgrade a read lock to a write lock.** A goroutine holding `RLock()` that then calls `Lock()` will wait forever — for itself, because it is the reader blocking the writer. If you might need to write, take the write lock from the start.
+
+---
+
+## 4. WaitGroup: Waiting for a Group to Finish
+
+`WaitGroup` counts goroutines. `Add(1)` says "one more to wait for", `Done()` says "one finished", and `Wait()` blocks until the count reaches zero. It is the standard way to wait for a batch of work.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+func worker(id int, wg *sync.WaitGroup) {
+	defer wg.Done()
+	fmt.Printf("worker %d starting\n", id)
+	time.Sleep(100 * time.Millisecond)
+	fmt.Printf("worker %d done\n", id)
+}
+
+func main() {
+	var wg sync.WaitGroup
+	for i := 1; i <= 3; i++ {
+		wg.Add(1)
+		go worker(i, &wg)
+	}
+	wg.Wait()
+	fmt.Println("all workers done")
+}
+```
+
+Output:
+
+```text
+worker 1 starting
+worker 2 starting
+worker 3 starting
+worker 1 done
+worker 2 done
+worker 3 done
+all workers done
+```
+
+The order of the "starting" and "done" lines varies — goroutines run concurrently. Only the last line is guaranteed: it prints after every worker has finished.
+
+Rules that prevent the two classic `WaitGroup` bugs:
+
+1. **Call `Add` before `go`, never inside the goroutine.** If `Add(1)` happens inside the goroutine, `main` may reach `Wait()` while the count is still zero and return immediately — before any work starts.
+2. **Never copy a WaitGroup.** Like `Mutex`, it holds state. Pass `*sync.WaitGroup` (a pointer), as in the example above.
+3. **Match every `Add` with a `Done`.** The usual pattern is `defer wg.Done()` as the first line of the goroutine, so it runs even if the goroutine returns early. A missing `Done` makes `Wait()` block forever; an extra `Done` (count below zero) panics.
+
+---
+
+## 5. Once: Run It Exactly Once
+
+Some setup must happen once — loading a configuration, opening a database connection, initializing a singleton — but many goroutines may ask for it at the same time. `sync.Once` guarantees the function runs exactly once, and every other caller waits until it is done, then proceeds.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+var (
+	config     map[string]string
+	configOnce sync.Once
+)
+
+func loadConfig() map[string]string {
+	configOnce.Do(func() {
+		fmt.Println("loading config (this prints once)...")
+		config = map[string]string{"host": "localhost", "port": "8080"}
+	})
+	return config
+}
+
+func main() {
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			c := loadConfig()
+			fmt.Printf("goroutine %d got host=%s\n", id, c["host"])
+		}(i)
+	}
+	wg.Wait()
+}
+```
+
+Output:
+
+```text
+loading config (this prints once)...
+goroutine 0 got host=localhost
+goroutine 1 got host=localhost
+goroutine 2 got host=localhost
+goroutine 3 got host=localhost
+goroutine 4 got host=localhost
+```
+
+(The goroutine lines may appear in any order.)
+
+`Once` is the right tool for lazy initialization: the config is not loaded until the first goroutine needs it, and it is never loaded twice. Since Go 1.21, there are also `sync.OnceFunc` and `sync.OnceValue`, which wrap a function and return a version that runs once and caches its result:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	getPort := sync.OnceValue(func() string {
+		fmt.Println("computing port...")
+		return "8080"
+	})
+	fmt.Println(getPort()) // computes, prints "computing port..."
+	fmt.Println(getPort()) // cached, no second computation
+	fmt.Println(getPort()) // cached
+}
+```
+
+Output:
+
+```text
+computing port...
+8080
+8080
+8080
+```
+
+---
+
+## 6. Cond: Waiting for a Condition
+
+`Mutex` says "wait your turn." `Cond` says "wait until something is true, and I will wake you when it might be." It is the tool for a classic pattern: a goroutine waits for work to arrive in a queue, and another goroutine signals when work is added.
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+func main() {
+	var mu sync.Mutex
+	cond := sync.NewCond(&mu)
+	ready := false
+
+	// The waiter: waits until ready becomes true.
+	go func() {
+		mu.Lock()
+		for !ready {
+			cond.Wait() // releases mu, waits, re-acquires mu on waking
+		}
+		fmt.Println("waiter: ready is true, proceeding!")
+		mu.Unlock()
+	}()
+
+	time.Sleep(100 * time.Millisecond)
+
+	// The signaler: makes it true, then wakes one waiter.
+	mu.Lock()
+	ready = true
+	fmt.Println("signaler: ready set, waking waiter")
+	cond.Signal()
+	mu.Unlock()
+
+	time.Sleep(100 * time.Millisecond)
+}
+```
+
+Output:
+
+```text
+signaler: ready set, waking waiter
+waiter: ready is true, proceeding!
+```
+
+Three things to understand about `Cond`:
+
+1. **Always check the condition in a `for` loop, not an `if`.** `Wait` can wake up spuriously (for no signal), and another goroutine may have consumed the condition before you run. The loop re-checks and goes back to sleep if the condition is not actually true.
+2. **`Wait` releases the lock while waiting and re-acquires it before returning.** That is why the signaler can take the lock at all.
+3. **`Signal` wakes one waiter; `Broadcast` wakes all of them.** Use `Broadcast` when the condition may be true for every waiter (for example, a shutdown flag).
+
+In practice, most Go programs use **channels** for this pattern instead of `Cond` — a channel is simpler and harder to misuse. Reach for `Cond` when you are building a low-level primitive (a custom queue, a barrier) where a channel does not fit. If a channel can express your wait, prefer the channel.
+
+---
+
+## 7. Map: A Map for Concurrent Use
+
+A plain Go map is **not safe for concurrent use**: one goroutine writing while another reads (or writes) is a runtime panic — "concurrent map writes". `sync.Map` is a map designed for goroutines, with methods instead of index syntax:
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	var m sync.Map
+
+	// Store and Load, instead of m[k] = v and m[k].
+	m.Store("name", "Siam")
+	m.Store("age", 21)
+
+	v, ok := m.Load("name")
+	fmt.Println("name:", v, "found:", ok)
+
+	_, ok = m.Load("missing")
+	fmt.Println("missing found:", ok)
+
+	// LoadOrStore: store only if absent, and report what was already there.
+	actual, loaded := m.LoadOrStore("name", "Someone Else")
+	fmt.Println("LoadOrStore name:", actual, "was already there:", loaded)
+
+	// Delete, and Range over all entries.
+	m.Delete("age")
+	m.Range(func(key, value any) bool {
+		fmt.Printf("  %v = %v\n", key, value)
+		return true // return false to stop early
+	})
+}
+```
+
+Output:
+
+```text
+name: Siam found: true
+missing found: false
+LoadOrStore name: Siam was already there: true
+  name = Siam
+```
+
+When should you use `sync.Map` instead of a plain map plus a `Mutex`? The standard library's own guidance is clear: **use a plain map with a `Mutex` unless your use case matches `sync.Map`'s strengths** — keys that are written once and read many times, or goroutines that mostly touch *different* keys. For a general-purpose shared map, `map + sync.RWMutex` (section 3) is usually faster, simpler, and — crucially — type-safe: `sync.Map` stores `any`, so every `Load` needs a type assertion, just like `container/list`.
+
+---
+
+## 8. Pool: Reusing Expensive Objects
+
+Allocating an object is cheap in Go, but *some* objects are expensive to create — a large buffer, a parser, a connection — and throwing them away after one use is wasteful. `sync.Pool` keeps a set of reusable objects: `Get` takes one (or creates a new one if the pool is empty), `Put` returns it for reuse.
+
+```go
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"sync"
+)
+
+var bufPool = sync.Pool{
+	New: func() any {
+		fmt.Println("  (creating a new buffer)")
+		return new(bytes.Buffer)
+	},
+}
+
+func main() {
+	// First use: pool is empty, so New runs.
+	b1 := bufPool.Get().(*bytes.Buffer)
+	b1.WriteString("hello")
+	fmt.Println("b1:", b1.String())
+	bufPool.Put(b1)
+
+	// Second use: the same buffer comes back, reused.
+	b2 := bufPool.Get().(*bytes.Buffer)
+	fmt.Println("b2 (reused, still holds old data!):", b2.String())
+	b2.Reset()
+	b2.WriteString("world")
+	fmt.Println("b2 after reset:", b2.String())
+	bufPool.Put(b2)
+}
+```
+
+Output:
+
+```text
+  (creating a new buffer)
+b1: hello
+b2 (reused, still holds old data!): hello
+b2 after reset: world
+```
+
+Two warnings, both important:
+
+1. **A reused object still holds its old state.** Always `Reset()` a buffer (or re-initialize any pooled object) before reusing it. Forgetting this is a classic bug: stale data from a previous request leaks into the next one.
+2. **The pool may drop your objects at any time.** The runtime can discard pooled items during garbage collection, and `Get` may return a brand-new object even when you just put one back. Never treat the pool as storage — only as a cache. If an object *must* survive, keep it in a variable, not in a pool.
+
+Use `Pool` for short-lived, expensive-to-create objects in hot paths — buffers in a web server, for example. Do not use it for ordinary values; the overhead is not worth it, and the `any` type (with its assertions) adds friction.
+
+---
+
+## 9. A Real Example: A Safe Counter and a Worker Pool
+
+Put the tools together: a shared counter protected by a `Mutex`, workers coordinated by a `WaitGroup`, and a `Pool` reusing buffers — the shape of a small concurrent server.
+
+```go
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"sync"
+)
+
+type Stats struct {
+	mu       sync.Mutex
+	requests int
+	bytes    int
+}
+
+func (s *Stats) Record(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requests++
+	s.bytes += n
+}
+
+func (s *Stats) Snapshot() (int, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests, s.bytes
+}
+
+var bufPool = sync.Pool{
+	New: func() any { return new(bytes.Buffer) },
+}
+
+func handle(id int, stats *Stats, wg *sync.WaitGroup) {
+	defer wg.Done()
+	buf := bufPool.Get().(*bytes.Buffer)
+	defer bufPool.Put(buf)
+	buf.Reset()
+	fmt.Fprintf(buf, "response for request %d", id)
+	stats.Record(buf.Len())
+}
+
+func main() {
+	stats := &Stats{}
+	var wg sync.WaitGroup
+	for i := 1; i <= 10; i++ {
+		wg.Add(1)
+		go handle(i, stats, &wg)
+	}
+	wg.Wait()
+	reqs, b := stats.Snapshot()
+	fmt.Printf("handled %d requests, %d bytes total\n", reqs, b)
+}
+```
+
+Output:
+
+```text
+handled 10 requests, 221 bytes total
+```
+
+Check the arithmetic: "response for request 1" is 22 characters, and requests 1–9 are each 22 bytes; request 10 is 23 bytes ("response for request 10"). That is 9 × 22 + 23 = 221. The point is that the total is **correct and stable** across runs, because the mutex makes every increment atomic. Run the same program without the mutex and the total will vary.
+
+---
+
+## Common Mistakes
+
+### 1. Copying a Mutex, WaitGroup, or Once
+
+```go
+// Wrong: the copy has its own lock state.
+mu2 := mu
+```
+
+Pass them by pointer, embed them in a struct passed by pointer, and run `go vet` — it catches copies.
+
+### 2. Forgetting to Unlock (or Done)
+
+```go
+// Wrong: every other goroutine now waits forever.
+mu.Lock()
+counter++
+ // ... forgot mu.Unlock()
+```
+
+Use `defer mu.Unlock()` and `defer wg.Done()` immediately after locking or adding, so the release is tied to the function, not to your memory.
+
+### 3. Calling wg.Add inside the goroutine
+
+`Add` must happen **before** `go`, or `Wait()` may see a count of zero and return early. See section 4.
+
+### 4. Locking in the wrong order
+
+If goroutine A locks X then Y, and goroutine B locks Y then X, they can deadlock — each holding one lock and waiting for the other. Always acquire multiple locks in the **same order** everywhere, or better, hold only one lock at a time.
+
+### 5. Using sync.Map for an ordinary shared map
+
+A plain map with an `RWMutex` is usually faster, simpler, and type-safe. Use `sync.Map` only for write-once/read-many or disjoint-key workloads (section 7).
+
+### 6. Treating sync.Pool as storage
+
+The pool may drop objects at any time. If you need the object later, keep a reference to it yourself.
+
+### 7. Sharing a value with no synchronization at all
+
+The most common mistake is not a misuse of a tool, but the absence of one: a variable touched by two goroutines with no mutex, channel, or atomic operation. Run `go test -race` (or `go run -race`) — it finds these, and it is the single most valuable testing habit in concurrent Go.
+
+---
+
+## Practice Exercises
+
+### Exercise 1 — Fix the race
+
+Run the section 1 program with `go run -race` and read the race report. Then fix it with a `Mutex` (section 2) and confirm the counter is exactly 1000 on every run.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	var mu sync.Mutex
+	counter := 0
+	var wg sync.WaitGroup
+	for i := 0; i < 1000; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			mu.Lock()
+			counter++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	fmt.Println("counter:", counter) // 1000
+}
+// go run -race should now report no races.
+```
+
+</details>
+
+### Exercise 2 — A safe map
+
+Build a `SafeMap` struct with a `map[string]int`, an `RWMutex`, and `Get` / `Set` methods. Start 10 goroutines that each set 100 keys, wait with a `WaitGroup`, then print the map's length. It should be exactly 1000 (or fewer, if keys overlap — use distinct keys per goroutine to check the count).
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+type SafeMap struct {
+	mu   sync.RWMutex
+	data map[string]int
+}
+
+func (m *SafeMap) Set(key string, value int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.data[key] = value
+}
+
+func (m *SafeMap) Get(key string) (int, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	v, ok := m.data[key]
+	return v, ok
+}
+
+func (m *SafeMap) Len() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.data)
+}
+
+func main() {
+	sm := &SafeMap{data: make(map[string]int)}
+	var wg sync.WaitGroup
+	for g := 0; g < 10; g++ {
+		wg.Add(1)
+		go func(g int) {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				sm.Set(fmt.Sprintf("g%d-%d", g, i), i)
+			}
+		}(g)
+	}
+	wg.Wait()
+	fmt.Println("length:", sm.Len()) // 1000
+}
+```
+
+</details>
+
+### Exercise 3 — Once, once only
+
+Use `sync.Once` to ensure a function that prints `"initializing..."` runs exactly once, even when called from 10 goroutines. Print the result of each call.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	var once sync.Once
+	init := func() {
+		fmt.Println("initializing...")
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			once.Do(init)
+			fmt.Printf("goroutine %d proceeding\n", id)
+		}(i)
+	}
+	wg.Wait()
+}
+// "initializing..." prints exactly once.
+```
+
+</details>
+
+### Exercise 4 — sync.Map vs mutex map
+
+Store the same 1000 keys in a `sync.Map` and in a `SafeMap` (exercise 2), each from 10 goroutines. Compare the code: which one needs type assertions, and which one the compiler checks for you? Write one sentence explaining when you would choose each.
+
+<details>
+<summary>Solution</summary>
+
+```go
+// sync.Map: v, ok := m.Load("key"); n := v.(int) — assertion needed.
+// SafeMap:  v, ok := sm.Get("key") — v is already an int.
+// Choose sync.Map for write-once/read-many or disjoint keys;
+// choose map + RWMutex for a general shared map.
+```
+
+</details>
+
+### Exercise 5 — A counting semaphore with Cond (challenge)
+
+Use a `sync.Cond` and a counter to build a semaphore that allows at most 3 goroutines into a critical section at once: `Acquire` waits in a `for` loop while the count is 3, `Release` decrements the count and calls `Broadcast`. Start 10 goroutines, each acquiring, sleeping 50ms, and releasing — and add a counter that tracks the maximum number inside at once, proving it never exceeds 3.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+type Semaphore struct {
+	mu    sync.Mutex
+	cond  *sync.Cond
+	count int
+	limit int
+}
+
+func NewSemaphore(limit int) *Semaphore {
+	s := &Semaphore{limit: limit}
+	s.cond = sync.NewCond(&s.mu)
+	return s
+}
+
+func (s *Semaphore) Acquire() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for s.count >= s.limit {
+		s.cond.Wait()
+	}
+	s.count++
+}
+
+func (s *Semaphore) Release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.count--
+	s.cond.Broadcast()
+}
+
+func main() {
+	sem := NewSemaphore(3)
+	var wg sync.WaitGroup
+	var maxMu sync.Mutex
+	inside, maxInside := 0, 0
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			sem.Acquire()
+			maxMu.Lock()
+			inside++
+			if inside > maxInside {
+				maxInside = inside
+			}
+			maxMu.Unlock()
+			time.Sleep(50 * time.Millisecond)
+			maxMu.Lock()
+			inside--
+			maxMu.Unlock()
+			sem.Release()
+		}(i)
+	}
+	wg.Wait()
+	fmt.Println("max inside at once:", maxInside) // 3, never more
+}
+```
+
+</details>
+
+---
+
+## Summary
+
+- A race happens when two goroutines touch shared data without a rule. `sync` supplies the rules: `Mutex` for exclusive access, `RWMutex` when reads dominate, `WaitGroup` for waiting, `Once` for one-time setup, `Cond` for waiting on a condition, `Map` for concurrent maps, and `Pool` for reusing expensive objects.
+- **Never copy** a `Mutex`, `WaitGroup`, or `Once` — pass pointers. `Add` before `go`, `defer Done()`, `defer Unlock()`.
+- Hide the synchronization inside a struct with the data it protects, so callers cannot forget it.
+- Prefer a plain map with an `RWMutex` over `sync.Map` for general use, and prefer channels over `Cond` when a channel expresses the wait.
+- Run `go test -race` on concurrent code. It is the fastest way to find the races this page exists to prevent.
+
+That completes the Standard Library section — all 15 pages are now authored. The next section, File & Data Handling, builds on what you learned here: `os` and `io` for files, `encoding/json` for data, and `sort` for ordering it.

@@ -1,36 +1,898 @@
 ---
 title: "encoding/json"
-description: "Learn about encoding/json in Go."
+description: "The encoding/json package translates Go values to JSON text and back: marshaling structs, reading JSON with tags, handling errors, and streaming with Encoder and Decoder."
 order: 10
 section: "Go - Standard Library"
-slug: "encoding-json"
 ---
 
-## Overview
+Imagine two people who speak different languages trying to exchange a letter. One writes in Go, the other reads JSON — the text format that web APIs, config files, and browsers all understand. The `encoding/json` package is the **translator** between them.
 
-encoding/json fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+It translates in two directions:
 
-## Key Concepts
+- **Marshal** — Go value → JSON text. You *send* data out.
+- **Unmarshal** — JSON text → Go value. You *receive* data in.
 
-- Understand the core idea behind encoding/json.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+The two words are the only jargon you need to learn first. Everything else in this lesson is about controlling exactly how that translation happens: which fields appear, what they are called, and what happens when the JSON does not match your Go types.
 
-## Example
+---
+
+## 1. Your First Translation: Marshal
+
+`json.Marshal` takes a Go value and returns JSON as a slice of bytes (`[]byte`). Print it as a string to see it.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 func main() {
-	fmt.Println("Hello from encoding/json")
+	name := "Siam"
+	age := 21
+	isStudent := true
+
+	nameJSON, _ := json.Marshal(name)
+	ageJSON, _ := json.Marshal(age)
+	studentJSON, _ := json.Marshal(isStudent)
+
+	fmt.Println(string(nameJSON))
+	fmt.Println(string(ageJSON))
+	fmt.Println(string(studentJSON))
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying encoding/json to a small project.
+```text
+"Siam"
+21
+true
+```
+
+Notice three things:
+
+1. A Go string becomes a JSON string, **with quotes** — `"Siam"`, not `Siam`.
+2. Numbers and booleans look the same in both languages.
+3. `Marshal` returns two values: the bytes and an error. Here we ignored the error with `_` because these simple values cannot fail. For real data, **never ignore the error** — see section 8.
+
+---
+
+## 2. Marshaling a Struct
+
+Real programs rarely send one value. They send a whole record — a user, a product, an order. In Go that record is a struct, and `encoding/json` turns each field into a JSON key.
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type User struct {
+	Name  string
+	Age   int
+	Email string
+}
+
+func main() {
+	u := User{Name: "Siam", Age: 21, Email: "siam@example.com"}
+
+	data, err := json.Marshal(u)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(string(data))
+}
+```
+
+Output:
+
+```text
+{"Name":"Siam","Age":21,"Email":"siam@example.com"}
+```
+
+Two lessons hide in this small example:
+
+- **Only exported fields are translated.** A field must start with a capital letter (`Name`, not `name`) to appear in the JSON. Unexported fields are invisible to the package — this is the single most common beginner mistake, and we will meet it again in the Common Mistakes section.
+- **The keys keep the Go field names** by default, capital letters and all. Most APIs expect lowercase keys like `"name"`. That is what struct tags are for — next section.
+
+---
+
+## 3. Struct Tags: Renaming Fields
+
+A struct tag is a small instruction written in backquotes after a field. The `json:"name"` tag tells the translator: "call this field `name` in JSON, not `Name`."
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type User struct {
+	Name  string `json:"name"`
+	Age   int    `json:"age"`
+	Email string `json:"email"`
+}
+
+func main() {
+	u := User{Name: "Siam", Age: 21, Email: "siam@example.com"}
+	data, _ := json.Marshal(u)
+	fmt.Println(string(data))
+}
+```
+
+Output:
+
+```text
+{"name":"Siam","age":21,"email":"siam@example.com"}
+```
+
+That is the JSON shape real APIs expect. Learn the three most useful tag options now — you will use them every day:
+
+```go
+type Product struct {
+	ID       int     `json:"id"`
+	Name     string  `json:"name"`
+	Price    float64 `json:"price,omitempty"`
+	Discount float64 `json:"discount,omitempty"`
+	Secret   string  `json:"-"`
+	Category string  `json:"category"`
+}
+
+func main() {
+	p := Product{ID: 1, Name: "Keyboard", Price: 49.99, Category: "Electronics"}
+	data, _ := json.Marshal(p)
+	fmt.Println(string(data))
+}
+```
+
+Output:
+
+```text
+{"id":1,"name":"Keyboard","price":49.99,"category":"Electronics"}
+```
+
+What happened:
+
+- `omitempty` — "leave this field out if it is empty." `Discount` is `0`, so it disappears. `Price` is `49.99`, so it stays.
+- `json:"-"` — "never include this field." `Secret` never appears, even though it is exported. Use it for passwords and tokens.
+- A field with no tag keeps its Go name. `Category` has a tag here, but if it did not, the key would be `"Category"`.
+
+A quick memory trick: **the tag is the JSON name, the field is the Go name.** They are allowed to differ, and usually should.
+
+---
+
+## 4. The Other Direction: Unmarshal
+
+`json.Unmarshal` takes JSON bytes and fills a Go value. You must pass a **pointer** (`&u`), because Unmarshal needs to change your variable.
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type User struct {
+	Name  string `json:"name"`
+	Age   int    `json:"age"`
+	Email string `json:"email"`
+}
+
+func main() {
+	text := `{"name":"Siam","age":21,"email":"siam@example.com"}`
+
+	var u User
+	err := json.Unmarshal([]byte(text), &u)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println(u.Name, "is", u.Age, "years old")
+	fmt.Println("Email:", u.Email)
+}
+```
+
+Output:
+
+```text
+Siam is 21 years old
+Email: siam@example.com
+```
+
+Notice the backquotes around the JSON text. They let us write a multi-line string literal without escaping every quote — very handy for JSON examples. And notice `[]byte(text)`: Unmarshal wants bytes, so we convert the string first.
+
+Three rules for Unmarshal:
+
+1. **Pass a pointer.** `json.Unmarshal(data, u)` compiles but does nothing useful — it cannot fill a value it cannot write to.
+2. **Matching is case-insensitive.** `"Name"` in JSON matches the field tagged `"name"`, and even an untagged field `Name` matches `"name"`. Tags win when present.
+3. **Missing keys are not errors.** If the JSON has no `"age"`, the field keeps its zero value (`0`). If the JSON has an *extra* key your struct does not know, it is silently ignored — unless you ask for strictness (section 8).
+
+---
+
+## 5. Slices, Maps, and Nested Structs
+
+JSON has arrays and objects. Go has slices, maps, and nested structs — and they line up neatly.
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type Course struct {
+	Title    string   `json:"title"`
+	Duration int      `json:"duration_hours"`
+	Tags     []string `json:"tags"`
+}
+
+type Student struct {
+	Name    string            `json:"name"`
+	Courses []Course          `json:"courses"`
+	Scores  map[string]int    `json:"scores"`
+}
+
+func main() {
+	s := Student{
+		Name: "Siam",
+		Courses: []Course{
+			{Title: "Go Basics", Duration: 10, Tags: []string{"go", "beginner"}},
+			{Title: "Concurrency", Duration: 14, Tags: []string{"go", "advanced"}},
+		},
+		Scores: map[string]int{"Go Basics": 95, "Concurrency": 88},
+	}
+
+	data, _ := json.Marshal(s)
+	fmt.Println(string(data))
+}
+```
+
+Output:
+
+```text
+{"name":"Siam","courses":[{"title":"Go Basics","duration_hours":10,"tags":["go","beginner"]},{"title":"Concurrency","duration_hours":14,"tags":["go","advanced"]}],"scores":{"Go Basics":95,"Concurrency":88}}
+```
+
+That one line is hard to read. Humans prefer pretty JSON — and so do config files. That is the next section.
+
+A map is the right tool when you do not know the keys in advance — for example, JSON from an API you did not design:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+func main() {
+	text := `{"city":"Dhaka","temperature":28,"humidity":75}`
+
+	var data map[string]any
+	err := json.Unmarshal([]byte(text), &data)
+	if err != nil {
+		fmt.Println("error:", err)
+		return
+	}
+	fmt.Println("City:", data["city"])
+	fmt.Println("Temperature:", data["temperature"])
+}
+```
+
+Output:
+
+```text
+City: Dhaka
+Temperature: 28
+```
+
+Notice `map[string]any`. The `any` type (an alias for `interface{}`) means "I do not know the type yet — decide when you see the JSON." Numbers arrive as `float64`, strings as `string`, objects as `map[string]any`. Flexible, but you must type-assert before using a value — a struct is almost always the better choice when you *do* know the shape.
+
+---
+
+## 6. Pretty JSON: MarshalIndent
+
+`json.MarshalIndent` is `Marshal` with line breaks and indentation. Use it for files, logs, and debugging — never for sending data over a network, where the extra spaces are wasted bytes.
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type User struct {
+	Name string `json:"name"`
+	Age  int    `json:"age"`
+}
+
+func main() {
+	u := User{Name: "Siam", Age: 21}
+	data, _ := json.MarshalIndent(u, "", "  ")
+	fmt.Println(string(data))
+}
+```
+
+Output:
+
+```text
+{
+  "name": "Siam",
+  "age": 21
+}
+```
+
+The two extra arguments are a **prefix** (usually `""`) and an **indent** (usually `"  "`, two spaces, or `"\t"` for a tab). The same shape, two presentations: compact for machines, indented for humans.
+
+---
+
+## 7. Streaming: Encoder and Decoder
+
+`Marshal` and `Unmarshal` work on a whole value at once — the entire JSON must fit in memory. For files, network connections, and HTTP request bodies, the data arrives as a **stream**, and Go gives you `json.NewEncoder` and `json.NewDecoder` to work with it piece by piece.
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+)
+
+type User struct {
+	Name string `json:"name"`
+	Age  int    `json:"age"`
+}
+
+func main() {
+	// Encoding: write JSON straight to a file.
+	file, _ := os.Create("user.json")
+	defer file.Close()
+	defer os.Remove("user.json")
+
+	enc := json.NewEncoder(file)
+	enc.SetIndent("", "  ")
+	err := enc.Encode(User{Name: "Siam", Age: 21})
+	fmt.Println("encode error:", err)
+
+	// Decoding: read JSON back from a string stream.
+	text := `{"name":"Ayesha","age":25}{"name":"Rahim","age":30}`
+	dec := json.NewDecoder(strings.NewReader(text))
+	for dec.More() {
+		var u User
+		if err := dec.Decode(&u); err != nil {
+			fmt.Println("decode error:", err)
+			return
+		}
+		fmt.Println("Read:", u.Name, u.Age)
+	}
+}
+```
+
+Output:
+
+```text
+encode error: <nil>
+Read: Ayesha 25
+Read: Rahim 30
+```
+
+Two things to notice:
+
+- `Encode` adds a trailing newline after each value. That is why two JSON objects can sit back-to-back in one stream and still be read one at a time.
+- `dec.More()` asks "is there another value waiting?" — the standard loop for reading a stream of JSON values, such as lines in a log file or objects in an HTTP body.
+
+In a web server, this is the pattern you will use constantly: `json.NewDecoder(r.Body).Decode(&user)` reads the request body directly into your struct, without loading it into a string first.
+
+---
+
+## 8. When JSON Goes Wrong: Errors
+
+JSON from the outside world cannot be trusted. A client may send a string where you expect a number, or malformed text that is not JSON at all. Always check the error — and learn to read what it tells you.
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+type User struct {
+	Name string `json:"name"`
+	Age  int    `json:"age"`
+}
+
+func main() {
+	// Case 1: not JSON at all.
+	var u1 User
+	err := json.Unmarshal([]byte(`{name: "Siam"}`), &u1)
+	fmt.Println("case 1:", err)
+
+	// Case 2: wrong type for a field.
+	var u2 User
+	err = json.Unmarshal([]byte(`{"name":"Siam","age":"twenty-one"}`), &u2)
+	fmt.Println("case 2:", err)
+	fmt.Println("name still decoded:", u2.Name)
+
+	// Case 3: telling the two error kinds apart.
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	err = json.Unmarshal([]byte(`{"age": }`), &u2)
+	fmt.Println("is syntax error:", errors.As(err, &syntaxErr))
+	err = json.Unmarshal([]byte(`{"age":"x"}`), &u2)
+	fmt.Println("is type error:", errors.As(err, &typeErr))
+	if errors.As(err, &typeErr) {
+		fmt.Println("field:", typeErr.Field, "expected:", typeErr.Type)
+	}
+}
+```
+
+Output:
+
+```text
+case 1: invalid character 'n' looking for beginning of object key string
+case 2: json: cannot unmarshal string into Go struct field User.age of type int
+is syntax error: true
+is type error: true
+field: age expected: int
+```
+
+Read the messages — they are genuinely helpful. Case 2 even tells you the struct, the field, and the expected type. And notice that in case 2, `Name` was still decoded before the error hit `Age`: Unmarshal fills what it can, then reports the first problem.
+
+One more strictness tool: `DisallowUnknownFields`. By default unknown keys are ignored, which is forgiving — but when you want a typo like `"nmae"` to be caught instead of silently dropped, turn it on:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+type User struct {
+	Name string `json:"name"`
+	Age  int    `json:"age"`
+}
+
+func main() {
+	text := `{"name":"Siam","age":21,"nmae":"typo"}`
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.DisallowUnknownFields()
+	var u User
+	err := dec.Decode(&u)
+	fmt.Println("error:", err)
+}
+```
+
+Output:
+
+```text
+error: json: unknown field "nmae"
+```
+
+Use it for config files and APIs where a misspelled field should fail loudly instead of silently doing nothing.
+
+---
+
+## 9. Numbers, Time, and Custom Types
+
+A few types need special attention in JSON.
+
+**Numbers are float64 by default.** When you unmarshal into `any`, every number becomes a `float64` — even `21` becomes `21` printed as `21`, but stored as a float. If you need exact integers, unmarshal into a struct with `int` fields, or use `json.Number`:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	text := `{"id": 9007199254740993, "price": 49.99}`
+
+	var m map[string]any
+	_ = json.Unmarshal([]byte(text), &m)
+	fmt.Printf("default: id is %T = %v\n", m["id"], m["id"])
+
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var m2 map[string]any
+	_ = dec.Decode(&m2)
+	fmt.Printf("UseNumber: id is %T = %v\n", m2["id"], m2["id"])
+}
+```
+
+Output:
+
+```text
+default: id is float64 = 9.007199254740992e+15
+UseNumber: id is json.Number = 9007199254740993
+```
+
+The default lost precision — `9007199254740993` became `9007199254740992` in float form. `UseNumber` keeps the digits as text, so large IDs survive.
+
+**time.Time has a built-in JSON format.** It marshals to an RFC 3339 string like `"2026-03-05T10:30:00Z"`, and unmarshals back. You get this for free — no custom code needed.
+
+**You can teach your own types.** If the default translation is wrong for your type, implement `MarshalJSON` and `UnmarshalJSON`:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type Money int // stored as cents
+
+func (m Money) MarshalJSON() ([]byte, error) {
+	return json.Marshal(fmt.Sprintf("$%.2f", float64(m)/100))
+}
+
+func (m *Money) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	var dollars float64
+	_, err := fmt.Sscanf(s, "$%f", &dollars)
+	if err != nil {
+		return err
+	}
+	*m = Money(dollars * 100)
+	return nil
+}
+
+func main() {
+	price := Money(4999)
+	data, _ := json.Marshal(price)
+	fmt.Println(string(data))
+
+	var back Money
+	_ = json.Unmarshal([]byte(`"$12.50"`), &back)
+	fmt.Println("cents:", int(back))
+}
+```
+
+Output:
+
+```text
+"$49.99"
+cents: 1250
+```
+
+The rule: if your type has a `MarshalJSON` method, `encoding/json` uses it instead of the default. This is how `time.Time` works under the hood, too.
+
+---
+
+## 10. A Real Example: Saving and Loading Users
+
+Put it together: a tiny program that saves a list of users to a JSON file and reads it back. This is the shape of a config file, a cache, and the storage layer of many small tools.
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+type User struct {
+	Name  string `json:"name"`
+	Age   int    `json:"age"`
+	Email string `json:"email,omitempty"`
+}
+
+func saveUsers(path string, users []User) error {
+	file, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	enc := json.NewEncoder(file)
+	enc.SetIndent("", "  ")
+	return enc.Encode(users)
+}
+
+func loadUsers(path string) ([]User, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var users []User
+	err = json.NewDecoder(file).Decode(&users)
+	return users, err
+}
+
+func main() {
+	users := []User{
+		{Name: "Siam", Age: 21, Email: "siam@example.com"},
+		{Name: "Ayesha", Age: 25},
+	}
+	if err := saveUsers("users.json", users); err != nil {
+		fmt.Println("save error:", err)
+		return
+	}
+	defer os.Remove("users.json")
+
+	loaded, err := loadUsers("users.json")
+	if err != nil {
+		fmt.Println("load error:", err)
+		return
+	}
+	for _, u := range loaded {
+		fmt.Printf("%s (%d) email=%q\n", u.Name, u.Age, u.Email)
+	}
+}
+```
+
+Output:
+
+```text
+Siam (21) email="siam@example.com"
+Ayesha (25) email=""
+```
+
+Notice `omitempty` at work again: Ayesha has no email, so the file simply omits the key — and loading it back gives the empty string, exactly as it should.
+
+---
+
+## Common Mistakes
+
+### 1. Unexported fields silently disappear
+
+```go
+// Wrong: name and age are invisible to encoding/json.
+type User struct {
+	name string `json:"name"`
+	age  int    `json:"age"`
+}
+
+data, _ := json.Marshal(User{name: "Siam", age: 21})
+fmt.Println(string(data)) // {}
+```
+
+```go
+// Right: export the fields.
+type User struct {
+	Name string `json:"name"`
+	Age  int    `json:"age"`
+}
+// {"name":"Siam","age":21}
+```
+
+No error, no warning — just `{}`. If your JSON comes out empty, check the capital letters first.
+
+### 2. Forgetting the `&` in Unmarshal
+
+```go
+// Wrong: Unmarshal cannot write into a copy.
+var u User
+json.Unmarshal(data, u) // does nothing useful
+```
+
+```go
+// Right: pass a pointer.
+json.Unmarshal(data, &u)
+```
+
+### 3. Ignoring the error
+
+```go
+// Wrong: bad JSON, no idea why nothing loaded.
+var u User
+json.Unmarshal(data, &u)
+fmt.Println(u.Name) // "" — and you do not know why
+```
+
+```go
+// Right: check it, and the message tells you the field.
+var u User
+if err := json.Unmarshal(data, &u); err != nil {
+	fmt.Println("bad JSON:", err)
+	return
+}
+```
+
+### 4. Expecting `omitempty` to hide zero values you actually need
+
+`omitempty` hides `0`, `""`, `false`, and `nil`. If `0` is a meaningful score and `""` is a meaningful answer, do not use `omitempty` — or use a pointer field (`*int`), where `nil` means "absent" and `0` means "zero".
+
+### 5. Assuming map key order
+
+Go maps have no order, and `Marshal` sorts map keys alphabetically for stable output — but do not rely on JSON object order for meaning. If order matters, use a slice of structs.
+
+---
+
+## Practice Exercises
+
+### Exercise 1 — A book catalog
+
+Define a `Book` struct with `title`, `author`, `year`, and `pages` tags. Marshal a book to JSON, then unmarshal it back into a new variable and print both. Check that the round trip preserves every field.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+type Book struct {
+	Title  string `json:"title"`
+	Author string `json:"author"`
+	Year   int    `json:"year"`
+	Pages  int    `json:"pages"`
+}
+
+func main() {
+	b := Book{Title: "The Go Programming Language", Author: "Donovan & Kernighan", Year: 2015, Pages: 380}
+	data, _ := json.Marshal(b)
+	fmt.Println(string(data))
+
+	var back Book
+	_ = json.Unmarshal(data, &back)
+	fmt.Printf("%+v\n", back)
+}
+```
+
+</details>
+
+### Exercise 2 — Omit the empty
+
+Add an optional `ISBN` field to `Book` with `omitempty`. Marshal one book with an ISBN and one without, and confirm the second JSON has no `"isbn"` key.
+
+<details>
+<summary>Solution</summary>
+
+```go
+type Book struct {
+	Title  string `json:"title"`
+	Author string `json:"author"`
+	Year   int    `json:"year"`
+	Pages  int    `json:"pages"`
+	ISBN   string `json:"isbn,omitempty"`
+}
+// With ISBN:    {"title":"...","isbn":"978-0134190440",...}
+// Without ISBN: {"title":"...",...} — no "isbn" key at all.
+```
+
+</details>
+
+### Exercise 3 — Strict config
+
+Write a program that decodes `{"host":"localhost","port":8080,"debug":true,"hst":"typo"}` into a `Config` struct using `DisallowUnknownFields`. It should report `json: unknown field "hst"`. Then remove the typo and confirm it decodes cleanly.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+type Config struct {
+	Host  string `json:"host"`
+	Port  int    `json:"port"`
+	Debug bool   `json:"debug"`
+}
+
+func main() {
+	dec := json.NewDecoder(strings.NewReader(`{"host":"localhost","port":8080,"debug":true,"hst":"typo"}`))
+	dec.DisallowUnknownFields()
+	var c Config
+	fmt.Println("error:", dec.Decode(&c)) // json: unknown field "hst"
+}
+```
+
+</details>
+
+### Exercise 4 — A list from a file
+
+Marshal a slice of three users with `MarshalIndent`, write it to `users.json` with `os.WriteFile`, then read it back with `os.ReadFile` and `json.Unmarshal`. Print each user's name.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+type User struct {
+	Name string `json:"name"`
+	Age  int    `json:"age"`
+}
+
+func main() {
+	users := []User{{"Siam", 21}, {"Ayesha", 25}, {"Rahim", 30}}
+	data, _ := json.MarshalIndent(users, "", "  ")
+	_ = os.WriteFile("users.json", data, 0644)
+	defer os.Remove("users.json")
+
+	raw, _ := os.ReadFile("users.json")
+	var loaded []User
+	_ = json.Unmarshal(raw, &loaded)
+	for _, u := range loaded {
+		fmt.Println(u.Name)
+	}
+}
+```
+
+</details>
+
+### Exercise 5 — Numbers that must not lose precision
+
+Unmarshal `{"order_id": 9007199254740993}` twice: once into `map[string]any` (observe the float64 rounding), and once with a `Decoder` and `UseNumber` (observe the exact digits). Explain in a comment why an API that returns large IDs should be read with `UseNumber` or into an `int64` field.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	text := `{"order_id": 9007199254740993}`
+	var m map[string]any
+	_ = json.Unmarshal([]byte(text), &m)
+	fmt.Printf("default: %T %v\n", m["order_id"], m["order_id"]) // float64, rounded
+
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var m2 map[string]any
+	_ = dec.Decode(&m2)
+	fmt.Printf("UseNumber: %T %v\n", m2["order_id"], m2["order_id"]) // json.Number, exact
+	// float64 has only 53 bits of integer precision; IDs above 2^53
+	// round to the nearest representable float. UseNumber (or int64)
+	// keeps every digit.
+}
+```
+
+</details>
+
+---
+
+## Summary
+
+- `Marshal` turns Go values into JSON; `Unmarshal` turns JSON back into Go values — always pass a pointer to Unmarshal.
+- Only **exported** fields are translated. Struct tags rename fields (`json:"name"`), `omitempty` drops empty ones, and `json:"-"` hides a field entirely.
+- `MarshalIndent` is for humans; `Encoder`/`Decoder` are for streams, files, and HTTP bodies.
+- Check errors: a `SyntaxError` means malformed JSON, an `UnmarshalTypeError` names the field and the type it expected.
+- Use `DisallowUnknownFields` when a typo should fail loudly, and `UseNumber` (or typed fields) when large integers must keep every digit.
+
+Next, `regexp` teaches you to search and validate text with patterns — the other half of working with text that arrives from the outside world.

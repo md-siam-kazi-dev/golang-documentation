@@ -1,38 +1,753 @@
 ---
 title: "CSV Files"
-description: "Learn about csv files in Go."
+description: "CSV files in Go with encoding/csv: reading tables row by row, handling quoted commas and headers, writing records, and turning rows into structs."
 order: 5
 section: "Go - File & Data Handling"
-slug: "csv-files"
 ---
 
-CSV Files is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+CSV — comma-separated values — is the plainest table format in computing. A spreadsheet, a bank statement, a list of users exported from a website: sooner or later it arrives as a `.csv` file. It looks simple enough to parse by splitting each line on commas:
 
-## Overview
+```text
+name,age,city
+Siam,25,Dhaka
+Mina,30,Chattogram
+```
 
-CSV Files fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+But then a city arrives as `"Dhaka, Bangladesh"`, and the comma inside the quotes is not a separator. Or a name contains a quote mark. Or a line ends halfway. Splitting on commas by hand breaks on all of these — and Go's `encoding/csv` package exists precisely because hand-rolled CSV parsing is a trap. It handles quoting, escaping, and ragged rows for you, in both directions.
 
-## Key Concepts
+Think of a CSV file as a **table drawn with text**: the first row usually names the columns (the header), and every row after it is one record.
 
-- Understand the core idea behind csv files.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Reading a CSV File: `csv.Reader`
+
+The reader turns a file into rows — each row a `[]string` — one `Read()` call at a time:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"encoding/csv"
+	"fmt"
+	"os"
+	"strings"
+)
 
 func main() {
-	fmt.Println("Hello from CSV Files")
+	text := "name,age,city\nSiam,25,Dhaka\nMina,30,Chattogram\n"
+	os.WriteFile("people.csv", []byte(text), 0644)
+	defer os.Remove("people.csv")
+
+	f, err := os.Open("people.csv")
+	if err != nil {
+		fmt.Println("open failed:", err)
+		return
+	}
+	defer f.Close()
+
+	r := csv.NewReader(f)
+	records, err := r.ReadAll()
+	if err != nil {
+		fmt.Println("read failed:", err)
+		return
+	}
+
+	for i, row := range records {
+		fmt.Printf("row %d: %v\n", i, row)
+	}
+	fmt.Println("total rows (including header):", len(records))
+
+	// The same reader works on a string, with no file at all.
+	r2 := csv.NewReader(strings.NewReader("a,b,c\n1,2,3\n"))
+	rows2, _ := r2.ReadAll()
+	fmt.Println("from a string:", rows2)
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying csv files to a small project.
+```text
+row 0: [name age city]
+row 1: [Siam 25 Dhaka]
+row 2: [Mina 30 Chattogram]
+total rows (including header): 3
+from a string: [[a b c] [1 2 3]]
+```
+
+`csv.NewReader` takes any `io.Reader` — a file, a string, a network connection — and `ReadAll` reads every row into memory. For a small file that is perfect. For a huge file, read row by row instead (section 2), so memory stays flat.
+
+The header is just row 0. Go does not treat it specially: your program decides the first row is the header and skips it or uses it as column names.
+
+---
+
+## 2. Reading Row by Row (and Stopping at `io.EOF`)
+
+For a large CSV, stream it. The loop is the same shape as chunked file reading: read until `io.EOF`, treat other errors as real problems:
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"io"
+	"os"
+)
+
+func main() {
+	os.WriteFile("scores.csv", []byte("name,score\nSiam,88\nMina,92\nRafi,75\n"), 0644)
+	defer os.Remove("scores.csv")
+
+	f, _ := os.Open("scores.csv")
+	defer f.Close()
+
+	r := csv.NewReader(f)
+
+	// Read and use the header first.
+	header, err := r.Read()
+	if err != nil {
+		fmt.Println("header failed:", err)
+		return
+	}
+	fmt.Println("columns:", header)
+
+	for {
+		row, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			fmt.Println("row failed:", err)
+			return
+		}
+		fmt.Printf("%s scored %s\n", row[0], row[1])
+	}
+}
+```
+
+Output:
+
+```text
+columns: [name score]
+Siam scored 88
+Mina scored 92
+Rafi scored 75
+```
+
+Reading the header with one `Read()` before the loop is the standard pattern: the loop then sees only data rows. Indexing `row[0]` and `row[1]` works because the reader guarantees every row has the same number of fields — unless you change that (section 3). A row with the wrong count is an error, not a short row, which is a feature: it catches corrupt data early instead of letting it silently shift your columns.
+
+---
+
+## 3. The Tricky Bits: Quotes, Commas Inside Fields, and Other Delimiters
+
+This is where the package earns its keep. Three examples that would all defeat a hand-rolled split:
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"strings"
+)
+
+func readAll(text string) {
+	r := csv.NewReader(strings.NewReader(text))
+	rows, err := r.ReadAll()
+	if err != nil {
+		fmt.Println("read failed:", err)
+		return
+	}
+	for _, row := range rows {
+		fmt.Printf("%q\n", row)
+	}
+}
+
+func main() {
+	fmt.Println("--- a comma inside quotes ---")
+	readAll("city,note\n\"Dhaka, Bangladesh\",capital\n")
+
+	fmt.Println("--- a quote inside a quoted field (doubled) ---")
+	readAll("saying\n\"He said \"\"hello\"\" loudly\"\n")
+
+	fmt.Println("--- semicolon-separated (common in Europe) ---")
+	r := csv.NewReader(strings.NewReader("name;age\nSiam;25\n"))
+	r.Comma = ';'
+	rows, _ := r.ReadAll()
+	fmt.Printf("%q\n", rows)
+}
+```
+
+Output:
+
+```text
+--- a comma inside quotes ---
+["city" "note"]
+["Dhaka, Bangladesh" "capital"]
+--- a quote inside a quoted field (doubled) ---
+["saying"]
+["He said \"hello\" loudly"]
+--- semicolon-separated (common in Europe) ---
+[["name" "age"] ["Siam" "25"]]
+```
+
+The rules the package follows, which are the CSV standard (RFC 4180) in miniature:
+
+- A field wrapped in double quotes may contain commas, newlines, and quotes.
+- A literal quote inside a quoted field is written as **two** quotes: `""`.
+- The separator is a comma by default; set `r.Comma = ';'` for semicolon files (or `'\t'` for tab-separated files — TSV is just CSV with a different comma).
+- A blank line is skipped; a line with the wrong number of fields is an error.
+
+Two more knobs for messy real-world files:
+
+```go
+r.FieldsPerRecord = 0 // 0 = every row must match the FIRST row's count (default)
+r.FieldsPerRecord = -1 // -1 = allow rows with different counts
+r.LazyQuotes = true    // tolerate a stray " in an unquoted field
+r.TrimLeadingSpace = true // ignore spaces after each comma
+```
+
+`FieldsPerRecord = -1` is useful when a file genuinely has ragged rows, but use it deliberately: the strict default is what catches a broken export before it corrupts your data. `LazyQuotes` is a rescue tool for files written by sloppy software — it accepts quotes that the standard forbids, at the cost of guessing what the writer meant.
+
+One more real-world gotcha: some programs (notably Excel on Windows) save CSV files with a **BOM** — three invisible bytes (`EF BB BF`) at the very start. The reader then sees the first header as `"\ufeffname"` instead of `"name"`, and your header lookup fails mysteriously. Strip it yourself when reading: if the first field starts with `\ufeff`, trim it with `strings.TrimPrefix`.
+
+---
+
+## 4. Turning Rows into Structs
+
+Strings are not your program's real data — structs are. The usual bridge is a small function that maps a row to a struct by column position, or better, by header name:
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+)
+
+type Person struct {
+	Name string
+	Age  int
+	City string
+}
+
+func main() {
+	os.WriteFile("team.csv", []byte("name,age,city\nSiam,25,Dhaka\nMina,30,Chattogram\n"), 0644)
+	defer os.Remove("team.csv")
+
+	f, _ := os.Open("team.csv")
+	defer f.Close()
+
+	r := csv.NewReader(f)
+	records, err := r.ReadAll()
+	if err != nil {
+		fmt.Println("read failed:", err)
+		return
+	}
+
+	// Map header name -> column index, so column ORDER does not matter.
+	header := records[0]
+	col := map[string]int{}
+	for i, name := range header {
+		col[name] = i
+	}
+
+	var team []Person
+	for _, row := range records[1:] {
+		age, err := strconv.Atoi(strings.TrimSpace(row[col["age"]]))
+		if err != nil {
+			fmt.Printf("bad age in row %v\n", row)
+			continue
+		}
+		team = append(team, Person{
+			Name: row[col["name"]],
+			Age:  age,
+			City: row[col["city"]],
+		})
+	}
+
+	for _, p := range team {
+		fmt.Printf("%s is %d and lives in %s\n", p.Name, p.Age, p.City)
+	}
+}
+```
+
+Output:
+
+```text
+Siam is 25 and lives in Dhaka
+Mina is 30 and lives in Chattogram
+```
+
+The header map is the key move: `col["age"]` finds the age column wherever it sits, so the program survives a spreadsheet user reordering the columns. The same idea in reverse — writing a header row first, then rows in that order — is how you write CSVs other programs can read (section 5).
+
+Unlike `encoding/json`, the CSV package has no struct tags and no automatic mapping. That is deliberate: CSV has no types, no nesting, and no standard for what a header means, so the mapping stays your code's job — and stays visible.
+
+---
+
+## 5. Writing a CSV File: `csv.Writer`
+
+The writer is the mirror of the reader: hand it rows of strings, and it worries about quoting. But it has the same trap as `bufio.Writer` — **you must flush**:
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"os"
+)
+
+func main() {
+	f, err := os.Create("out.csv")
+	if err != nil {
+		fmt.Println("create failed:", err)
+		return
+	}
+	defer f.Close()
+	defer os.Remove("out.csv")
+
+	w := csv.NewWriter(f)
+
+	// Write the header, then the data rows.
+	w.Write([]string{"name", "age", "city"})
+	w.Write([]string{"Siam", "25", "Dhaka"})
+	// A comma INSIDE a value is quoted automatically.
+	w.Write([]string{"Mina", "30", "Chattogram, Bangladesh"})
+
+	// Flush pushes the buffered rows into the file.
+	w.Flush()
+	// Flush can fail (full disk). Check the writer's error, not Flush's.
+	if err := w.Error(); err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+
+	data, _ := os.ReadFile("out.csv")
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+name,age,city
+Siam,25,Dhaka
+Mina,30,"Chattogram, Bangladesh"
+```
+
+Notice the last line: the writer added quotes around `Chattogram, Bangladesh` by itself, because the value contains a comma. That is exactly the quoting a spreadsheet expects, and it is the reason to use the writer instead of `fmt.Fprintf(f, "%s,%s,%s\n", ...)` — the naive version would produce a broken row that reads back as four fields.
+
+`w.WriteAll(records)` writes a whole `[][]string` at once (and still needs a `Flush` after it). And `csv.Writer` also wraps a `bufio.Writer` internally, which is why the flush matters: without it, the file is empty even though every `Write` returned no error.
+
+---
+
+## 6. Writing Structs to CSV
+
+The reverse of section 4: a struct becomes a row, in the header's column order:
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"os"
+	"strconv"
+)
+
+type Product struct {
+	Name  string
+	Price float64
+	Stock int
+}
+
+func main() {
+	products := []Product{
+		{"Notebook", 120.50, 40},
+		{"Pen", 15.00, 200},
+		{"Backpack", 850.00, 12},
+	}
+
+	f, _ := os.Create("products.csv")
+	defer f.Close()
+	defer os.Remove("products.csv")
+
+	w := csv.NewWriter(f)
+	w.Write([]string{"name", "price", "stock"})
+	for _, p := range products {
+		w.Write([]string{
+			p.Name,
+			strconv.FormatFloat(p.Price, 'f', 2, 64),
+			strconv.Itoa(p.Stock),
+		})
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+
+	data, _ := os.ReadFile("products.csv")
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+name,price,stock
+Notebook,120.50,40
+Pen,15.00,200
+Backpack,850.00,12
+```
+
+Everything in a CSV row is a string, so numbers must be converted on the way out (`strconv.FormatFloat`, `strconv.Itoa`) and back on the way in (`strconv.ParseFloat`, `strconv.Atoi`). `FormatFloat(p.Price, 'f', 2, 64)` means: fixed-point notation (`'f'`, not scientific), 2 digits after the point, 64-bit float. Keep the conversion in one place — a `toRow` function for writing and a `fromRow` function for reading — and the rest of your program never thinks about strings at all.
+
+---
+
+## 7. Putting It Together: A Sales Total
+
+A shop's daily sales arrive as a CSV. Read it, add up the revenue (price × quantity per row), and write a summary CSV with one row per item:
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"os"
+	"strconv"
+)
+
+func main() {
+	os.WriteFile("sales.csv", []byte("item,price,qty\napple,0.50,10\nbanana,0.30,20\norange,0.80,15\n"), 0644)
+	defer os.Remove("sales.csv")
+	defer os.Remove("summary.csv")
+
+	f, _ := os.Open("sales.csv")
+	r := csv.NewReader(f)
+	records, err := r.ReadAll()
+	f.Close()
+	if err != nil {
+		fmt.Println("read failed:", err)
+		return
+	}
+
+	out, _ := os.Create("summary.csv")
+	w := csv.NewWriter(out)
+	w.Write([]string{"item", "revenue"})
+
+	grandTotal := 0.0
+	for _, row := range records[1:] {
+		price, _ := strconv.ParseFloat(row[1], 64)
+		qty, _ := strconv.Atoi(row[2])
+		revenue := price * float64(qty)
+		grandTotal += revenue
+		w.Write([]string{row[0], strconv.FormatFloat(revenue, 'f', 2, 64)})
+		fmt.Printf("%s: %.2f x %d = %.2f\n", row[0], price, qty, revenue)
+	}
+	w.Flush()
+	out.Close()
+	if err := w.Error(); err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+
+	fmt.Printf("grand total: %.2f\n", grandTotal)
+	summary, _ := os.ReadFile("summary.csv")
+	fmt.Printf("summary.csv:\n%s", summary)
+}
+```
+
+Output:
+
+```text
+apple: 0.50 x 10 = 5.00
+banana: 0.30 x 20 = 6.00
+orange: 0.80 x 15 = 12.00
+grand total: 23.00
+summary.csv:
+item,revenue
+apple,5.00
+banana,6.00
+orange,12.00
+```
+
+The arithmetic: 0.50 × 10 = 5.00, 0.30 × 20 = 6.00, 0.80 × 15 = 12.00, and 5 + 6 + 12 = 23. This is the whole CSV workflow in one program: read a table, compute on it, write a table. Replace the revenue math with anything — averages, filters, grouping — and the shape stays the same.
+
+---
+
+## 8. Common Mistakes
+
+### Mistake 1: Splitting lines on commas by hand
+
+```go
+fields := strings.Split(line, ",") // breaks on "Dhaka, Bangladesh"
+```
+
+A quoted comma is data, not a separator. `strings.Split` cannot tell the difference; `encoding/csv` can. Never parse CSV by hand except as a learning exercise.
+
+### Mistake 2: Forgetting to flush the writer
+
+```go
+w := csv.NewWriter(f)
+w.Write([]string{"a", "b"})
+f.Close() // file is EMPTY — the rows were still buffered
+```
+
+Same trap as `bufio.Writer`: call `w.Flush()` before closing the file, and then check `w.Error()`. Note the order — `Flush()` itself returns nothing useful; the error lives in `w.Error()`.
+
+### Mistake 3: Ignoring the header row
+
+```go
+records, _ := r.ReadAll()
+for _, row := range records {
+	age, _ := strconv.Atoi(row[1]) // crashes on the header: "age" is not a number
+}
+```
+
+Row 0 is the header. Skip it (`records[1:]`), or read it first with a separate `Read()` call (section 2). Converting the header as if it were data is the most common CSV crash, and the error message — `strconv.Atoi: parsing "age"` — is the clue.
+
+### Mistake 4: Assuming every row has the same field count
+
+```go
+fmt.Println(row[2]) // panics if a row has only 2 fields
+```
+
+The reader enforces equal field counts by default and returns an error on a ragged row — but only if you check the error from `Read` or `ReadAll`. If you ignore it, `ReadAll` returns a partial result and the short row panics your program at `row[2]`. Check the error; check `len(row)` before indexing when the file is untrusted.
+
+### Mistake 5: Writing numbers without formatting them
+
+```go
+w.Write([]string{"Pen", fmt.Sprint(15.0)}) // writes "15", not "15.00"
+```
+
+`fmt.Sprint(15.0)` prints `15`. A spreadsheet reading that back sees an integer-looking value, and a later `ParseFloat` still works — but your money column now mixes `15` and `15.00`, and any human reading the file will wonder which rows are exact. Use `strconv.FormatFloat(price, 'f', 2, 64)` so money always has two decimals.
+
+---
+
+## 9. Practice Exercises
+
+Try these yourself before peeking at the solutions.
+
+1. Write a CSV file `langs.csv` with header `language,year` and rows `Go,2009` and `Python,1991`. Read it back with `csv.Reader` and print every row.
+2. Read the string `"a;b;c\n1;2;3\n"` with a `csv.Reader` whose `Comma` is `';'`, and print the rows.
+3. Create `nums.csv` with header `n` and rows `10`, `20`, `30`. Read it row by row, add the numbers, and print the sum.
+4. Write a file `quoted.csv` using `csv.Writer` with one row containing the value `hello, world` (with a comma). Read the file back as text and print it — the value should be quoted.
+5. Read `people.csv` from section 1 (recreate it: `name,age,city` with Siam and Mina), convert each row into a `Person` struct like section 4, and print each person as `"Name (Age) - City"`.
+
+### Solutions
+
+**Exercise 1:**
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"os"
+)
+
+func main() {
+	defer os.Remove("langs.csv")
+
+	f, _ := os.Create("langs.csv")
+	w := csv.NewWriter(f)
+	w.Write([]string{"language", "year"})
+	w.Write([]string{"Go", "2009"})
+	w.Write([]string{"Python", "1991"})
+	w.Flush()
+	f.Close()
+	if err := w.Error(); err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+
+	f2, _ := os.Open("langs.csv")
+	defer f2.Close()
+	r := csv.NewReader(f2)
+	rows, _ := r.ReadAll()
+	for _, row := range rows {
+		fmt.Println(row)
+	}
+}
+```
+
+Output:
+
+```text
+[language year]
+[Go 2009]
+[Python 1991]
+```
+
+**Exercise 2:**
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"strings"
+)
+
+func main() {
+	r := csv.NewReader(strings.NewReader("a;b;c\n1;2;3\n"))
+	r.Comma = ';'
+	rows, err := r.ReadAll()
+	if err != nil {
+		fmt.Println("read failed:", err)
+		return
+	}
+	fmt.Println(rows)
+}
+```
+
+Output:
+
+```text
+[[a b c] [1 2 3]]
+```
+
+**Exercise 3:**
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+)
+
+func main() {
+	os.WriteFile("nums.csv", []byte("n\n10\n20\n30\n"), 0644)
+	defer os.Remove("nums.csv")
+
+	f, _ := os.Open("nums.csv")
+	defer f.Close()
+
+	r := csv.NewReader(f)
+	_, _ = r.Read() // skip the header
+
+	total := 0
+	for {
+		row, err := r.Read()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			fmt.Println("row failed:", err)
+			return
+		}
+		n, _ := strconv.Atoi(row[0])
+		total += n
+	}
+	fmt.Println("sum:", total)
+}
+```
+
+Output:
+
+```text
+sum: 60
+```
+
+**Exercise 4:**
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"os"
+)
+
+func main() {
+	defer os.Remove("quoted.csv")
+
+	f, _ := os.Create("quoted.csv")
+	w := csv.NewWriter(f)
+	w.Write([]string{"hello, world"})
+	w.Flush()
+	f.Close()
+	if err := w.Error(); err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+
+	data, _ := os.ReadFile("quoted.csv")
+	fmt.Printf("file holds: %s", data)
+}
+```
+
+Output:
+
+```text
+file holds: "hello, world"
+```
+
+**Exercise 5:**
+
+```go
+package main
+
+import (
+	"encoding/csv"
+	"fmt"
+	"os"
+	"strconv"
+)
+
+type Person struct {
+	Name string
+	Age  int
+	City string
+}
+
+func main() {
+	os.WriteFile("people2.csv", []byte("name,age,city\nSiam,25,Dhaka\nMina,30,Chattogram\n"), 0644)
+	defer os.Remove("people2.csv")
+
+	f, _ := os.Open("people2.csv")
+	defer f.Close()
+
+	r := csv.NewReader(f)
+	records, _ := r.ReadAll()
+	for _, row := range records[1:] {
+		age, _ := strconv.Atoi(row[1])
+		p := Person{Name: row[0], Age: age, City: row[2]}
+		fmt.Printf("%s (%d) - %s\n", p.Name, p.Age, p.City)
+	}
+}
+```
+
+Output:
+
+```text
+Siam (25) - Dhaka
+Mina (30) - Chattogram
+```
+
+---
+
+## Summary
+
+- CSV is a text table: rows separated by newlines, fields by commas, with double quotes for fields that contain commas, newlines, or quotes themselves.
+- `csv.NewReader` reads rows as `[]string`, from any `io.Reader`. `ReadAll` loads everything; a `Read` loop with `io.EOF` streams a big file.
+- The first row is the header — read it separately and skip it in your data loop.
+- Never split CSV lines on commas by hand: quoted commas, doubled quotes (`""`), and other delimiters (`;`, tab) all break naive parsing.
+- `r.Comma`, `r.FieldsPerRecord`, `r.LazyQuotes`, and `r.TrimLeadingSpace` tame messy real-world files; watch for a UTF-8 BOM corrupting your first header name.
+- `csv.NewWriter` writes rows and quotes values for you — but you **must** call `w.Flush()` before closing the file, and check `w.Error()` afterwards.
+- CSV has no types: convert numbers with `strconv` on the way in and out, and map rows to structs through a header-name index so column order does not matter.
+
+You can now read and write the world's most common table format. The next lesson is **JSON** — the format for structured data, where values finally have types and nesting.

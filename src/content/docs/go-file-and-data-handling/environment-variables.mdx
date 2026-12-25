@@ -1,38 +1,642 @@
 ---
 title: "Environment Variables"
-description: "Learn about environment variables in Go."
+description: "Environment variables in Go: reading settings with os.Getenv and LookupEnv, parsing numbers and booleans, validating required values, and loading a .env file for local development."
 order: 9
 section: "Go - File & Data Handling"
-slug: "environment-variables"
 ---
 
-Environment Variables is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Not every setting belongs in a file. Some settings change every time the program runs somewhere new: the port on this server, the database password on that one, whether this run is a test or the real thing. Those settings live in **environment variables** — small named values the operating system hands to a program when it starts.
 
-## Overview
+Think of them as **notes stuck on the fridge** before the program wakes up:
 
-Environment Variables fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+```text
+   Terminal                          Your program
+  $ PORT=8080 go run .     ----->    os.Getenv("PORT")  →  "8080"
+  $ DEBUG=true go run .    ----->    os.Getenv("DEBUG") →  "true"
+```
 
-## Key Concepts
+The program does not open a file or ask the user. The values are simply *there*, in its environment, from the first line of `main`. That is why servers, containers, and deployment platforms love them: the same program runs in development, testing, and production with nothing changed except the notes on the fridge.
 
-- Understand the core idea behind environment variables.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Reading: `os.Getenv` and `os.LookupEnv`
+
+Two functions read a variable. They differ in exactly one question: can you tell "missing" from "empty"?
 
 ```go
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+)
 
 func main() {
-	fmt.Println("Hello from Environment Variables")
+	os.Setenv("APP_NAME", "ShopKart")
+	os.Setenv("EMPTY_VAR", "")
+	// MISSING_VAR is never set.
+
+	// Getenv: simple, but "" means "missing" OR "deliberately empty".
+	fmt.Printf("APP_NAME: %q\n", os.Getenv("APP_NAME"))
+	fmt.Printf("EMPTY_VAR: %q\n", os.Getenv("EMPTY_VAR"))
+	fmt.Printf("MISSING_VAR: %q\n", os.Getenv("MISSING_VAR"))
+
+	// LookupEnv: the second value tells you whether it exists at all.
+	if value, ok := os.LookupEnv("MISSING_VAR"); ok {
+		fmt.Println("MISSING_VAR is set to", value)
+	} else {
+		fmt.Println("MISSING_VAR is not set")
+	}
+
+	if value, ok := os.LookupEnv("EMPTY_VAR"); ok {
+		fmt.Printf("EMPTY_VAR is set (to %q)\n", value)
+	}
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying environment variables to a small project.
+```text
+APP_NAME: "ShopKart"
+EMPTY_VAR: ""
+MISSING_VAR: ""
+MISSING_VAR is not set
+EMPTY_VAR is set (to "")
+```
+
+The rule: use `os.Getenv` when a missing value and an empty value mean the same thing to you (usually: "use the default"). Use `os.LookupEnv` when they differ — for example, an empty `DATABASE_URL` and a missing `DATABASE_URL` might both be errors, but an empty `NICKNAME` ("the user cleared it") and a missing one ("never set") are different facts.
+
+Setting a variable in the shell looks like this:
+
+```bash
+PORT=8080 go run .
+PORT=8080 DEBUG=true go run .
+export PORT=8080   # set it for the whole shell session
+```
+
+On Windows the same idea is `set PORT=8080` in Command Prompt or `$env:PORT = "8080"` in PowerShell. Go does not care how the variable got there — `os.Getenv` reads it the same way everywhere.
+
+---
+
+## 2. Values Are Always Strings — Parse Them Yourself
+
+Environment variables are strings, always. A port is the string `"8080"`, not the number 8080. Your program converts:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+)
+
+func getInt(key string, fallback int) int {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		fmt.Printf("warning: %s=%q is not a number, using %d\n", key, raw, fallback)
+		return fallback
+	}
+	return n
+}
+
+func getBool(key string, fallback bool) bool {
+	raw, ok := os.LookupEnv(key)
+	if !ok || raw == "" {
+		return fallback
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		fmt.Printf("warning: %s=%q is not true/false, using %t\n", key, raw, fallback)
+		return fallback
+	}
+	return b
+}
+
+func main() {
+	os.Setenv("PORT", "8080")
+	os.Setenv("DEBUG", "true")
+	os.Setenv("TIMEOUT", "not-a-number")
+
+	port := getInt("PORT", 3000)
+	debug := getBool("DEBUG", false)
+	timeout := getInt("TIMEOUT", 30)
+	workers := getInt("WORKERS", 4) // never set: the fallback wins
+
+	fmt.Printf("port=%d debug=%t timeout=%d workers=%d\n", port, debug, timeout, workers)
+}
+```
+
+Output:
+
+```text
+warning: TIMEOUT="not-a-number" is not a number, using 30
+port=8080 debug=true timeout=30 workers=4
+```
+
+This little pair of helpers — `getInt` and `getBool` — is worth copying into every project: a name, a fallback, and a warning instead of a crash when the value is garbage. `strconv.ParseBool` accepts `1`, `t`, `T`, `TRUE`, `true`, `True`, `0`, `f`, `F`, `FALSE`, `false`, `False` — generous, but `"yes"` and `"on"` are **not** accepted, which surprises people. If your team writes `DEBUG=yes`, parse it yourself or document that only `true`/`false` count.
+
+The pattern behind the helpers has a name: **default, then override**. The fallback is the default; the environment overrides it. The same pattern appeared in the JSON settings lesson (defaults struct, then file) — and lesson 10 combines all three layers: defaults, then file, then environment.
+
+---
+
+## 3. Setting and Listing: `Setenv`, `Unsetenv`, `Environ`
+
+Reading is the 99% case. The rest of the API exists mostly for tests and for programs that launch other programs:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"strings"
+)
+
+func main() {
+	// Setenv changes the CURRENT program's environment.
+	os.Setenv("TEMP_TEST", "hello")
+	fmt.Println("TEMP_TEST:", os.Getenv("TEMP_TEST"))
+
+	// Unsetenv removes it again.
+	os.Unsetenv("TEMP_TEST")
+	_, ok := os.LookupEnv("TEMP_TEST")
+	fmt.Println("still set after Unsetenv?", ok)
+
+	// Environ lists everything, as "KEY=value" strings.
+	os.Setenv("DEMO_ONE", "1")
+	os.Setenv("DEMO_TWO", "2")
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "DEMO_") {
+			fmt.Println("found:", entry)
+		}
+	}
+}
+```
+
+Output:
+
+```text
+TEMP_TEST: hello
+still set after Unsetenv? false
+found: DEMO_ONE=1
+found: DEMO_TWO=2
+```
+
+Two warnings:
+
+- `Setenv` only affects the current process (and children it launches afterwards). It cannot change the terminal you started the program from, and it vanishes when the program exits. That is why tests use it freely — each test sets what it needs, and nothing leaks out.
+- `os.Environ()` returns **everything**, including secrets. Never print it in a log, never send it in an error report, never dump it in a debug page. A single `DATABASE_URL` in a log file is a leaked password.
+
+A related function, `os.ExpandEnv`, expands `$VAR` references inside a string using the environment — handy for config values like `"data/$USER/files"`:
+
+```go
+os.Setenv("USER", "siam")
+fmt.Println(os.ExpandEnv("home is $USER")) // home is siam
+fmt.Println(os.ExpandEnv("home is ${USER}")) // home is siam
+```
+
+---
+
+## 4. Failing Fast: Required Variables
+
+Some settings have no sane default. A database URL, an API key — guessing wrong is worse than not starting. Check them at startup and fail loudly, before the program does half its work and then dies:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func mustGet(key string) (string, error) {
+	value, ok := os.LookupEnv(key)
+	if !ok || value == "" {
+		return "", fmt.Errorf("required environment variable %s is not set", key)
+	}
+	return value, nil
+}
+
+func main() {
+	// Simulate a deployment that forgot the database URL.
+	os.Unsetenv("DATABASE_URL")
+
+	dbURL, err := mustGet("DATABASE_URL")
+	if err != nil {
+		fmt.Println("startup failed:", err)
+		os.Exit(1)
+	}
+	fmt.Println("connecting to", dbURL)
+}
+```
+
+Output:
+
+```text
+startup failed: required environment variable DATABASE_URL is not set
+```
+
+`os.Exit(1)` stops the program immediately, with exit code 1 — the universal signal for "something went wrong". Deffered functions do **not** run after `os.Exit`, so do this check at the very top of `main`, before opening files or starting servers. A program that refuses to start with a clear message is a kindness; a program that starts, serves three requests, and then crashes on the first database call is a mystery.
+
+Collect all the required checks in one place — a `loadConfig` function that returns an error listing every missing variable at once, instead of failing on the first, then the second, then the third across three restarts.
+
+---
+
+## 5. `.env` Files: Convenience for Local Development
+
+In real projects you will see a file called `.env` in the project folder:
+
+```text
+# .env — local development settings (never commit this file!)
+PORT=8080
+DEBUG=true
+DATABASE_URL=postgres://localhost:5432/shopkart
+API_KEY=dev-only-key-123
+```
+
+Go's standard library has **no** `.env` loader. The file is a convention, not a feature: tools and libraries read it and call `os.Setenv` for each line. If you do not want a dependency, the loader is twenty lines:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// loadDotEnv reads KEY=VALUE lines into the environment.
+// It never overwrites a variable that is already set —
+// the real environment always wins over the file.
+func loadDotEnv(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return fmt.Errorf("bad line in %s: %q", path, line)
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		// Strip matching quotes: API_KEY="abc" becomes abc.
+		value = strings.Trim(value, `"'`)
+		if _, exists := os.LookupEnv(key); !exists {
+			os.Setenv(key, value)
+		}
+	}
+	return scanner.Err()
+}
+
+func main() {
+	defer os.Remove(".env")
+	os.WriteFile(".env", []byte("PORT=8080\nDEBUG=true\n# a comment\nAPI_KEY=\"dev-key\"\n"), 0644)
+
+	if err := loadDotEnv(".env"); err != nil {
+		fmt.Println("dotenv failed:", err)
+		return
+	}
+	fmt.Println("PORT:", os.Getenv("PORT"))
+	fmt.Println("DEBUG:", os.Getenv("DEBUG"))
+	fmt.Println("API_KEY:", os.Getenv("API_KEY"))
+}
+```
+
+Output:
+
+```text
+PORT: 8080
+DEBUG: true
+API_KEY: dev-key
+```
+
+Three rules for `.env` files, each learned from a real disaster:
+
+1. **Never commit `.env` to git.** It holds secrets. Commit a `.env.example` instead, with the same keys and fake values, so the next developer knows what to set. Add `.env` to `.gitignore` on day one.
+2. **The real environment wins.** The loader above skips keys that are already set, so production values (set by the deployment platform) are never overwritten by a stray local file.
+3. **`.env` is for local development only.** In production, the platform sets the variables. If your production server reads a `.env` file, the secrets live on the disk next to the code — which is exactly where an attacker looks first.
+
+Popular libraries like `godotenv` do the same job with more edge cases handled (multi-line values, `export` prefixes, variable expansion). Use one in a real project; write the twenty lines when you want to understand what it does.
+
+---
+
+## 6. Putting It Together: Config from the Environment
+
+A complete configuration loader: defaults, then `.env`, then the real environment, then validation — the shape used by most Go servers:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+)
+
+type Config struct {
+	Port    int
+	Host    string
+	Debug   bool
+	APIKey  string
+	Workers int
+}
+
+func loadConfig() (Config, error) {
+	cfg := Config{Port: 3000, Host: "localhost", Debug: false, Workers: 4}
+
+	if v, ok := os.LookupEnv("PORT"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Port = n
+		}
+	}
+	if v, ok := os.LookupEnv("HOST"); ok {
+		cfg.Host = v
+	}
+	if v, ok := os.LookupEnv("DEBUG"); ok {
+		if b, err := strconv.ParseBool(v); err == nil {
+			cfg.Debug = b
+		}
+	}
+	if v, ok := os.LookupEnv("WORKERS"); ok {
+		if n, err := strconv.Atoi(v); err == nil {
+			cfg.Workers = n
+		}
+	}
+	// APIKey has no default: it is required.
+	key, ok := os.LookupEnv("API_KEY")
+	if !ok || key == "" {
+		return cfg, fmt.Errorf("API_KEY is required")
+	}
+	cfg.APIKey = key
+	return cfg, nil
+}
+
+func main() {
+	os.Setenv("PORT", "8080")
+	os.Setenv("API_KEY", "secret-123")
+
+	cfg, err := loadConfig()
+	if err != nil {
+		fmt.Println("config error:", err)
+		os.Exit(1)
+	}
+	fmt.Printf("listening on %s:%d (debug=%t, workers=%d, key set: %t)\n",
+		cfg.Host, cfg.Port, cfg.Debug, cfg.Workers, cfg.APIKey != "")
+}
+```
+
+Output:
+
+```text
+listening on localhost:8080 (debug=false, workers=4, key set: true)
+```
+
+The key is never printed — only whether it is set. That one habit, `key set: %t` instead of the key itself, is the difference between a debuggable program and a leaked secret. Everything else in the output is safe to log because ports, hosts, and worker counts are not secrets.
+
+---
+
+## 7. Common Mistakes
+
+### Mistake 1: Using `Getenv` when "missing" and "empty" differ
+
+```go
+if os.Getenv("NICKNAME") == "" {
+	// Is the nickname unset, or did the user deliberately clear it?
+	// Getenv cannot tell you. LookupEnv can.
+}
+```
+
+Reach for `LookupEnv` whenever the distinction matters. `Getenv` is for the common case where both mean "use the default".
+
+### Mistake 2: Ignoring a failed conversion
+
+```go
+port, _ := strconv.Atoi(os.Getenv("PORT")) // PORT="abc" gives port 0, silently
+```
+
+A bad value becomes 0 with no complaint, and the program listens on port 0 — or crashes later in a confusing place. Convert with a helper that logs a warning and falls back to the default (section 2), or fails fast at startup (section 4).
+
+### Mistake 3: Logging secrets
+
+```go
+log.Printf("starting with config: %+v", cfg) // prints the API key to the log
+```
+
+Never print a full config struct, never print `os.Environ()`, and never include a secret in an error message. Print that a secret *is set*, never what it is. Logs live longer than you think and travel further than you expect.
+
+### Mistake 4: Committing `.env` to git
+
+```bash
+git add .env   # the API key is now in the repository history forever
+```
+
+Removing the file later does not remove it from history — anyone with the repo can check out the old commit. The moment a real secret enters git, assume it is public: revoke it, issue a new one, and add `.env` to `.gitignore`.
+
+### Mistake 5: Expecting `Setenv` to change the parent shell
+
+```go
+os.Setenv("PORT", "8080") // changes THIS program only
+```
+
+A child process cannot change its parent's environment. `Setenv` affects the current process and the children it starts afterwards — never the terminal that launched it. If you need a variable in your shell, set it in the shell.
+
+---
+
+## 8. Practice Exercises
+
+Try these yourself before peeking at the solutions.
+
+1. Set the variable `MYAPP_NAME` to `"Demo"` with `os.Setenv`, read it back with `os.Getenv`, and print it.
+2. Use `os.LookupEnv` on a variable you never set (`DEFINITELY_MISSING`) and print whether it exists.
+3. Write a helper `getEnv(key, fallback string) string` that returns the variable's value or the fallback when it is missing or empty. Test it with a set variable and a missing one.
+4. Set `MYAPP_PORT` to `"not-a-port"` and use `strconv.Atoi` to convert it, handling the error by printing `"bad port, using 3000"` and using 3000.
+5. Write a tiny `.env` loader test: create a file `test.env` containing `HELLO=world` and a comment line, load it with a function like section 5's, and print the value of `HELLO`.
+
+### Solutions
+
+**Exercise 1:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	os.Setenv("MYAPP_NAME", "Demo")
+	fmt.Println("MYAPP_NAME:", os.Getenv("MYAPP_NAME"))
+}
+```
+
+Output:
+
+```text
+MYAPP_NAME: Demo
+```
+
+**Exercise 2:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	value, ok := os.LookupEnv("DEFINITELY_MISSING")
+	fmt.Printf("exists: %t, value: %q\n", ok, value)
+}
+```
+
+Output:
+
+```text
+exists: false, value: ""
+```
+
+**Exercise 3:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func getEnv(key, fallback string) string {
+	if value, ok := os.LookupEnv(key); ok && value != "" {
+		return value
+	}
+	return fallback
+}
+
+func main() {
+	os.Setenv("MYAPP_MODE", "fast")
+	fmt.Println("mode:", getEnv("MYAPP_MODE", "slow"))
+	fmt.Println("theme:", getEnv("MYAPP_THEME", "light"))
+}
+```
+
+Output:
+
+```text
+mode: fast
+theme: light
+```
+
+**Exercise 4:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+)
+
+func main() {
+	os.Setenv("MYAPP_PORT", "not-a-port")
+
+	port := 3000
+	if raw, ok := os.LookupEnv("MYAPP_PORT"); ok {
+		if n, err := strconv.Atoi(raw); err == nil {
+			port = n
+		} else {
+			fmt.Println("bad port, using 3000")
+		}
+	}
+	fmt.Println("port:", port)
+}
+```
+
+Output:
+
+```text
+bad port, using 3000
+port: 3000
+```
+
+**Exercise 5:**
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strings"
+)
+
+func loadDotEnv(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		os.Setenv(strings.TrimSpace(key), strings.TrimSpace(value))
+	}
+	return scanner.Err()
+}
+
+func main() {
+	defer os.Remove("test.env")
+	os.WriteFile("test.env", []byte("# a comment\nHELLO=world\n"), 0644)
+
+	if err := loadDotEnv("test.env"); err != nil {
+		fmt.Println("load failed:", err)
+		return
+	}
+	fmt.Println("HELLO:", os.Getenv("HELLO"))
+}
+```
+
+Output:
+
+```text
+HELLO: world
+```
+
+---
+
+## Summary
+
+- Environment variables are named values the operating system hands to a program at startup — the standard way to configure a program differently in development, testing, and production.
+- `os.Getenv` returns the value or `""`; `os.LookupEnv` also tells you whether the variable exists at all — use it when "missing" and "empty" are different facts.
+- Values are always strings: convert with `strconv.Atoi` / `ParseFloat` / `ParseBool`, with a fallback and a warning when the value is garbage.
+- Settings with no sane default (a database URL, an API key) should be checked at startup with a clear error and `os.Exit(1)` — fail fast, before the program does real work.
+- `.env` files are a local-development convenience, not a standard-library feature: load them with a small parser or a library, never overwrite real environment values with them, and **never commit them** — put `.env` in `.gitignore` and commit a `.env.example` instead.
+- `os.Setenv` affects only the current process and its children; `os.Environ` lists everything and must never be logged.
+- Never print a secret — print only whether it is set.
+
+You can now configure a program from its environment. The final lesson of this section is **Configuration Files** — putting files, environment variables, and defaults together into one configuration that a real program can rely on.

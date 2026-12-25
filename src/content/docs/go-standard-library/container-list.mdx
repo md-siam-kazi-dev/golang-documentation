@@ -1,38 +1,657 @@
 ---
 title: "container/list"
-description: "Learn about container/list in Go."
+description: "The container/list package is a doubly linked list: pushing and inserting at both ends, removing elements in the middle, and knowing when a list beats a slice."
 order: 13
 section: "Go - Standard Library"
-slug: "container-list"
 ---
 
-container/list is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+A slice is a row of boxes in a warehouse: every box sits next to the next, so finding box number 5 is instant — but inserting a box in the middle means shifting every box after it.
 
-## Overview
+A linked list is a **train**. Each carriage knows only two things: the carriage in front of it and the carriage behind it. To add a carriage in the middle, you unhook two carriages, slot the new one in, and hook them back up. Nothing else moves. To find carriage number 5, though, you have to walk from the front, carriage by carriage.
 
-container/list fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+`container/list` is Go's train: a **doubly linked list**, where each element points both forward and backward. It is a small package — only a handful of methods — but it teaches a data structure every programmer should understand, and it has real uses where a slice is the wrong tool.
 
-## Key Concepts
+---
 
-- Understand the core idea behind container/list.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Your First List
 
-## Example
+Create a list with `list.New()`, add elements with `PushBack` and `PushFront`, and read the length with `Len()`:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"container/list"
+	"fmt"
+)
 
 func main() {
-	fmt.Println("Hello from container/list")
+	l := list.New()
+
+	l.PushBack("Dhaka")
+	l.PushBack("Chittagong")
+	l.PushFront("Sylhet")
+
+	fmt.Println("length:", l.Len())
+	fmt.Println("front:", l.Front().Value)
+	fmt.Println("back:", l.Back().Value)
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying container/list to a small project.
+```text
+length: 3
+front: Sylhet
+back: Chittagong
+```
+
+The order is `Sylhet → Dhaka → Chittagong`: `PushFront` put Sylhet at the front, and the two `PushBack` calls appended after Dhaka. `Front()` and `Back()` return an `*Element` — a carriage — and `.Value` is what is inside it.
+
+Notice the type of `Value`: it is `any` (`interface{}`). A list can hold anything — strings, numbers, structs, mixed together:
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+func main() {
+	l := list.New()
+	l.PushBack("hello")
+	l.PushBack(42)
+	l.PushBack(3.14)
+
+	for e := l.Front(); e != nil; e = e.Next() {
+		fmt.Printf("%v (%T)\n", e.Value, e.Value)
+	}
+}
+```
+
+Output:
+
+```text
+hello (string)
+42 (int)
+3.14 (float64)
+```
+
+That flexibility has a price: every time you take a value out, you must **type-assert** it back to the type you expect (section 4). For most programs, a slice of a concrete type is safer and faster. A list earns its place only when you need its specific strengths — section 6.
+
+---
+
+## 2. Walking the List
+
+You cannot index a list — there is no `l[2]`. You walk it, carriage by carriage, from `Front()` following `Next()`, until you reach `nil`:
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+func main() {
+	l := list.New()
+	for _, city := range []string{"Dhaka", "Chittagong", "Khulna", "Rajshahi"} {
+		l.PushBack(city)
+	}
+
+	fmt.Println("Forward:")
+	for e := l.Front(); e != nil; e = e.Next() {
+		fmt.Println(" ", e.Value)
+	}
+
+	fmt.Println("Backward:")
+	for e := l.Back(); e != nil; e = e.Prev() {
+		fmt.Println(" ", e.Value)
+	}
+}
+```
+
+Output:
+
+```text
+Forward:
+  Dhaka
+  Chittagong
+  Khulna
+  Rajshahi
+Backward:
+  Rajshahi
+  Khulna
+  Chittagong
+  Dhaka
+```
+
+The loop pattern is worth memorizing:
+
+```go
+for e := l.Front(); e != nil; e = e.Next() {
+	// use e.Value
+}
+```
+
+Three parts: start at the front, stop when the element is `nil` (past the end), step to the next element. The backward version is the mirror image, starting at `Back()` and stepping with `Prev()`. Because each element points both ways, walking backward costs nothing extra — that is what "doubly" buys you.
+
+---
+
+## 3. Inserting in the Middle
+
+This is where a list shines. `InsertBefore` and `InsertAfter` take a value and a **marker element** — the carriage to insert next to — and return the new element:
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+func printList(l *list.List) {
+	for e := l.Front(); e != nil; e = e.Next() {
+		fmt.Print(e.Value, " ")
+	}
+	fmt.Println()
+}
+
+func main() {
+	l := list.New()
+	a := l.PushBack("A")
+	l.PushBack("B")
+	c := l.PushBack("C")
+	printList(l) // A B C
+
+	// Insert "X" between A and B.
+	l.InsertAfter("X", a)
+	printList(l) // A X B C
+
+	// Insert "Y" before C.
+	l.InsertBefore("Y", c)
+	printList(l) // A X B Y C
+}
+```
+
+Output:
+
+```text
+A B C
+A X B C
+A X B Y C
+```
+
+Compare with a slice: inserting in the middle of a slice means allocating space and copying every element after the insertion point. In a list, it is just rewiring two pointers — the same cost whether the list has 10 elements or 10 million.
+
+The catch: to insert next to an element, you must **already have that element**. Finding it still means walking the list. A list makes insertion cheap *once you are there* — it does not make *finding* the place cheap.
+
+---
+
+## 4. Removing Elements
+
+`Remove` takes an element and unhooks it, returning its value:
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+func main() {
+	l := list.New()
+	l.PushBack("apple")
+	banana := l.PushBack("banana")
+	l.PushBack("cherry")
+
+	fmt.Println("before:", l.Len())
+	removed := l.Remove(banana)
+	fmt.Println("removed:", removed)
+	fmt.Println("after:", l.Len())
+
+	for e := l.Front(); e != nil; e = e.Next() {
+		fmt.Println(" ", e.Value)
+	}
+
+	// MoveToFront / MoveToBack: reorder without removing and re-adding.
+	front := l.Front()
+	l.MoveToBack(front)
+	for e := l.Front(); e != nil; e = e.Next() {
+		fmt.Println("moved:", e.Value)
+	}
+}
+```
+
+Output:
+
+```text
+before: 3
+removed: banana
+after: 2
+  apple
+  cherry
+moved: cherry
+moved: apple
+```
+
+`MoveToFront` and `MoveToBack` are the quiet heroes of this package. They are how you build a **recently-used list**: every time an item is used, move it to the front; the least recently used item is always at the back, ready to be removed. That pattern — an LRU cache — is the list's most famous real-world job, and we build a small version in section 7.
+
+Removing while walking needs care. This is a bug:
+
+```go
+// Wrong: e.Next() is read AFTER e is removed, and Remove clears e's links.
+for e := l.Front(); e != nil; e = e.Next() {
+	if e.Value == "banana" {
+		l.Remove(e)
+	}
+}
+```
+
+The safe version saves the next element **before** removing:
+
+```go
+// Right: hold on to next before removing e.
+for e := l.Front(); e != nil; {
+	next := e.Next()
+	if e.Value == "banana" {
+		l.Remove(e)
+	}
+	e = next
+}
+```
+
+Why? `Remove` sets the removed element's `next` and `prev` pointers to `nil` (so it cannot accidentally stay linked). If your loop then asks for `e.Next()`, it gets `nil` and stops early — or worse, skips elements. Save `next` first, and the loop is safe.
+
+---
+
+## 5. Values Are `any`: Type Assertions
+
+Because `Element.Value` is `any`, the compiler cannot check what type you stored. You must assert it back:
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+type Task struct {
+	Name     string
+	Priority int
+}
+
+func main() {
+	l := list.New()
+	l.PushBack(Task{Name: "Write report", Priority: 2})
+	l.PushBack(Task{Name: "Fix bug", Priority: 1})
+
+	for e := l.Front(); e != nil; e = e.Next() {
+		// The safe, two-value assertion.
+		task, ok := e.Value.(Task)
+		if !ok {
+			fmt.Println("unexpected type:", e.Value)
+			continue
+		}
+		fmt.Printf("%s (priority %d)\n", task.Name, task.Priority)
+	}
+}
+```
+
+Output:
+
+```text
+Write report (priority 2)
+Fix bug (priority 1)
+```
+
+The two-value form `task, ok := e.Value.(Task)` never panics: if the value is not a `Task`, `ok` is `false`. The one-value form `e.Value.(Task)` panics on a wrong type. In a list that holds only one type — which should be nearly always — the safe form is still worth using, because a list accepts *anything* at push time and the compiler will not catch a mistake.
+
+Practical advice: **wrap the list in your own type** so the `any` never leaks out:
+
+```go
+type TaskList struct {
+	l *list.List
+}
+
+func (t *TaskList) Add(task Task) { t.l.PushBack(task) }
+```
+
+Callers deal only in `Task`, and the type assertion lives in exactly one place — inside your wrapper. This is the same idea as the `sort.Interface` pattern: hide the generic machinery behind a typed API.
+
+---
+
+## 6. List vs Slice: When to Use Which
+
+This is the question that decides whether `container/list` belongs in your program at all. Be honest about it:
+
+| Job | Winner | Why |
+|-----|--------|-----|
+| Random access (`items[5]`) | Slice | Instant by index; a list must walk |
+| Iterating in order | Slice | Cache-friendly, contiguous memory |
+| Appending at the end | Slice | Amortized cheap, and simpler |
+| Inserting/removing in the middle | List | Pointer rewiring vs copying everything |
+| Inserting/removing at both ends | Either | A slice can grow at the back cheaply; a list does both ends equally |
+| Memory per element | Slice | A list stores two pointers per element, plus allocations |
+| Type safety | Slice | `[]Task` checks types at compile time; a list checks at runtime |
+
+The honest summary: **use a slice unless you have a specific reason not to.** The list's real reasons are: frequent insertion and removal in the middle (especially when you already hold the element), a queue where you remove from the front constantly, or an LRU structure where `MoveToFront` is the core operation.
+
+That last one is common enough to be worth building — next section.
+
+---
+
+## 7. A Real Example: A Simple LRU Cache
+
+An LRU (Least Recently Used) cache keeps a fixed number of items. When it is full and a new item arrives, the item that has not been used for the longest is evicted. A list is perfect for this: the front is "most recently used", the back is "least recently used", and `MoveToFront` updates an item in constant time.
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+type entry struct {
+	key   string
+	value string
+}
+
+type LRUCache struct {
+	capacity int
+	items    map[string]*list.Element
+	order    *list.List // front = most recently used
+}
+
+func NewLRUCache(capacity int) *LRUCache {
+	return &LRUCache{
+		capacity: capacity,
+		items:    make(map[string]*list.Element),
+		order:    list.New(),
+	}
+}
+
+func (c *LRUCache) Get(key string) (string, bool) {
+	el, ok := c.items[key]
+	if !ok {
+		return "", false
+	}
+	c.order.MoveToFront(el) // using it makes it most-recently-used
+	return el.Value.(entry).value, true
+}
+
+func (c *LRUCache) Put(key, value string) {
+	if el, ok := c.items[key]; ok {
+		el.Value = entry{key, value}
+		c.order.MoveToFront(el)
+		return
+	}
+	el := c.order.PushFront(entry{key, value})
+	c.items[key] = el
+	if c.order.Len() > c.capacity {
+		// Evict the least recently used: the back of the list.
+		oldest := c.order.Back()
+		c.order.Remove(oldest)
+		delete(c.items, oldest.Value.(entry).key)
+	}
+}
+
+func (c *LRUCache) Keys() []string {
+	keys := []string{}
+	for e := c.order.Front(); e != nil; e = e.Next() {
+		keys = append(keys, e.Value.(entry).key)
+	}
+	return keys
+}
+
+func main() {
+	cache := NewLRUCache(3)
+	cache.Put("a", "1")
+	cache.Put("b", "2")
+	cache.Put("c", "3")
+	fmt.Println("keys:", cache.Keys()) // [c b a]
+
+	cache.Get("a") // "a" is used again — it jumps to the front.
+	fmt.Println("after Get(a):", cache.Keys()) // [a c b]
+
+	cache.Put("d", "4") // full — evict "b", the least recently used.
+	fmt.Println("after Put(d):", cache.Keys()) // [d a c]
+	_, ok := cache.Get("b")
+	fmt.Println("b still cached?", ok) // false
+}
+```
+
+Output:
+
+```text
+keys: [c b a]
+after Get(a): [a c b]
+after Put(d): [d a c]
+b still cached? false
+```
+
+Two structures work together here, and each does what it is good at: the **map** finds an item by key instantly, and the **list** remembers the usage order and makes moving and evicting cheap. Neither could do the other's job well. That combination — map for lookup, list for order — appears in real caches, browsers, and databases.
+
+---
+
+## Common Mistakes
+
+### 1. Indexing a list like a slice
+
+There is no `l[2]`. If you find yourself walking the list to reach index `n` repeatedly, you wanted a slice.
+
+### 2. Removing while iterating without saving `next`
+
+See section 4: save `next := e.Next()` before calling `Remove(e)`, or the loop stops early.
+
+### 3. Using an element after removing it
+
+`Remove` clears the element's links. Its `Next()` and `Prev()` become `nil`, and passing it to `InsertAfter` or `MoveToFront` afterwards is a bug. Treat a removed element as dead.
+
+### 4. Mixing types in one list
+
+A list *allows* mixed types, but almost nothing good comes from it. Every read needs a type assertion, and one wrong push breaks every reader. One list, one type — enforce it with a wrapper (section 5).
+
+### 5. Reaching for a list when a slice would do
+
+The most common `container/list` mistake is using it at all. If your program appends, iterates, and indexes — use a slice. Reach for the list only for middle insertions/removals and LRU-style reordering.
+
+### 6. Forgetting the list is not thread-safe
+
+Like most Go containers, `container/list` has no internal locking. If goroutines share a list, protect it with a `sync.Mutex` — see the `sync` page, the last page in this section.
+
+---
+
+## Practice Exercises
+
+### Exercise 1 — Build and walk
+
+Create a list, push `"red"`, `"green"`, `"blue"` to the back, then push `"yellow"` to the front. Walk it forward and backward, printing each value, and print the length.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+func main() {
+	l := list.New()
+	l.PushBack("red")
+	l.PushBack("green")
+	l.PushBack("blue")
+	l.PushFront("yellow")
+	fmt.Println("length:", l.Len())
+	for e := l.Front(); e != nil; e = e.Next() {
+		fmt.Println("forward:", e.Value)
+	}
+	for e := l.Back(); e != nil; e = e.Prev() {
+		fmt.Println("backward:", e.Value)
+	}
+}
+// forward: yellow red green blue; backward: blue green red yellow
+```
+
+</details>
+
+### Exercise 2 — Insert in the middle
+
+Starting from `["A", "B", "C"]`, insert `"X"` after `"A"` and `"Y"` before `"C"` using `InsertAfter` and `InsertBefore`. Print the list after each insertion.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+func main() {
+	l := list.New()
+	a := l.PushBack("A")
+	l.PushBack("B")
+	c := l.PushBack("C")
+	l.InsertAfter("X", a)
+	l.InsertBefore("Y", c)
+	for e := l.Front(); e != nil; e = e.Next() {
+		fmt.Print(e.Value, " ")
+	}
+	fmt.Println()
+	// A X B Y C
+}
+```
+
+</details>
+
+### Exercise 3 — A queue
+
+Use a list as a queue: add `"first"`, `"second"`, `"third"` with `PushBack`, then remove them one at a time from the front with `Front()` and `Remove()`, printing each. Confirm they come out in the order they went in.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+func main() {
+	l := list.New()
+	l.PushBack("first")
+	l.PushBack("second")
+	l.PushBack("third")
+	for l.Len() > 0 {
+		front := l.Front()
+		fmt.Println("serving:", front.Value)
+		l.Remove(front)
+	}
+}
+// serving: first, second, third — first in, first out.
+```
+
+</details>
+
+### Exercise 4 — Remove while walking
+
+Build a list of numbers 1 to 10 (as `int` values). Walk it and remove every even number, using the save-`next`-first pattern from section 4. Print what remains.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+func main() {
+	l := list.New()
+	for i := 1; i <= 10; i++ {
+		l.PushBack(i)
+	}
+	for e := l.Front(); e != nil; {
+		next := e.Next()
+		if e.Value.(int)%2 == 0 {
+			l.Remove(e)
+		}
+		e = next
+	}
+	for e := l.Front(); e != nil; e = e.Next() {
+		fmt.Print(e.Value, " ")
+	}
+	fmt.Println()
+	// 1 3 5 7 9
+}
+```
+
+</details>
+
+### Exercise 5 — A playlist with MoveToFront
+
+Build a small playlist as a list of song names. Write a `play` function that finds a song by name, moves it to the front with `MoveToFront` (it was just played, so it is "most recent"), and prints the new order. Play `"Song C"` then `"Song A"` and observe the order change.
+
+<details>
+<summary>Solution</summary>
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+func play(l *list.List, name string) {
+	for e := l.Front(); e != nil; e = e.Next() {
+		if e.Value == name {
+			l.MoveToFront(e)
+			return
+		}
+	}
+	fmt.Println("not found:", name)
+}
+
+func main() {
+	l := list.New()
+	for _, s := range []string{"Song A", "Song B", "Song C"} {
+		l.PushBack(s)
+	}
+	play(l, "Song C")
+	play(l, "Song A")
+	for e := l.Front(); e != nil; e = e.Next() {
+		fmt.Print(e.Value, " | ")
+	}
+	fmt.Println()
+	// Song A | Song C | Song B
+}
+```
+
+</details>
+
+---
+
+## Summary
+
+- `container/list` is a **doubly linked list**: each element points to its neighbours, so inserting or removing in the middle is cheap pointer rewiring.
+- `PushBack` / `PushFront`, `Front()` / `Back()`, `Next()` / `Prev()` are the core operations; `InsertBefore` / `InsertAfter` and `MoveToFront` / `MoveToBack` work with elements you already hold.
+- You cannot index a list — you walk it. When removing during a walk, save `next` before calling `Remove`.
+- `Element.Value` is `any`, so assert types back safely and keep one type per list (a wrapper type helps).
+- Use a slice by default. Reach for a list for frequent middle insertions/removals, front-removal queues, and LRU ordering — where a map for lookup plus a list for order is a classic combination.
+
+Next, `container/heap` builds a priority queue on top of a slice — and shows you how Go lets a package and an interface work together to do it.

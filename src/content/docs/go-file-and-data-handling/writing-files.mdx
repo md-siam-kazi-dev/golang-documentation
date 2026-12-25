@@ -1,38 +1,839 @@
 ---
 title: "Writing Files"
-description: "Learn about writing files in Go."
+description: "Writing files in Go: WriteFile for one-shot writes, file handles and append mode for logs, formatted output with Fprintf, and buffered writing with bufio.Writer."
 order: 3
 section: "Go - File & Data Handling"
-slug: "writing-files"
 ---
 
-Writing Files is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Reading is only half the conversation. A program that never writes anything down forgets everything the moment it stops. Writing is how a program keeps a diary, saves a game, exports a report, or records what went wrong at 3 a.m. in a log file.
 
-## Overview
+Think of writing like **filling a notebook**:
 
-Writing Files fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+```text
+   os.WriteFile        writes the whole notebook at once,
+                       then closes it for you.
 
-## Key Concepts
+   os.Create           opens a blank notebook and hands it to you.
+   f.WriteString       you write one line at a time.
 
-- Understand the core idea behind writing files.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+   bufio.Writer        writes on a sticky note first, and only
+                       copies the note into the notebook when
+                       the note is full — or when you say Flush.
+```
 
-## Example
+Each way has a moment when it is right, and this lesson is about knowing which moment is which. The most important idea is the last one: **buffered writing is fast, but unwritten data is lost data** — the `Flush` call is not optional decoration.
+
+---
+
+## 1. The Three Ways to Write, Side by Side
+
+The same three lines reach a file by three different roads:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"bufio"
+	"fmt"
+	"os"
+)
 
 func main() {
-	fmt.Println("Hello from Writing Files")
+	// Way 1: one shot. Create (or replace) and write everything.
+	err := os.WriteFile("one.txt", []byte("hello\nworld\n"), 0644)
+	if err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+	defer os.Remove("one.txt")
+
+	// Way 2: a handle. Open once, write many times.
+	f, err := os.Create("two.txt")
+	if err != nil {
+		fmt.Println("create failed:", err)
+		return
+	}
+	f.WriteString("hello\n")
+	f.WriteString("world\n")
+	f.Close()
+	defer os.Remove("two.txt")
+
+	// Way 3: buffered. Collect writes, flush once at the end.
+	f3, _ := os.Create("three.txt")
+	w := bufio.NewWriter(f3)
+	w.WriteString("hello\n")
+	w.WriteString("world\n")
+	w.Flush() // NEVER forget this line
+	f3.Close()
+	defer os.Remove("three.txt")
+
+	for _, name := range []string{"one.txt", "two.txt", "three.txt"} {
+		data, _ := os.ReadFile(name)
+		fmt.Printf("%s: %q\n", name, string(data))
+	}
 }
 ```
 
-## Next Steps
+Output:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying writing files to a small project.
+```text
+one.txt: "hello\nworld\n"
+two.txt: "hello\nworld\n"
+three.txt: "hello\nworld\n"
+```
+
+Three roads, same destination. The difference is **how many trips to the disk** each one makes and **how much control** you keep:
+
+- `WriteFile`: one trip, no control afterwards. Perfect for small, complete content.
+- A handle: one trip per `Write` call, full control. Perfect for logs and anything written over time.
+- A buffered writer: many small writes collected into few big trips. Perfect for writing thousands of lines quickly.
+
+---
+
+## 2. `os.WriteFile`: The One-Shot Write
+
+You met `WriteFile` in lesson 1. Here is the full picture, including the two details that trip people up: it replaces, and its permission only applies to new files.
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	defer os.Remove("greeting.txt")
+
+	err := os.WriteFile("greeting.txt", []byte("Hello, Go!\n"), 0644)
+	if err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+	fmt.Println("written once")
+
+	// The second call does NOT add a line. It starts from empty.
+	err = os.WriteFile("greeting.txt", []byte("Goodbye, Go!\n"), 0644)
+	if err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+
+	data, _ := os.ReadFile("greeting.txt")
+	fmt.Printf("the file now holds: %q\n", string(data))
+}
+```
+
+Output:
+
+```text
+written once
+the file now holds: "Goodbye, Go!\n"
+```
+
+Use `WriteFile` when you have the complete content ready in memory: saving a settings file, exporting a small report, writing a test fixture. Do not use it in a loop — opening, truncating, writing, and closing the file on every iteration is slow, and if the program crashes mid-loop you are left with only the last chunk. For loops, open once and keep the handle (section 3), or buffer (section 6).
+
+---
+
+## 3. Writing with a Handle: `os.Create` and `WriteString`
+
+When a program writes over time — a log, a download, a report built piece by piece — it opens the file once and keeps the handle:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	f, err := os.Create("story.txt")
+	if err != nil {
+		fmt.Println("create failed:", err)
+		return
+	}
+	defer f.Close()
+	defer os.Remove("story.txt")
+
+	// WriteString returns how many bytes were written.
+	n, err := f.WriteString("Once upon a time, ")
+	if err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+	fmt.Println("wrote", n, "bytes")
+
+	n, err = f.WriteString("there was a little program.\n")
+	if err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+	fmt.Println("wrote", n, "bytes")
+
+	data, _ := os.ReadFile("story.txt")
+	fmt.Printf("story so far: %q\n", string(data))
+}
+```
+
+Output:
+
+```text
+wrote 18 bytes
+wrote 28 bytes
+story so far: "Once upon a time, there was a little program.\n"
+```
+
+Check the counts: "Once upon a time, " is 19 characters, and "there was a little program.\n" is 27. The returned `n` matters because a `Write` is allowed to write **fewer** bytes than you asked for — rare for files, common for network connections. Careful code checks that `n == len(data)`; for a regular file, a short write almost always comes with an error, so checking `err` catches it in practice.
+
+`os.Create` empties an existing file. If that frightens you — it should, a little — open with `os.OpenFile` and the `O_EXCL` flag instead (lesson 1, section 5), which refuses to touch an existing file.
+
+---
+
+## 4. Appending: Adding Without Erasing
+
+A log file that gets emptied every time the program starts is not a log file — it is a Post-it note. Appending is the fourth flag combination from lesson 1, and it deserves its own example because you will use it constantly:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"time"
+)
+
+func logLine(msg string) {
+	f, err := os.OpenFile("app.log", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+	if err != nil {
+		fmt.Println("log open failed:", err)
+		return
+	}
+	defer f.Close()
+
+	stamp := time.Now().Format("15:04:05")
+	fmt.Fprintf(f, "[%s] %s\n", stamp, msg)
+}
+
+func main() {
+	defer os.Remove("app.log")
+
+	logLine("server started")
+	logLine("user siam logged in")
+	logLine("server stopped")
+
+	data, _ := os.ReadFile("app.log")
+	fmt.Print(string(data))
+}
+```
+
+Output (your times will differ):
+
+```text
+[11:00:00] server started
+[11:00:00] user siam logged in
+[11:00:00] server stopped
+```
+
+Each call opens the file, jumps to the end, writes one line, and closes it. Nothing that was there before is touched. Two things to notice:
+
+- `O_APPEND` moves to the end **before every write**, so even if two parts of your program hold the file open at once, their lines cannot overwrite each other mid-file. (They can still interleave line-by-line if both write at the same instant — for a busy server you would guard the log with a mutex, from the Concurrency section.)
+- Opening and closing per line is simple and safe, but slow for thousands of lines per second. For a hot log, open once, keep the handle, and close it when the program exits.
+
+---
+
+## 5. Formatted Writing with `fmt.Fprintf`
+
+You already know `fmt.Printf` prints to the screen. `fmt.Fprintf` prints to **any Writer** — including a file. That means every format verb you learned in the `fmt` lesson works for files too:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	f, err := os.Create("report.txt")
+	if err != nil {
+		fmt.Println("create failed:", err)
+		return
+	}
+	defer f.Close()
+	defer os.Remove("report.txt")
+
+	name := "Siam"
+	age := 25
+	score := 92.5
+
+	fmt.Fprintf(f, "Name: %s\n", name)
+	fmt.Fprintf(f, "Age: %d\n", age)
+	fmt.Fprintf(f, "Score: %.1f%%\n", score)
+	fmt.Fprintf(f, "Passed: %t\n", score >= 50)
+
+	data, _ := os.ReadFile("report.txt")
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+Name: Siam
+Age: 25
+Score: 92.5%
+Passed: true
+```
+
+`Fprintf` returns the number of bytes written and an error, just like `Write`. The verbs are the same as `Printf`: `%s`, `%d`, `%.1f`, `%t`, `%q`, and `%%` for a literal percent sign. There is also `fmt.Fprintln(f, "a", "b")`, which prints values with spaces and a newline, and `fmt.Fprint(f, ...)`, which prints with no extras — the file versions of `Println` and `Print`.
+
+---
+
+## 6. Buffered Writing: Fast, But You Must Flush
+
+Every `Write` call talks to the operating system, and talking to the operating system is slow — thousands of times slower than writing to memory. `bufio.Writer` fixes that by collecting your small writes in memory and handing them to the disk in big, efficient chunks.
+
+Think of it as a **sticky note on the fridge**:
+
+```text
+  your program            sticky note (4 KB buffer)        the file
+  w.WriteString("a")  -->  [a ...                        ]
+  w.WriteString("b")  -->  [a b ...                      ]
+  ... many writes ... -->  [a b c d e f ... (full!)      ] --> flushed to disk
+  w.Flush()           -->  [                              ] --> rest flushed
+```
+
+The trap is in the last line. Data sitting on the sticky note is **not in the file yet**. If the program ends — or the file is closed — before a flush, those bytes vanish silently. No error, no warning, just a shorter file than you expected.
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+)
+
+func writeWithoutFlush() {
+	f, _ := os.Create("lost.txt")
+	w := bufio.NewWriter(f)
+	w.WriteString("you will never see this\n")
+	// No Flush, no Close of the writer — just close the file.
+	f.Close()
+}
+
+func writeWithFlush() {
+	f, _ := os.Create("kept.txt")
+	w := bufio.NewWriter(f)
+	w.WriteString("you WILL see this\n")
+	w.Flush() // push the sticky note into the file
+	f.Close()
+}
+
+func main() {
+	defer os.Remove("lost.txt")
+	defer os.Remove("kept.txt")
+
+	writeWithoutFlush()
+	writeWithFlush()
+
+	lost, _ := os.ReadFile("lost.txt")
+	kept, _ := os.ReadFile("kept.txt")
+	fmt.Printf("lost.txt: %q (size %d)\n", string(lost), len(lost))
+	fmt.Printf("kept.txt: %q (size %d)\n", string(kept), len(kept))
+}
+```
+
+Output:
+
+```text
+lost.txt: "" (size 0)
+kept.txt: "you WILL see this\n" (size 18)
+```
+
+The first function wrote 24 bytes into the buffer and then closed the file underneath it. The buffer was thrown away with the data still inside. The file is empty — 0 bytes — and nothing complained.
+
+The safe pattern, worth memorizing exactly:
+
+```go
+f, err := os.Create("out.txt")
+if err != nil {
+	return err
+}
+defer f.Close()
+
+w := bufio.NewWriter(f)
+defer w.Flush() // flush when the function returns — on EVERY path
+
+// ... write as much as you like ...
+```
+
+Two rules:
+
+1. `defer w.Flush()` right after creating the writer, so every return path flushes.
+2. Flush **before** closing the file. `defer` runs last-in-first-out, so declare `defer f.Close()` first and `defer w.Flush()` second — the flush then runs before the close. In the pattern above, `f.Close()` is deferred first and `w.Flush()` second, so at return time the flush runs first. Get the order backwards and you flush into a closed file.
+
+Also check the error from `Flush` in real code: `if err := w.Flush(); err != nil` — a full disk is discovered at flush time, not at write time, because the writes only went to memory.
+
+### How big is the buffer?
+
+`bufio.NewWriter` uses a 4096-byte buffer by default. `bufio.NewWriterSize(w, 64*1024)` lets you choose. A bigger buffer means fewer trips to the disk and more data at risk if you forget to flush. For writing a large file line by line, the default is a good balance. `w.Available()` tells you how much room is left; `w.Buffered()` tells you how much is waiting to be flushed — handy when debugging a "where did my data go" mystery.
+
+---
+
+## 7. Writing Bytes, Strings, and Lines
+
+Three write methods cover nearly everything, and choosing between them is mostly a matter of what you already hold:
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	f, _ := os.Create("mixed.txt")
+	defer f.Close()
+	defer os.Remove("mixed.txt")
+
+	// Write takes bytes — for data you already have as []byte.
+	f.Write([]byte{72, 101, 108, 108, 111}) // H e l l o in ASCII
+	f.WriteString(", ")
+
+	// WriteString takes a string — for text.
+	f.WriteString("world")
+
+	// No newline is added automatically. Add it yourself.
+	f.WriteString("\n")
+
+	data, _ := os.ReadFile("mixed.txt")
+	fmt.Printf("%q\n", string(data))
+}
+```
+
+Output:
+
+```text
+"Hello, world\n"
+```
+
+The byte values 72, 101, 108, 108, 111 spell "Hello" because ASCII assigns those numbers to those letters. You will rarely write raw byte numbers by hand, but seeing them once makes the idea concrete: a text file is just numbers, and the numbers happen to spell words.
+
+One more habit: when you write lines in a loop, build each complete line — text plus `"\n"` — in a single `WriteString` call. Splitting a line across two writes is legal, but a crash between them leaves a half-line in the file, while one call per line keeps every line whole or absent.
+
+---
+
+## 8. Writing Safely: Temp File, Then Rename
+
+What happens if the power fails halfway through writing your config file? With a direct write, the file is left half-old, half-new — corrupted. The professional fix is a two-step dance: write the new content to a **temporary file**, then **rename** it over the old one. On most systems a rename is atomic — other programs see either the old file or the new file, never a half-written one.
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func saveAtomically(dir, name string, data []byte) error {
+	// Step 1: write to a temp file in the SAME folder (rename needs that).
+	tmp, err := os.CreateTemp(dir, "tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+
+	// If anything fails, remove the temp file. On success this is a no-op
+	// because the rename has already moved it away.
+	defer os.Remove(tmpName)
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+
+	// Step 2: one atomic rename replaces the old file.
+	return os.Rename(tmpName, filepath.Join(dir, name))
+}
+
+func main() {
+	dir, _ := os.MkdirTemp("", "safe-save")
+	defer os.RemoveAll(dir)
+
+	err := saveAtomically(dir, "config.json", []byte("{\"theme\": \"dark\"}\n"))
+	if err != nil {
+		fmt.Println("save failed:", err)
+		return
+	}
+
+	data, _ := os.ReadFile(filepath.Join(dir, "config.json"))
+	fmt.Printf("config: %s", data)
+}
+```
+
+Output:
+
+```text
+config: {"theme": "dark"}
+```
+
+Why the temp file must live in the **same folder**: `os.Rename` can fail across different disks, and a temp file in `/tmp` with the real file in your project may sit on different filesystems. `os.CreateTemp(dir, "tmp-*")` creates the temp file in the right folder with a random name — the `*` is replaced by random characters.
+
+For extra safety, call `tmp.Sync()` before closing: it asks the operating system to push the data to the physical disk, not just its own cache. `Sync` is slow, so use it for files that must survive a power cut — a database, a wallet — not for every log line.
+
+---
+
+## 9. Putting It Together: A Daily Report Writer
+
+Here is a small program that writes a formatted daily report using a buffered writer — the pattern you will reuse for exports, invoices, and generated files:
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+)
+
+type Sale struct {
+	Item  string
+	Price float64
+}
+
+func main() {
+	sales := []Sale{
+		{"Notebook", 120.50},
+		{"Pen", 15.00},
+		{"Backpack", 850.00},
+	}
+
+	f, err := os.Create("sales-report.txt")
+	if err != nil {
+		fmt.Println("create failed:", err)
+		return
+	}
+	defer f.Close()
+	defer os.Remove("sales-report.txt")
+
+	w := bufio.NewWriter(f)
+	defer w.Flush()
+
+	fmt.Fprintln(w, "DAILY SALES REPORT")
+	fmt.Fprintln(w, "==================")
+
+	total := 0.0
+	for i, s := range sales {
+		fmt.Fprintf(w, "%d. %-10s %8.2f\n", i+1, s.Item, s.Price)
+		total += s.Price
+	}
+
+	fmt.Fprintln(w, "==================")
+	fmt.Fprintf(w, "TOTAL:         %8.2f\n", total)
+
+	// Flush now so the read below sees the finished file.
+	w.Flush()
+
+	data, _ := os.ReadFile("sales-report.txt")
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+DAILY SALES REPORT
+==================
+1. Notebook     120.50
+2. Pen           15.00
+3. Backpack     850.00
+==================
+TOTAL:           985.50
+```
+
+The format `%-10s` left-aligns the item name in a 10-character column, and `%8.2f` right-aligns the price in 8 characters with 2 decimals — the same verbs from the `fmt` lesson, now shaping a file. And notice the explicit `w.Flush()` before reading the file back: the deferred flush would run too late, when `main` returns. Whenever you need to read what you just wrote, flush first.
+
+---
+
+## 10. Common Mistakes
+
+### Mistake 1: Forgetting to flush a buffered writer
+
+```go
+w := bufio.NewWriter(f)
+w.WriteString("important data\n")
+f.Close() // the data is still in the buffer — GONE
+```
+
+This is the most common file-writing bug in Go, and the cruelest: the program reports success, and the file is empty or short. The fix is the pattern from section 6: `defer w.Flush()` immediately after creating the writer, and flush before closing the file.
+
+### Mistake 2: Forgetting to close the file
+
+```go
+f, _ := os.Create("out.txt")
+f.WriteString("hello\n")
+// no Close — on some systems the last bytes never reach the disk
+```
+
+`Close` flushes the operating system's own buffers and releases the handle. `defer f.Close()` right after the open, every time, without exception.
+
+### Mistake 3: Ignoring the error — and the byte count — from `Write`
+
+```go
+f.WriteString("hello\n") // what if the disk is full?
+```
+
+A full disk, a removed USB stick, a network drive that vanished — writes fail in the real world. Check the error. For `Write` (as opposed to `WriteString`), also check that `n` equals the length you asked for; a short write without an error is legal, and the missing bytes are simply lost.
+
+### Mistake 4: Using `WriteFile` when you meant to append
+
+```go
+os.WriteFile("log.txt", []byte("event 1\n"), 0644)
+os.WriteFile("log.txt", []byte("event 2\n"), 0644)
+// log.txt holds ONLY "event 2" — event 1 was erased by the second call
+```
+
+`WriteFile` always starts from an empty file. For a log, open once with `O_APPEND` (section 4) and keep appending. For a report that is rebuilt from scratch each run, `WriteFile` is exactly right — the difference is intent, and the code must match the intent.
+
+### Mistake 5: Writing a half-finished file over the good one
+
+```go
+os.WriteFile("config.json", newConfig, 0644) // crash here = corrupted config
+```
+
+If the program dies mid-write, the old config is gone and the new one is incomplete. Write to a temp file and rename it over the original (section 8). The rename is atomic: readers see the old file or the new file, never a mixture.
+
+---
+
+## 11. Practice Exercises
+
+Try these yourself before peeking at the solutions.
+
+1. Write `"Hello, writer!\n"` to a file called `writer.txt` using `os.Create` and `WriteString`, then read it back and print it.
+2. Append the lines `"first\n"` and `"second\n"` to a file called `log2.txt` using `os.OpenFile` with append mode, opening the file separately for each line. Print the final contents.
+3. Use a `bufio.Writer` to write the numbers 1 to 5, one per line, to `numbers2.txt`. Remember to flush. Read the file back and print it.
+4. Write a program that creates `report2.txt` with `fmt.Fprintf`, containing a name and a score formatted as `"Name: Mina, Score: 88"` on one line. Read it back and print it.
+5. Write a function `saveText(name, text string) error` that writes `text` to a temp file in the same directory and renames it over `name` (the section 8 pattern). Use it to save `"safe and sound\n"` to `safe.txt`, then read `safe.txt` and print it.
+
+### Solutions
+
+**Exercise 1:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	defer os.Remove("writer.txt")
+
+	f, err := os.Create("writer.txt")
+	if err != nil {
+		fmt.Println("create failed:", err)
+		return
+	}
+	defer f.Close()
+
+	_, err = f.WriteString("Hello, writer!\n")
+	if err != nil {
+		fmt.Println("write failed:", err)
+		return
+	}
+
+	data, _ := os.ReadFile("writer.txt")
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+Hello, writer!
+```
+
+**Exercise 2:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	defer os.Remove("log2.txt")
+
+	for _, line := range []string{"first\n", "second\n"} {
+		f, err := os.OpenFile("log2.txt", os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0644)
+		if err != nil {
+			fmt.Println("open failed:", err)
+			return
+		}
+		f.WriteString(line)
+		f.Close()
+	}
+
+	data, _ := os.ReadFile("log2.txt")
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+first
+second
+```
+
+**Exercise 3:**
+
+```go
+package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+)
+
+func main() {
+	defer os.Remove("numbers2.txt")
+
+	f, err := os.Create("numbers2.txt")
+	if err != nil {
+		fmt.Println("create failed:", err)
+		return
+	}
+	defer f.Close()
+
+	w := bufio.NewWriter(f)
+	for i := 1; i <= 5; i++ {
+		fmt.Fprintf(w, "%d\n", i)
+	}
+	if err := w.Flush(); err != nil {
+		fmt.Println("flush failed:", err)
+		return
+	}
+
+	data, _ := os.ReadFile("numbers2.txt")
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+1
+2
+3
+4
+5
+```
+
+**Exercise 4:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	defer os.Remove("report2.txt")
+
+	f, err := os.Create("report2.txt")
+	if err != nil {
+		fmt.Println("create failed:", err)
+		return
+	}
+	defer f.Close()
+
+	fmt.Fprintf(f, "Name: %s, Score: %d", "Mina", 88)
+
+	data, _ := os.ReadFile("report2.txt")
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+Name: Mina, Score: 88
+```
+
+**Exercise 5:**
+
+```go
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+func saveText(name, text string) error {
+	dir := filepath.Dir(name)
+	tmp, err := os.CreateTemp(dir, "tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+
+	if _, err := tmp.WriteString(text); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, name)
+}
+
+func main() {
+	defer os.Remove("safe.txt")
+
+	if err := saveText("safe.txt", "safe and sound\n"); err != nil {
+		fmt.Println("save failed:", err)
+		return
+	}
+
+	data, _ := os.ReadFile("safe.txt")
+	fmt.Print(string(data))
+}
+```
+
+Output:
+
+```text
+safe and sound
+```
+
+---
+
+## Summary
+
+- `os.WriteFile` writes a whole small file in one call — and **replaces** it. Use it when the full content is ready.
+- For writing over time, open a handle once: `os.Create` for a fresh file, `os.OpenFile` with flags for append mode (`O_CREATE|O_APPEND|O_WRONLY`) and the other combinations.
+- `Write` returns a byte count — check it — and `WriteString` is the convenient form for text.
+- `fmt.Fprintf` writes formatted text to a file with the same verbs as `Printf`: `%s`, `%d`, `%.2f`, `%t`.
+- `bufio.Writer` collects small writes into big, fast disk writes — but data in the buffer is **not in the file** until `Flush`. Defer the flush right after creating the writer, and flush before closing the file.
+- No write method adds a newline for you. Build complete lines, one call per line.
+- For files that must never be left half-written, write to a temp file in the same folder and `os.Rename` it over the original. Call `Sync` first when the data must survive a power cut.
+- Always `defer f.Close()` right after opening, and always check write errors — a full disk is discovered at write or flush time, never earlier.
+
+You can now write files quickly and safely. The next lesson is **Directories** — creating folders, listing what is inside them, and walking a whole tree of files.

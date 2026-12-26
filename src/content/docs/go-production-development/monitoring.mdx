@@ -1,38 +1,1920 @@
 ---
 title: "Monitoring"
-description: "Learn about monitoring in Go."
 order: 7
 section: "Go - Production Development"
-slug: "monitoring"
+description: "Learn how to monitor Go applications in production using metrics, logs, traces, dashboards, alerts, uptime checks, and service-level objectives."
 ---
 
-Monitoring is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you operate a hospital. Doctors need to know whether patients are healthy, nurses need records of what happened, and monitoring equipment must warn the team when something goes wrong. Looking at only one source of information would make it difficult to understand the hospital's overall condition.
 
-## Overview
+A production application needs the same kind of attention. Metrics show its health, logs explain events, and traces reveal how individual requests travel through the system. Monitoring brings these signals together so you can detect problems, understand their impact, and respond before users experience prolonged failures.
 
-Monitoring fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In this lesson, you will learn how to monitor Go applications, build useful dashboards, create actionable alerts, define SLOs, and implement a simple uptime checker.
 
-## Key Concepts
+---
 
-- Understand the core idea behind monitoring.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Application Monitoring?
 
-## Example
+Application monitoring is the continuous process of collecting and analyzing information about an application's availability, performance, reliability, and resource usage.
+
+It helps answer important questions:
+
+- Is the application available?
+- Are users experiencing slow responses?
+- Are requests failing?
+- Is the database becoming a bottleneck?
+- Are errors increasing?
+- Is the system meeting its reliability targets?
+
+Monitoring is not just collecting data. It also means turning that data into information that helps people make decisions.
+
+### Monitoring versus observability
+
+These terms are related but not identical.
+
+Monitoring focuses on checking known conditions and detecting problems through dashboards, alerts, and health checks.
+
+Observability describes how well you can understand a system's internal behavior from the information it produces.
+
+For example, monitoring might alert you that an API's error rate has increased. Observability helps you investigate which endpoint, service, or dependency caused the increase.
+
+A production application benefits from both.
+
+### What should you monitor?
+
+A Go backend commonly needs monitoring for:
+
+- HTTP request volume.
+- Request latency.
+- HTTP error rates.
+- Database availability and connection usage.
+- CPU and memory usage.
+- Goroutine count.
+- Queue depth and background job failures.
+- External service availability.
+- Application uptime.
+- Deployment and restart behavior.
+
+Not every metric deserves an alert. Choose measurements that help you understand user experience and system reliability.
+
+---
+
+## 2. The Three Pillars of Observability
+
+The three commonly discussed pillars are metrics, logs, and traces.
+
+Each provides a different view of an application.
+
+### Metrics
+
+Metrics are numerical measurements collected over time.
+
+Examples:
+
+```text
+http_requests_total = 15000
+http_request_duration_seconds = 0.85
+process_memory_bytes = 125829120
+```
+
+Metrics are useful for identifying trends, comparing behavior, and triggering alerts.
+
+For example, a dashboard might show that request latency has increased steadily over the last hour.
+
+### Logs
+
+Logs are timestamped records of events produced by an application.
+
+Example:
+
+```text
+time=2026-12-26T10:00:00Z level=INFO msg="server started"
+time=2026-12-26T10:01:12Z level=ERROR msg="database query failed"
+```
+
+Logs help explain what happened during a particular operation.
+
+Go's standard log/slog package supports structured logging and is useful for production applications.
+
+### Traces
+
+Traces represent the journey of an individual request through an application or distributed system.
+
+A trace can show how much time was spent in:
+
+- An HTTP handler.
+- A database query.
+- An authentication service.
+- An external API.
+- A background operation.
+
+OpenTelemetry is a widely used framework for generating and exporting traces.
+
+### How the three pillars work together
+
+Consider an API where users are experiencing slow checkout requests.
+
+| Pillar | What it tells you |
+|---|---|
+| Metrics | Checkout latency increased |
+| Logs | Payment provider returned an error |
+| Traces | The payment operation consumed most of the request time |
+
+The metrics help detect the problem, logs provide details, and traces show the execution path.
+
+### A practical workflow
+
+```text
+User reports a problem
+        |
+        v
+Check monitoring dashboard
+        |
+        v
+Identify affected service
+        |
+        v
+Inspect relevant traces
+        |
+        v
+Search correlated logs
+        |
+        v
+Find and resolve the problem
+```
+
+Monitoring helps you recognize that something is wrong. The other observability signals help you understand why.
+
+---
+
+## 3. Important Monitoring Signals
+
+A monitoring system can collect hundreds of measurements, but a few categories are especially useful for backend services.
+
+### Request rate
+
+Request rate measures how many requests an application receives over a period of time.
+
+For example:
+
+```text
+HTTP requests per second: 250
+```
+
+A sudden increase may indicate a traffic spike, a successful marketing campaign, or unwanted automated traffic.
+
+A sudden decrease may indicate an outage, routing problem, or a change in user activity.
+
+### Error rate
+
+Error rate measures the proportion of requests that fail.
+
+For example, if 100 requests arrive and 5 fail, the error rate is 5 percent.
+
+A simplified formula is:
+
+```text
+Error Rate = Failed Requests / Total Requests * 100
+```
+
+HTTP 5xx responses are commonly monitored as server-side failures.
+
+HTTP 4xx responses should be considered separately because they often represent client mistakes, missing resources, or authorization failures.
+
+### Latency
+
+Latency measures how long an operation takes.
+
+Common measurements include:
+
+- Average latency.
+- Median latency.
+- 90th percentile latency.
+- 95th percentile latency.
+- 99th percentile latency.
+
+Percentiles help reveal slow requests that an average can hide.
+
+For example, an average response time of 100 milliseconds might look healthy even when a small group of users experiences requests taking several seconds.
+
+### Saturation
+
+Saturation describes how close a system is to exhausting an important resource.
+
+Examples include:
+
+- CPU approaching its available capacity.
+- Memory usage increasing continuously.
+- Database connection pools becoming fully occupied.
+- Worker queues accumulating jobs.
+- File descriptor limits being approached.
+
+High saturation can eventually cause latency increases and failures.
+
+### The RED method
+
+The RED method is a practical approach to monitoring request-driven services.
+
+RED stands for:
+
+- Rate: requests processed per second.
+- Errors: failed requests per second or as a percentage.
+- Duration: time taken to process requests.
+
+For a Go HTTP API, these three measurements provide a useful starting point for understanding service health.
+
+### The USE method
+
+The USE method is useful when monitoring infrastructure and resources.
+
+USE stands for:
+
+- Utilization: how much of a resource is being used.
+- Saturation: how much work is waiting for that resource.
+- Errors: errors associated with the resource.
+
+For example, database connection monitoring can include connection utilization, waiting requests, and connection failures.
+
+**Practical rule:** Use RED for request-driven application behavior and USE for resource-oriented infrastructure behavior.
+
+---
+
+## 4. Dashboards
+
+A dashboard presents important monitoring information in one place.
+
+It helps developers, operators, and on-call engineers understand application health without manually querying every metric.
+
+A dashboard should answer questions quickly rather than display every measurement the application produces.
+
+### What should a backend dashboard contain?
+
+A useful Go API dashboard might include:
+
+#### Request health
+
+- Requests per second.
+- Total request count.
+- HTTP 5xx error rate.
+- Request latency percentiles.
+
+#### Resource health
+
+- CPU usage.
+- Memory usage.
+- Goroutine count.
+- Process uptime.
+
+#### Database health
+
+- Open connections.
+- In-use connections.
+- Idle connections.
+- Waiting connections.
+- Query latency.
+- Database errors.
+
+#### Dependency health
+
+- External API latency.
+- External API error rate.
+- Queue depth.
+- Background job failures.
+
+### Example dashboard layout
+
+```text
++------------------------------------------+
+|             API HEALTH                   |
++------------------------------------------+
+| Requests/sec | Error Rate | P95 Latency  |
+|     250      |    0.8%    |    180ms     |
++------------------------------------------+
+|                                          |
+| Request Rate Over Time                  |
+|                                          |
++------------------------------------------+
+|                                          |
+| HTTP Error Rate                          |
+|                                          |
++------------------------------------------+
+|                                          |
+| Request Latency: P50 / P95 / P99         |
+|                                          |
++------------------------------------------+
+| CPU Usage | Memory | Goroutines          |
++------------------------------------------+
+| Database Connections | Queue Depth       |
++------------------------------------------+
+```
+
+This is a conceptual layout. Actual values should come from the monitoring system rather than being hardcoded.
+
+### Dashboard design principles
+
+#### Put important information first
+
+The most important signals should be visible without scrolling.
+
+#### Use consistent time ranges
+
+Comparing request rate, errors, and latency over the same period makes relationships easier to recognize.
+
+#### Show trends, not just current values
+
+A memory value of 500 MB might be normal. A memory value that increases continuously may indicate a leak.
+
+#### Include useful breakdowns
+
+Where appropriate, separate measurements by service, endpoint, environment, or region.
+
+Avoid overwhelming dashboards with too many dimensions.
+
+### Popular dashboard tools
+
+Common monitoring and visualization tools include:
+
+- Prometheus for collecting and querying metrics.
+- Grafana for dashboards and alerting.
+- OpenTelemetry for generating and transporting telemetry.
+- Managed observability platforms for integrated monitoring.
+
+Prometheus and Grafana are frequently used together in Go backend systems.
+
+---
+
+## 5. Alerting: Detect Problems That Affect Users
+
+An alert notifies someone when an important condition requires attention.
+
+A dashboard is useful when someone is looking at it. An alert is useful when nobody is watching the dashboard.
+
+However, creating an alert for every unusual metric can produce too many notifications.
+
+This is called alert fatigue.
+
+### Alert on symptoms, not only causes
+
+A symptom describes the problem users are experiencing.
+
+A cause describes an underlying condition that may have produced it.
+
+For example:
+
+| Symptom | Possible cause |
+|---|---|
+| High API error rate | Database failures |
+| High request latency | Slow downstream service |
+| API unavailable | Process crash or network failure |
+| Checkout failures | Payment provider outage |
+| Requests timing out | Connection pool exhaustion |
+
+A user-facing symptom is often a better primary alert than an internal resource measurement.
+
+For example, high CPU usage does not always mean users are affected. But a sustained increase in failed requests is direct evidence of a service problem.
+
+### Symptoms should be your first priority
+
+Consider these alerts:
+
+#### Useful primary alert
+
+```text
+API 5xx error rate is above 5 percent
+for 10 minutes.
+```
+
+#### Useful supporting alert
+
+```text
+Database connection pool is nearly exhausted
+for 5 minutes.
+```
+
+The first describes a user-facing problem. The second helps identify a possible cause.
+
+Both can be useful, but they have different purposes.
+
+### Alert severity
+
+Alerts should communicate urgency.
+
+A simple classification:
+
+| Severity | Meaning | Example |
+|---|---|---|
+| Critical | Major user impact | Production API unavailable |
+| Warning | Potential degradation | Error rate increasing |
+| Info | Operational information | Scheduled maintenance started |
+
+A critical alert should have a clear response expectation.
+
+A warning alert may need investigation during normal working hours, depending on the service's operational policy.
+
+### Alert thresholds
+
+An alert threshold is a condition that determines when an alert becomes active.
+
+Example:
+
+```text
+Condition:
+HTTP 5xx error rate > 5%
+
+Duration:
+10 minutes
+
+Severity:
+Critical
+```
+
+The duration helps prevent brief spikes from creating unnecessary notifications.
+
+A threshold should be based on normal application behavior, traffic patterns, and user expectations.
+
+Avoid choosing arbitrary numbers without examining historical data.
+
+### Alert evaluation
+
+A monitoring system typically evaluates alert expressions repeatedly.
+
+For example:
+
+```text
+Request error rate exceeds 5 percent
+        |
+        v
+Condition remains true
+        |
+        v
+Alert enters pending state
+        |
+        v
+Configured duration passes
+        |
+        v
+Alert becomes firing
+        |
+        v
+Notification is sent
+```
+
+Prometheus uses alerting rules to evaluate these conditions.
+
+---
+
+## 6. Service-Level Indicators and Objectives
+
+Service-level objectives help teams define what reliability means for a service.
+
+Without a clear reliability target, teams may argue about whether an application is healthy.
+
+### What is an SLI?
+
+An SLI is a Service-Level Indicator.
+
+It is a measurement used to evaluate a service's reliability or performance.
+
+Examples:
+
+- Percentage of successful requests.
+- Percentage of requests completed within a latency target.
+- Service availability.
+- Percentage of jobs completed successfully.
+- Time taken to process a payment.
+
+An SLI should measure something that matters to users.
+
+### What is an SLO?
+
+An SLO is a Service-Level Objective.
+
+It defines a target for an SLI over a specified period.
+
+For example:
+
+```text
+99.9% of valid API requests
+must succeed over a rolling 30-day period.
+```
+
+Another example:
+
+```text
+95% of product API requests
+must complete within 300 milliseconds.
+```
+
+An SLO turns reliability into a measurable goal.
+
+### What is an SLA?
+
+An SLA is a Service-Level Agreement.
+
+It is an agreement between a service provider and a customer that may define availability commitments, support expectations, and consequences when commitments are not met.
+
+These terms are related but different:
+
+| Term | Meaning |
+|---|---|
+| SLI | What you measure |
+| SLO | The target you aim to achieve |
+| SLA | An agreement with customers |
+
+An internal SLO can be stricter than the external SLA.
+
+### Availability example
+
+Suppose an application has an SLO of 99.9 percent availability over 30 days.
+
+A 30-day period contains 43,200 minutes.
+
+The allowed unavailability is approximately:
+
+```text
+43,200 * (1 - 0.999) = 43.2 minutes
+```
+
+This is the error budget for availability when measured as unavailable time.
+
+Different SLI definitions produce different calculations. For request-based availability, the error budget is based on eligible failed requests rather than minutes.
+
+### What is an error budget?
+
+An error budget is the amount of unreliability permitted by an SLO.
+
+For a 99.9 percent successful-request objective, the allowed failure budget is 0.1 percent of eligible requests.
+
+The budget helps teams balance reliability work and product development.
+
+For example:
+
+- When the error budget is healthy, the team may continue planned feature releases.
+- When the budget is being consumed quickly, the team may prioritize reliability improvements.
+- When the budget is exhausted, the team may temporarily restrict risky releases.
+
+### Why error budgets matter
+
+Without an error budget, reliability discussions can become subjective.
+
+One engineer may believe that occasional failures are acceptable, while another may want to stop every release after any incident.
+
+An error budget gives the team a shared framework for making these decisions.
+
+---
+
+## 7. Alert Thresholds and Runbooks
+
+An alert should tell an engineer what happened and what to do next.
+
+A notification that only says "High CPU" is incomplete.
+
+A useful alert should contain:
+
+- Alert name.
+- Affected service.
+- Severity.
+- Current measurement.
+- Threshold.
+- Duration.
+- Relevant dashboard.
+- Runbook reference.
+
+### What is a runbook?
+
+A runbook is a documented procedure for handling a known operational problem.
+
+It helps engineers respond consistently, especially during incidents or outside normal working hours.
+
+A runbook should include:
+
+- What the alert means.
+- How to confirm the problem.
+- Which dashboards or logs to inspect.
+- Common causes.
+- Safe diagnostic commands.
+- Mitigation steps.
+- Escalation instructions.
+- Recovery verification steps.
+
+### Example runbook: High API error rate
+
+**Alert:** API 5xx error rate exceeds the configured threshold.
+
+#### Step 1: Confirm the impact
+
+Check the API dashboard and verify whether the error rate is increasing.
+
+#### Step 2: Identify affected endpoints
+
+Determine whether all endpoints are affected or only a specific route.
+
+#### Step 3: Inspect application logs
+
+Search for recent errors using the relevant time range and trace identifiers.
+
+#### Step 4: Inspect dependencies
+
+Check database availability, connection pool usage, and external service health.
+
+#### Step 5: Mitigate
+
+If a recent deployment caused the issue, follow the team's rollback procedure. If a dependency is unavailable, follow the documented fallback or escalation process.
+
+#### Step 6: Verify recovery
+
+Confirm that the error rate returns to normal and that affected requests succeed.
+
+### Runbook quality
+
+A good runbook should be:
+
+- Easy to find.
+- Short enough to use during an incident.
+- Specific to the alert.
+- Updated after incidents.
+- Safe to follow under pressure.
+
+Do not write instructions that assume the responder already understands every internal system.
+
+---
+
+## 8. Uptime and Blackbox Monitoring
+
+Application metrics describe what an application reports about itself.
+
+But what if the application stops responding completely?
+
+If the process crashes, its metrics endpoint may disappear too.
+
+Uptime checks help detect this kind of failure.
+
+### What is uptime monitoring?
+
+Uptime monitoring checks whether a service is reachable and responding.
+
+For an HTTP API, a checker might send a request to a health endpoint every 30 seconds.
+
+It can verify:
+
+- Whether a connection can be established.
+- Whether an HTTP response arrives.
+- Whether the status code is acceptable.
+- Whether the response arrives within a timeout.
+
+### What is blackbox monitoring?
+
+Blackbox monitoring checks a service from the outside.
+
+It does not need access to the application's internal metrics or implementation.
+
+For example, an external monitoring system can send an HTTP request to a public endpoint and measure its response.
+
+This is useful because a service might appear healthy internally while users cannot reach it through the public network.
+
+### Blackbox versus whitebox monitoring
+
+| Type | Perspective | Example |
+|---|---|---|
+| Blackbox | Outside the application | Request public API endpoint |
+| Whitebox | Inside the application | Inspect goroutines and database pools |
+
+Both are important.
+
+Blackbox monitoring verifies what users can reach. Whitebox monitoring helps explain what is happening internally.
+
+### Health endpoints
+
+A Go application commonly exposes two health endpoints.
+
+#### Liveness
+
+Indicates whether the application process is alive and should continue running.
+
+#### Readiness
+
+Indicates whether the application is ready to receive traffic.
+
+For example, a service might be alive but not ready because its database connection has not been initialized.
+
+Avoid making liveness checks depend on every external dependency. A temporary database failure should not necessarily cause an orchestrator to restart an otherwise healthy process repeatedly.
+
+### Uptime measurement
+
+A simple uptime checker can periodically request a health endpoint and report:
+
+- Reachability.
+- HTTP status.
+- Response latency.
+- Consecutive failures.
+- Last successful check.
+
+For production monitoring, external probes should run from a location that is independent of the service being monitored.
+
+---
+
+## 9. On-Call Basics and Incident Response
+
+On-call means that an engineer is responsible for responding to important production alerts during an assigned period.
+
+It helps ensure that serious incidents receive attention even outside normal working hours.
+
+### What does an on-call engineer do?
+
+An on-call engineer typically:
+
+- Receives alerts.
+- Acknowledges incidents.
+- Investigates service impact.
+- Follows runbooks.
+- Coordinates with other engineers.
+- Applies approved mitigations.
+- Verifies recovery.
+- Documents the incident.
+
+The objective is to restore reliable service, not to find someone to blame.
+
+### Incident response lifecycle
+
+```text
+Alert triggered
+      |
+      v
+Engineer notified
+      |
+      v
+Incident acknowledged
+      |
+      v
+Impact assessed
+      |
+      v
+Investigation begins
+      |
+      v
+Mitigation applied
+      |
+      v
+Service recovery verified
+      |
+      v
+Incident documented
+```
+
+### Acknowledging an alert
+
+Acknowledgment means someone has accepted responsibility for investigating the alert.
+
+It does not mean the problem is fixed.
+
+An incident process should make it clear who owns the response and when escalation is required.
+
+### Escalation
+
+Escalation means involving another person or team when the current responder needs additional expertise or cannot resolve the incident within the expected time.
+
+For example:
+
+- A backend engineer may involve the database team.
+- An infrastructure engineer may involve the networking team.
+- A payment failure may require contacting the external provider.
+
+### Incident communication
+
+During an incident, communication should be clear and factual.
+
+Share:
+
+- What is affected.
+- When the problem started.
+- Which users or services are affected.
+- What is being investigated.
+- What mitigation has been attempted.
+- Whether the service has recovered.
+
+Avoid making unsupported promises about recovery times.
+
+### Post-incident review
+
+After a significant incident, conduct a review.
+
+The goal is to understand:
+
+- What happened?
+- Why did it happen?
+- How was it detected?
+- How long did recovery take?
+- What helped or delayed the response?
+- What changes will prevent or reduce similar incidents?
+
+A useful review focuses on system improvements rather than individual blame.
+
+---
+
+## 10. Prometheus Alert Rules
+
+Prometheus is an open-source monitoring and alerting toolkit.
+
+It collects time-series metrics, stores them, and evaluates queries written in PromQL.
+
+Prometheus alerting rules allow you to define conditions that should trigger alerts.
+
+### What is PromQL?
+
+PromQL is the Prometheus Query Language.
+
+It allows you to query and calculate values from collected metrics.
+
+For example:
+
+```promql
+up
+```
+
+This returns the scrape status of configured targets.
+
+A value of 1 generally means Prometheus can scrape the target. A value of 0 means the scrape failed.
+
+### Example: API error rate
+
+Assume your application exposes:
+
+```text
+http_requests_total
+```
+
+The metric has labels such as:
+
+```text
+service
+status
+```
+
+You can calculate the percentage of HTTP 5xx requests over a five-minute window:
+
+```promql
+100 *
+sum(rate(http_requests_total{status=~"5.."}[5m]))
+/
+clamp_min(sum(rate(http_requests_total[5m])), 1)
+```
+
+The expression calculates the percentage of requests with 5xx status codes.
+
+The clamp_min function prevents division by zero. It does not make a low-traffic error rate statistically meaningful, so production alerts should also consider minimum traffic or request counts.
+
+### Example: Request latency
+
+If your application exports a Prometheus histogram named:
+
+```text
+http_request_duration_seconds
+```
+
+You can calculate the 95th percentile latency:
+
+```promql
+histogram_quantile(
+  0.95,
+  sum by (le) (
+    rate(http_request_duration_seconds_bucket[5m])
+  )
+)
+```
+
+This estimates the 95th percentile request duration across the selected observations.
+
+### Example: Target availability
+
+```promql
+up == 0
+```
+
+This identifies targets that Prometheus cannot scrape.
+
+A scrape failure is not always the same as a user-facing outage, but it is a useful signal.
+
+### Writing an alert rule
+
+Prometheus alert rules are usually stored in YAML files.
+
+**File: alerts.yml**
+
+```yaml
+groups:
+  - name: api-alerts
+    rules:
+      - alert: APIHighErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(http_requests_total[5m])), 1)
+          ) > 0.05
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API error rate is above 5 percent"
+          description: "The API has returned an elevated proportion of server errors for 10 minutes."
+
+      - alert: APIUnavailable
+        expr: up{job="go-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Go API target is unavailable"
+          description: "Prometheus cannot scrape the Go API target."
+
+      - alert: APIHighLatency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (
+              rate(http_request_duration_seconds_bucket[5m])
+            )
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API p95 latency is above 500 milliseconds"
+          description: "The 95th percentile request duration has remained high."
+```
+
+These rules assume that the application exports the referenced metric names and labels.
+
+The thresholds are examples. Set production thresholds according to actual traffic, SLOs, and expected application behavior.
+
+### Validate alert rules
+
+Prometheus provides a command-line tool for checking rule files.
+
+```bash
+promtool check rules alerts.yml
+```
+
+Expected output when the rules are valid resembles:
+
+```text
+Checking alerts.yml
+  SUCCESS: 3 rules found
+```
+
+The exact output depends on the Prometheus version.
+
+### Connect alert rules to Prometheus
+
+A Prometheus configuration can load the rule file.
+
+**File: prometheus.yml**
+
+```yaml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - "alerts.yml"
+
+scrape_configs:
+  - job_name: "go-api"
+    static_configs:
+      - targets:
+          - "localhost:8080"
+```
+
+This configuration tells Prometheus to scrape the Go API and evaluate the alert rules.
+
+Prometheus evaluates alert conditions, but sending notifications usually requires Alertmanager.
+
+### Alertmanager
+
+Alertmanager handles alerts generated by Prometheus.
+
+It supports:
+
+- Grouping related alerts.
+- Deduplicating repeated alerts.
+- Routing alerts to teams.
+- Silencing alerts during maintenance.
+- Sending notifications through supported integrations.
+
+For example, critical API alerts can be routed to an on-call notification channel, while lower-priority alerts can be sent to a team channel.
+
+---
+
+## 11. Building a Simple Go Uptime Checker
+
+Now build a small uptime checker using only the Go standard library.
+
+The checker will:
+
+- Request a configured HTTP endpoint.
+- Use a timeout.
+- Measure response latency.
+- Check the HTTP status code.
+- Count consecutive failures.
+- Print the result.
+- Repeat at a fixed interval.
+
+This is a simple blackbox monitoring tool.
+
+### Project structure
+
+```text
+uptime-checker/
+|
++-- go.mod
+|
++-- main.go
+```
+
+**File: go.mod**
+
+```go
+module uptime-checker
+
+go 1.22
+```
+
+This example uses only the Go standard library.
+
+**File: main.go**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+type CheckResult struct {
+	URL        string
+	StatusCode int
+	Duration   time.Duration
+	Success    bool
+	Err        error
+}
+
+type Checker struct {
+	Client *http.Client
+	URL    string
+}
+
+func NewChecker(url string) *Checker {
+	return &Checker{
+		Client: &http.Client{
+			Timeout: 5 * time.Second,
+		},
+		URL: url,
+	}
+}
+
+func (c *Checker) Check(ctx context.Context) CheckResult {
+	start := time.Now()
+
+	result := CheckResult{
+		URL: c.URL,
+	}
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		c.URL,
+		nil,
+	)
+	if err != nil {
+		result.Err = err
+		result.Duration = time.Since(start)
+		return result
+	}
+
+	response, err := c.Client.Do(request)
+	result.Duration = time.Since(start)
+
+	if err != nil {
+		result.Err = err
+		return result
+	}
+
+	defer response.Body.Close()
+
+	result.StatusCode = response.StatusCode
+	result.Success = response.StatusCode >= 200 &&
+		response.StatusCode < 300
+
+	return result
+}
+
+func printResult(result CheckResult) {
+	if result.Success {
+		fmt.Printf(
+			"UP | %s | status=%d | latency=%s\n",
+			result.URL,
+			result.StatusCode,
+			result.Duration,
+		)
+		return
+	}
+
+	if result.Err != nil {
+		fmt.Printf(
+			"DOWN | %s | error=%v | latency=%s\n",
+			result.URL,
+			result.Err,
+			result.Duration,
+		)
+		return
+	}
+
+	fmt.Printf(
+		"DOWN | %s | status=%d | latency=%s\n",
+		result.URL,
+		result.StatusCode,
+		result.Duration,
+	)
+}
+
+func runChecker(ctx context.Context, checker *Checker) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	consecutiveFailures := 0
+
+	check := func() {
+		result := checker.Check(ctx)
+		printResult(result)
+
+		if result.Success {
+			if consecutiveFailures > 0 {
+				log.Println("Service recovered")
+			}
+
+			consecutiveFailures = 0
+			return
+		}
+
+		consecutiveFailures++
+
+		log.Printf(
+			"Consecutive failures: %d",
+			consecutiveFailures,
+		)
+
+		if consecutiveFailures == 3 {
+			log.Println("ALERT: service may be unavailable")
+		}
+	}
+
+	check()
+
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("Uptime checker stopped")
+			return
+
+		case <-ticker.C:
+			check()
+		}
+	}
+}
 
 func main() {
-	fmt.Println("Hello from Monitoring")
+	targetURL := "http://localhost:8080/health"
+
+	checker := NewChecker(targetURL)
+
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	log.Println("Starting uptime checker")
+	log.Println("Target:", targetURL)
+
+	runChecker(ctx, checker)
 }
 ```
 
-## Next Steps
+### How the checker works
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying monitoring to a small project.
+#### Checker structure
+
+The Checker contains an HTTP client and a target URL.
+
+The HTTP client has a five-second timeout so an unresponsive endpoint cannot block the checker indefinitely.
+
+#### Check method
+
+The Check method creates an HTTP GET request and measures how long it takes.
+
+A successful response requires a 2xx status code. Connection failures, timeouts, and other non-2xx responses are treated as unsuccessful checks.
+
+#### CheckResult
+
+The result stores the target URL, status code, response duration, success state, and any request error.
+
+This keeps checking logic separate from output formatting.
+
+#### runChecker
+
+The checker runs immediately and then repeats every 30 seconds.
+
+It counts consecutive failures and prints an alert message after the third failure.
+
+#### Graceful shutdown
+
+signal.NotifyContext cancels the application context when it receives an interrupt or termination signal.
+
+The checker observes cancellation and exits its loop.
+
+### Create a health endpoint to test
+
+Create a second project or use an existing Go HTTP server.
+
+**File: health-server.go**
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(
+		"/health",
+		func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("OK"))
+		},
+	)
+
+	log.Println("Health server listening on :8080")
+
+	if err := http.ListenAndServe(":8080", mux); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+Run the health server:
+
+```bash
+go run health-server.go
+```
+
+Expected output:
+
+```text
+Health server listening on :8080
+```
+
+Open another terminal and run the uptime checker:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Starting uptime checker
+Target: http://localhost:8080/health
+UP | http://localhost:8080/health | status=200 | latency=2ms
+```
+
+The actual latency will vary depending on your machine and environment.
+
+### Test a failure
+
+Stop the health server and wait for the next check.
+
+Expected output resembles:
+
+```text
+DOWN | http://localhost:8080/health | error=Get "http://localhost:8080/health": dial tcp 127.0.0.1:8080: connect: connection refused | latency=1ms
+Consecutive failures: 1
+```
+
+After three consecutive failures:
+
+```text
+ALERT: service may be unavailable
+```
+
+Restart the health server.
+
+The checker should report that the service is up again and print:
+
+```text
+Service recovered
+```
+
+### Limitations of this uptime checker
+
+This implementation is intentionally small.
+
+A production uptime monitoring system would need additional capabilities:
+
+- Multiple target endpoints.
+- Configurable check intervals.
+- Persistent uptime history.
+- External monitoring locations.
+- Retry and alert policies.
+- Notification integrations.
+- Structured logs and metrics.
+- Authentication for protected health endpoints.
+- Monitoring of TLS certificate expiration.
+- Detection of DNS and network failures.
+
+It also runs in the same environment where you start it. If that machine fails, the checker stops too.
+
+For real external uptime monitoring, run probes independently from the application infrastructure.
+
+---
+
+## 12. Monitoring a Go Application in Production
+
+A monitoring system should be designed as part of the application's architecture rather than added only after deployment.
+
+The following components work together:
+
+```text
+                  Go Application
+                        |
+          +-------------+-------------+
+          |             |             |
+          v             v             v
+        Metrics        Logs          Traces
+          |             |             |
+          v             v             v
+      Prometheus    Log Platform   Trace Backend
+          |                           |
+          v                           |
+       Alert Rules                    |
+          |                           |
+          v                           |
+     Alertmanager                     |
+          |                           |
+          +-------------+-------------+
+                        |
+                        v
+                 On-call Engineer
+                        |
+                        v
+                Incident Response
+```
+
+This is a conceptual architecture. A real deployment may use an OpenTelemetry Collector, managed services, or different storage systems.
+
+### Instrument your Go application
+
+Expose metrics for important application behavior.
+
+Useful metrics include:
+
+- Total HTTP requests.
+- Request duration histograms.
+- Active requests.
+- Database connection pool usage.
+- Background job failures.
+- Queue depth.
+
+Use consistent metric names and labels.
+
+### Configure structured logging
+
+Use log/slog or another structured logging solution.
+
+Include useful context such as:
+
+- Timestamp.
+- Log level.
+- Service name.
+- Request identifier.
+- Trace ID.
+- Span ID.
+- Error details.
+
+Never expose credentials or secrets in logs.
+
+### Add distributed tracing
+
+Use OpenTelemetry to instrument HTTP handlers and downstream calls.
+
+Ensure that trace context propagates across service boundaries.
+
+Export traces to a backend where engineers can inspect request execution paths.
+
+### Build dashboards
+
+Create dashboards for:
+
+- Request health.
+- Error rates.
+- Latency.
+- Resource usage.
+- Database health.
+- Dependency availability.
+
+Keep dashboards focused on questions that matter during normal operations and incidents.
+
+### Define SLOs
+
+Choose measurable objectives that reflect user expectations.
+
+For example:
+
+```text
+Availability:
+99.9% of eligible requests succeed over 30 days.
+
+Latency:
+95% of eligible requests complete within 300ms.
+```
+
+These are example targets, not universal standards.
+
+### Configure alerts
+
+Create alerts for user-facing symptoms.
+
+Examples:
+
+- Sustained high HTTP error rate.
+- High request latency.
+- Public endpoint unavailable.
+- Critical background jobs failing.
+- Database connections exhausted.
+
+Use runbooks to guide investigation and mitigation.
+
+### Test the monitoring system
+
+Monitoring itself needs testing.
+
+Check that:
+
+- Metrics are being collected.
+- Dashboards show current data.
+- Alerts fire when conditions are met.
+- Notifications reach the correct team.
+- Runbooks are accessible.
+- Uptime checks detect failures.
+- Recovery is visible after incidents.
+
+A monitoring system that silently stops collecting data can create a false sense of security.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Monitoring everything without a purpose
+
+Collecting every possible metric does not automatically make an application easier to operate.
+
+Too much telemetry increases storage costs and makes dashboards difficult to understand.
+
+Start with user-facing reliability signals and add measurements when they answer a specific operational question.
+
+### 2. Alerting on every metric
+
+Not every metric change requires human attention.
+
+For example, a brief increase in CPU usage may be harmless.
+
+Prioritize alerts that represent meaningful service degradation or require a specific response.
+
+### 3. Alerting only on infrastructure causes
+
+High CPU, memory usage, and database connections can be useful diagnostic signals.
+
+However, users may still experience failures even when those measurements appear normal.
+
+Monitor symptoms such as request failures, latency, and availability alongside infrastructure metrics.
+
+### 4. Choosing arbitrary thresholds
+
+An alert threshold that is too sensitive creates unnecessary notifications.
+
+A threshold that is too relaxed may detect incidents too late.
+
+Use historical measurements, traffic patterns, and SLO targets to choose sensible thresholds.
+
+### 5. Ignoring alert duration
+
+A brief spike may not indicate a real incident.
+
+Use an appropriate evaluation period to avoid triggering alerts for temporary fluctuations.
+
+However, do not add long delays to critical availability alerts when immediate action is necessary.
+
+### 6. Creating dashboards without useful context
+
+A dashboard filled with numbers may look impressive but still be difficult to use.
+
+Organize it around questions such as whether the service is available, whether users are experiencing errors, and which dependency is slow.
+
+### 7. Treating uptime checks as complete monitoring
+
+A successful health check does not prove that every application feature works correctly.
+
+An API might return HTTP 200 while its payment or order functionality is broken.
+
+Monitor critical user journeys and dependencies separately.
+
+### 8. Making liveness checks depend on every dependency
+
+If a database becomes temporarily unavailable, restarting every application instance may make recovery harder.
+
+Keep liveness checks focused on whether the process itself is functioning. Use readiness checks and dependency monitoring for other conditions.
+
+### 9. Defining SLOs without measuring them
+
+An SLO is only useful when the underlying SLI is measured consistently.
+
+Make sure the application collects the data required to calculate the objective.
+
+### 10. Ignoring the error budget
+
+A reliability target without an error-budget policy may not influence engineering decisions.
+
+Agree on what happens when the budget is being consumed too quickly or becomes exhausted.
+
+### 11. Sending alerts without runbooks
+
+An alert that says only "API is unhealthy" leaves the responder guessing.
+
+Attach clear investigation steps, relevant dashboards, and escalation instructions.
+
+### 12. Monitoring from the same environment only
+
+If the application and its only uptime checker run on the same machine, a machine failure can disable both.
+
+Use independent external probes for important public services.
+
+### 13. Forgetting to test notifications
+
+An alert rule can be correct while its notification route is broken.
+
+Periodically test alert delivery, escalation, and recovery notifications.
+
+---
+
+## 14. Practice Exercises
+
+### Exercise 1: Design a monitoring dashboard
+
+Imagine you are operating a Go REST API with PostgreSQL.
+
+Design a dashboard containing:
+
+- Request rate.
+- HTTP 5xx error rate.
+- P95 request latency.
+- CPU and memory usage.
+- Goroutine count.
+- Database connection usage.
+- Background job failures.
+
+For each measurement, explain what problem it helps identify.
+
+**Expected result:** A dashboard plan that prioritizes user-facing health and includes enough supporting information to investigate problems.
+
+### Exercise 2: Create Prometheus alert rules
+
+Write Prometheus alert rules for these conditions:
+
+- API error rate exceeds 3 percent for five minutes.
+- API p95 latency exceeds 500 milliseconds for ten minutes.
+- The Go API target is unavailable for two minutes.
+- Database connections are above 90 percent of the configured maximum for five minutes.
+
+Requirements:
+
+- Use appropriate alert names.
+- Assign severity labels.
+- Add useful summary annotations.
+- Include descriptions that explain the condition.
+
+**Expected result:** A valid YAML file that passes promtool check rules.
+
+### Exercise 3: Improve the uptime checker
+
+Extend the Go uptime checker.
+
+Requirements:
+
+- Support at least two target URLs.
+- Read target URLs from environment variables or command-line arguments.
+- Track consecutive failures separately for each target.
+- Print the response status and latency.
+- Report recovery after a successful check.
+- Shut down gracefully when interrupted.
+
+**Expected result:** A checker that independently monitors multiple endpoints and reports their health.
+
+---
+
+### Solutions
+
+### Solution 1: Design a monitoring dashboard
+
+A reasonable dashboard structure is:
+
+| Dashboard section | Measurement | Problem it helps identify |
+|---|---|---|
+| Request health | Request rate | Traffic changes |
+| Request health | 5xx error rate | Server-side failures |
+| Request health | P95 latency | Slow user requests |
+| Resources | CPU usage | Processor pressure |
+| Resources | Memory usage | Memory growth or pressure |
+| Runtime | Goroutine count | Unexpected concurrency growth |
+| Database | Connection usage | Connection pool exhaustion |
+| Background jobs | Failure count | Processing problems |
+
+Place request health at the top because it directly describes the user experience.
+
+Use resource and dependency measurements below it to support investigation.
+
+### Solution 2: Create Prometheus alert rules
+
+The following rules assume the application exposes the required metrics.
+
+**File: alerts.yml**
+
+```yaml
+groups:
+  - name: go-api-alerts
+    rules:
+      - alert: APIHighErrorRate
+        expr: |
+          (
+            sum(rate(http_requests_total{status=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(http_requests_total[5m])), 1)
+          ) > 0.03
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "API error rate is above 3 percent"
+          description: "Investigate failing endpoints and downstream dependencies."
+
+      - alert: APIHighP95Latency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (
+              rate(http_request_duration_seconds_bucket[5m])
+            )
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "API p95 latency exceeds 500 milliseconds"
+          description: "Investigate slow handlers, database queries, and external calls."
+
+      - alert: APIUnavailable
+        expr: up{job="go-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Go API target is unavailable"
+          description: "Check the API process, network connectivity, and Prometheus target configuration."
+
+      - alert: DatabaseConnectionsHigh
+        expr: |
+          (
+            db_connections_in_use
+            /
+            clamp_min(db_connections_max, 1)
+          ) > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Database connection usage exceeds 90 percent"
+          description: "Inspect connection pool usage, slow queries, and connection leaks."
+```
+
+Validate the file:
+
+```bash
+promtool check rules alerts.yml
+```
+
+Expected output resembles:
+
+```text
+Checking alerts.yml
+  SUCCESS: 4 rules found
+```
+
+The database rule assumes that db_connections_in_use and db_connections_max are exported as compatible metrics. If your instrumentation uses different metric names, update the expression accordingly.
+
+For low-traffic services, consider adding minimum request-volume conditions to percentage-based alerts so a small number of failures does not produce misleading alert rates.
+
+### Solution 3: Improve the uptime checker
+
+This example accepts multiple URLs through command-line arguments and tracks failure counts independently.
+
+**File: main.go**
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+type Target struct {
+	URL      string
+	Failures int
+}
+
+func check(
+	ctx context.Context,
+	client *http.Client,
+	target *Target,
+) {
+	start := time.Now()
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		target.URL,
+		nil,
+	)
+	if err != nil {
+		target.Failures++
+		log.Printf(
+			"DOWN %s error=%v",
+			target.URL,
+			err,
+		)
+		return
+	}
+
+	response, err := client.Do(request)
+	duration := time.Since(start)
+
+	if err != nil {
+		target.Failures++
+
+		log.Printf(
+			"DOWN %s error=%v latency=%s failures=%d",
+			target.URL,
+			err,
+			duration,
+			target.Failures,
+		)
+		return
+	}
+	defer response.Body.Close()
+
+	success := response.StatusCode >= 200 &&
+		response.StatusCode < 300
+
+	if success {
+		if target.Failures > 0 {
+			log.Printf("RECOVERED %s", target.URL)
+		}
+
+		target.Failures = 0
+
+		fmt.Printf(
+			"UP %s status=%d latency=%s\n",
+			target.URL,
+			response.StatusCode,
+			duration,
+		)
+		return
+	}
+
+	target.Failures++
+
+	log.Printf(
+		"DOWN %s status=%d latency=%s failures=%d",
+		target.URL,
+		response.StatusCode,
+		duration,
+		target.Failures,
+	)
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		log.Fatal(
+			"usage: go run . URL1 URL2",
+		)
+	}
+
+	targets := make([]Target, 0, len(os.Args)-1)
+
+	for _, url := range os.Args[1:] {
+		targets = append(targets, Target{
+			URL: url,
+		})
+	}
+
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	runChecks := func() {
+		for i := range targets {
+			check(ctx, client, &targets[i])
+		}
+	}
+
+	log.Println("Starting multi-target uptime checker")
+
+	runChecks()
+
+	for {
+		select {
+		case <-ctx.Done():
+			log.Println("Uptime checker stopped")
+			return
+
+		case <-ticker.C:
+			runChecks()
+		}
+	}
+}
+```
+
+Run it with two endpoints:
+
+```bash
+go run . \
+  http://localhost:8080/health \
+  https://example.com
+```
+
+Expected output resembles:
+
+```text
+Starting multi-target uptime checker
+UP http://localhost:8080/health status=200 latency=2ms
+UP https://example.com status=200 latency=150ms
+```
+
+Actual status codes and response times depend on the endpoints and network conditions.
+
+This example processes targets sequentially, so one slow target can delay checks for the remaining targets. A production implementation could run checks concurrently with bounded concurrency and separate per-target timeouts.
+
+---
+
+## Summary
+
+- Monitoring continuously evaluates application availability, performance, reliability, and resource usage.
+- Metrics, logs, and traces are complementary pillars that help detect and investigate production problems.
+- The RED method focuses on request rate, errors, and duration, while the USE method focuses on resource utilization, saturation, and errors.
+- Dashboards should prioritize user-facing health and provide supporting information for investigation.
+- Alerts should focus primarily on symptoms that affect users rather than every internal metric change.
+- SLI measures reliability, SLO defines a reliability target, and SLA represents an agreement with customers.
+- Error budgets help teams balance feature development with reliability improvements.
+- Alert thresholds should be based on historical behavior, user expectations, and SLOs.
+- Runbooks provide consistent investigation, mitigation, and escalation procedures.
+- Uptime checks and blackbox monitoring verify service availability from outside the application.
+- On-call engineers acknowledge alerts, investigate incidents, coordinate mitigation, and verify recovery.
+- Prometheus alert rules use PromQL to evaluate monitoring conditions, while Alertmanager handles alert notifications.
+- A Go uptime checker can use the standard net/http, context, and time packages to monitor endpoint availability.
+- Production monitoring should be tested regularly, including metric collection, alert delivery, notification routes, and recovery detection.

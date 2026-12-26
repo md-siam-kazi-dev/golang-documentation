@@ -1,36 +1,1388 @@
 ---
 title: "Production Checklist"
-description: "Learn about production checklist in Go."
 order: 12
 section: "Go - Production Development"
-slug: "production-checklist"
+description: "Use a practical production readiness checklist to verify configuration, security, reliability, observability, deployment, recovery, and performance before launching Go applications."
 ---
 
-## Overview
+Imagine preparing to open a new restaurant. Before welcoming customers, you check the kitchen equipment, food supplies, fire alarms, electricity, staff responsibilities, and emergency exits. A software application needs the same kind of preparation before going live.
 
-Production Checklist fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A Go application that works perfectly on your laptop is not automatically ready for production. Production introduces real users, unpredictable traffic, network failures, security threats, hardware problems, and data loss risks.
 
-## Key Concepts
+A production checklist helps you verify that the important parts of your application are ready. It also gives your team a repeatable process for reviewing changes before launch and learning from incidents afterward.
 
-- Understand the core idea behind production checklist.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is a Production Readiness Checklist?
+
+A production readiness checklist is a collection of checks that help determine whether an application can operate safely and reliably in a real environment.
+
+It covers more than whether the application starts successfully. It asks whether the application can handle failures, protect data, recover from incidents, and provide enough information for developers to understand problems.
+
+For a Go backend, readiness usually includes these areas:
+
+- **Configuration:** Are required environment variables available?
+- **Security:** Are authentication, authorization, validation, and secrets handled safely?
+- **Reliability:** Can the application handle errors, timeouts, and shutdowns?
+- **Observability:** Can the team understand application behavior through logs, metrics, and health checks?
+- **Deployment:** Can the application be deployed and rolled back safely?
+- **Backups and recovery:** Can important data be restored?
+- **Performance:** Can the application handle expected traffic and database load?
+
+A checklist does not guarantee that an application will never fail. It reduces preventable problems and makes the remaining risks visible.
+
+### Why Is It Important?
+
+Without a checklist, developers often focus only on the feature they are implementing. They may forget database backups, production secrets, monitoring, or rollback procedures.
+
+These missing details can cause serious problems after launch.
+
+For example:
+
+- A database connection works locally but fails because the production database URL is missing.
+- A server becomes unavailable because requests have no timeout.
+- A deployment introduces a database schema change that breaks the previous application version.
+- A production error occurs, but no useful logs exist to explain it.
+- A database is corrupted, and nobody has tested restoring a backup.
+
+A readiness checklist turns these concerns into concrete tasks that can be verified.
+
+---
+
+## 2. Configuration Checklist
+
+Production configuration should be separate from application source code. The same Go binary should be usable in development, staging, and production by changing its environment configuration.
+
+### Required Configuration
+
+Check that:
+
+- Every required environment variable is documented.
+- Required variables are validated when the application starts.
+- Production database credentials are correct.
+- The application listens on the intended address and port.
+- External service URLs point to production services.
+- Debug mode is disabled in production.
+- Default credentials are not used.
+- Configuration values have safe defaults where appropriate.
+- Secrets are provided through an approved secret-management system.
+- Configuration changes can be deployed without modifying source code.
+
+### Validate Environment Variables
+
+Do not allow an application to start with missing critical configuration.
+
+For example, a database connection string should not silently become an empty string.
+
+```go
+// config.go
+package main
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+)
+
+type Config struct {
+	Port        string
+	Environment string
+	DatabaseURL string
+}
+
+func LoadConfig() (Config, error) {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+
+	environment := os.Getenv("APP_ENV")
+	if environment == "" {
+		environment = "development"
+	}
+
+	databaseURL := os.Getenv("DATABASE_URL")
+	if databaseURL == "" {
+		return Config{}, fmt.Errorf(
+			"DATABASE_URL is required",
+		)
+	}
+
+	if _, err := strconv.Atoi(port); err != nil {
+		return Config{}, fmt.Errorf(
+			"PORT must be a number",
+		)
+	}
+
+	return Config{
+		Port:        port,
+		Environment: environment,
+		DatabaseURL: databaseURL,
+	}, nil
+}
+```
+
+The application should call `LoadConfig` before initializing its database or HTTP server.
+
+For production, consider validating port ranges, URL formats, required secret lengths, and other configuration constraints. Avoid printing sensitive values when reporting configuration errors.
+
+### Configuration Security
+
+Never commit production credentials to Git.
+
+Common sensitive values include:
+
+- Database passwords.
+- JWT signing keys.
+- API keys.
+- SMTP credentials.
+- Cloud provider credentials.
+- Third-party service tokens.
+
+Use environment variables or a dedicated secrets manager to supply secrets at runtime. Restrict access so each application process receives only the credentials it actually needs.
+
+---
+
+## 3. Security Checklist
+
+Security protects users, application data, and infrastructure from unauthorized access and misuse.
+
+Before launching, review the following areas.
+
+### Transport Security
+
+- HTTPS is enabled for public traffic.
+- TLS certificates are valid and renewed automatically.
+- HTTP requests are redirected to HTTPS when appropriate.
+- Cookies containing authentication data use `Secure` and `HttpOnly`.
+- Sensitive information is never sent through insecure connections.
+- HSTS is configured when the application is consistently served over HTTPS.
+
+TLS is commonly terminated at a trusted reverse proxy or load balancer. If that is your architecture, ensure the connection between the proxy and application is also protected when it crosses an untrusted network.
+
+### Authentication and Authorization
+
+- Passwords are hashed with an appropriate password-hashing algorithm.
+- Authentication tokens have reasonable expiration times.
+- Refresh tokens are handled securely.
+- Authorization is checked for every protected operation.
+- Users cannot access another user's private resources.
+- Administrative endpoints require appropriate permissions.
+- Login and password-reset endpoints have rate limits.
+- Session or token revocation is considered where required.
+
+Authentication answers who the user is. Authorization answers what that user is allowed to do.
+
+Do not assume that hiding a button in the frontend protects an endpoint. The backend must enforce permissions independently.
+
+### Input and Data Protection
+
+- Request bodies are validated.
+- Request sizes are limited.
+- SQL queries use parameters instead of string concatenation.
+- File uploads have size and type restrictions.
+- Sensitive fields are excluded from API responses.
+- Error responses do not expose internal stack traces.
+- CORS allows only the intended origins.
+- Security headers are configured for the application's response type.
+
+### Dependency Security
+
+- Dependencies are reviewed before being added.
+- Vulnerable dependencies are updated.
+- Unused dependencies are removed.
+- Go vulnerability checks are included in the development or CI process.
+
+You can run the standard Go vulnerability scanner with:
+
+```bash
+go install golang.org/x/vuln/cmd/govulncheck@latest
+govulncheck ./...
+```
+
+`govulncheck` is an external Go tool. It checks whether your code uses known vulnerable functions in dependencies and the Go standard library.
+
+For reproducible CI pipelines, pin the scanner version rather than automatically installing the latest version on every run.
+
+---
+
+## 4. Reliability Checklist
+
+Reliability means that the application continues to behave predictably when something goes wrong.
+
+No production system can avoid every failure. A reliable system handles failures without unnecessarily affecting unrelated operations.
+
+### HTTP Server Reliability
+
+- Every server has sensible read and write timeouts.
+- Idle connections are managed appropriately.
+- Request bodies have size limits.
+- Long-running operations have deadlines.
+- Graceful shutdown is implemented.
+- Unexpected panics are recovered at suitable boundaries.
+- Critical dependencies have appropriate timeout settings.
+
+For example, an HTTP server should not accept a connection and wait forever for a client to finish sending a request.
+
+```go
+// server.go
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"time"
+)
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/health", func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+
+	server := &http.Server{
+		Addr:              ":8080",
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	log.Fatal(server.ListenAndServe())
+
+	_ = context.Background()
+}
+```
+
+This example demonstrates HTTP timeout configuration. A real production server should also implement signal-based graceful shutdown rather than relying on `log.Fatal`.
+
+### Database Reliability
+
+- Database connection limits are configured.
+- Connection pooling is configured appropriately.
+- Queries use context deadlines.
+- Transactions are committed or rolled back correctly.
+- Database errors are handled explicitly.
+- Slow queries can be identified.
+- Database availability is monitored.
+- Schema migrations are managed safely.
+
+Use `context.Context` to prevent database operations from running indefinitely.
+
+```go
+ctx, cancel := context.WithTimeout(
+	context.Background(),
+	3*time.Second,
+)
+defer cancel()
+
+var username string
+
+err := db.QueryRowContext(
+	ctx,
+	"SELECT username FROM users WHERE id = $1",
+	userID,
+).Scan(&username)
+
+if err != nil {
+	return err
+}
+```
+
+The example assumes `db` is an initialized `*sql.DB` and `userID` is a valid application value.
+
+### Graceful Shutdown
+
+A deployment or machine restart should not immediately terminate active requests.
+
+A graceful shutdown should:
+
+- Stop accepting new connections.
+- Allow active requests to finish within a deadline.
+- Close database and other application resources.
+- Exit after cleanup or when the shutdown deadline expires.
+
+This is especially important when running multiple application instances behind a load balancer.
+
+### Failure Handling
+
+Review how the application behaves when:
+
+- The database becomes unavailable.
+- An external API is slow.
+- A request contains invalid data.
+- A background worker fails.
+- A network connection is interrupted.
+- The process receives a termination signal.
+
+Avoid retrying every failure indefinitely. Use bounded retries, deadlines, and backoff where retries are appropriate.
+
+---
+
+## 5. Observability Checklist
+
+Observability helps developers understand what an application is doing internally by examining its outputs.
+
+A production application should provide enough information to answer three important questions:
+
+- What happened?
+- When did it happen?
+- Why did it happen?
+
+The main observability areas are logs, metrics, and traces.
+
+### Logging
+
+Check that:
+
+- Logs are structured and machine-readable.
+- Log levels are used consistently.
+- Errors include useful context.
+- Sensitive information is excluded.
+- Logs include timestamps.
+- Request identifiers are available where useful.
+- Production logs can be collected centrally.
+
+Go's standard library includes `log/slog`, which supports structured logging.
+
+```go
+// logging.go
+package main
+
+import (
+	"log/slog"
+	"os"
+)
+
+func main() {
+	logger := slog.New(
+		slog.NewJSONHandler(
+			os.Stdout,
+			&slog.HandlerOptions{
+				Level: slog.LevelInfo,
+			},
+		),
+	)
+
+	logger.Info(
+		"application started",
+		"environment", "production",
+		"port", 8080,
+	)
+
+	logger.Error(
+		"database connection failed",
+		"error", "connection timeout",
+	)
+}
+```
+
+Run it:
+
+```bash
+go run logging.go
+```
+
+Expected output is structured JSON, with one record for each log message.
+
+Do not log passwords, authentication tokens, complete payment details, or other sensitive user information.
+
+### Metrics
+
+Metrics provide numerical information about application behavior over time.
+
+Useful production metrics include:
+
+- Request count.
+- Request latency.
+- HTTP error rate.
+- Active connections.
+- Database connection usage.
+- Goroutine count.
+- Memory usage.
+- CPU usage.
+- Background job failures.
+
+Metrics help identify gradual performance degradation and unexpected traffic patterns.
+
+### Distributed Tracing
+
+Tracing follows a request as it moves through different services.
+
+For example, one API request might call:
+
+- An authentication service.
+- A Go backend.
+- A PostgreSQL database.
+- An external payment provider.
+
+A trace can help identify which operation caused the request to become slow.
+
+Distributed tracing commonly uses OpenTelemetry, an external observability framework. It is especially useful in systems with multiple services.
+
+### Health Checks
+
+A production application should expose health endpoints.
+
+Common endpoint types include:
+
+- `/health/live`: Indicates whether the process is alive.
+- `/health/ready`: Indicates whether the application can accept traffic.
+
+A liveness check should generally avoid depending on every external service. Otherwise, a temporary database problem could cause an orchestrator to repeatedly restart an otherwise healthy process.
+
+A readiness check can verify critical dependencies when the application needs them to serve requests.
+
+---
+
+## 6. Deployment Checklist
+
+A deployment process should be repeatable, predictable, and reversible.
+
+Manually copying files and restarting processes without a documented procedure creates unnecessary risk.
+
+### Before Deployment
+
+- The correct Git commit or release tag is selected.
+- Automated tests pass.
+- Static analysis and formatting checks pass.
+- Dependencies are reviewed.
+- The production binary or container image is built.
+- Configuration and secrets are available.
+- Database migrations are reviewed.
+- The deployment procedure is documented.
+- A rollback version is available.
+
+### During Deployment
+
+- The new version is deployed through a controlled process.
+- Health checks are monitored.
+- Application startup failures are visible.
+- Traffic is moved only to ready instances.
+- Database compatibility is maintained.
+- Unexpected errors are investigated immediately.
+
+### After Deployment
+
+- The expected version is running.
+- Health endpoints return the expected status.
+- Error rates remain acceptable.
+- Database connections are working.
+- Important user flows are tested.
+- Logs and metrics are reviewed.
+- The deployment is recorded.
+
+### Deployment Strategies
+
+Different deployment strategies reduce risk in different ways.
+
+**Rolling deployment**
+
+The new version gradually replaces the old version across multiple instances. This avoids replacing every instance at once, but both versions may run simultaneously.
+
+**Blue-green deployment**
+
+Two environments are maintained. One serves production traffic while the other receives the new version. Traffic switches after the new environment passes verification.
+
+**Canary deployment**
+
+A small portion of traffic is sent to the new version first. The team monitors its behavior before gradually increasing traffic.
+
+Choose a strategy based on infrastructure, traffic, application architecture, and rollback requirements.
+
+### Database Migration Safety
+
+Database migrations require special attention because application rollback does not automatically reverse database changes.
+
+Prefer backward-compatible changes:
+
+1. Add new nullable columns or tables.
+2. Deploy application code that supports old and new structures.
+3. Backfill data when necessary.
+4. Switch application behavior to the new structure.
+5. Remove old structures in a later deployment.
+
+Avoid destructive schema changes while older application instances may still depend on the previous structure.
+
+---
+
+## 7. Backups and Recovery Checklist
+
+Backups protect important data from accidental deletion, corruption, infrastructure failure, and other incidents.
+
+A backup is useful only when it can actually be restored.
+
+### Backup Checklist
+
+- Production databases are backed up regularly.
+- Backup schedules match business requirements.
+- Backups are stored separately from the primary database.
+- Backup access is restricted.
+- Backups are encrypted where appropriate.
+- Backup retention policies are documented.
+- Backup failures generate alerts.
+- Restore procedures are documented.
+- Restoration is tested periodically.
+
+### Recovery Objectives
+
+Two important terms help define recovery expectations.
+
+**Recovery Point Objective (RPO)** describes how much data loss the business can tolerate, measured as time.
+
+For example, an RPO of one hour means the recovery process should limit data loss to approximately one hour of changes.
+
+**Recovery Time Objective (RTO)** describes how long the business can tolerate the service being unavailable.
+
+For example, an RTO of two hours means the service should be restored within that target.
+
+These are business requirements, not automatic guarantees provided by a backup tool.
+
+### Recovery Checklist
+
+Before launch, verify that:
+
+- Database restoration has been tested.
+- Backup files are readable.
+- Required encryption keys are available.
+- Application configuration can be recreated.
+- Deployment artifacts are retained.
+- Recovery responsibilities are assigned.
+- The team knows how to communicate during an incident.
+
+Do not wait for a production incident to discover that a backup cannot be restored.
+
+---
+
+## 8. Performance Checklist
+
+Performance affects user experience, infrastructure cost, and the ability to handle traffic.
+
+A production application should be tested against realistic workloads before launch.
+
+### Application Performance
+
+- CPU and memory usage are measured.
+- Request latency is monitored.
+- Expensive operations are identified.
+- Unnecessary allocations are avoided.
+- Goroutine leaks are investigated.
+- Large request bodies are limited.
+- Concurrency is controlled.
+- Background jobs do not overwhelm the server.
+
+### Database Performance
+
+- Common query patterns are reviewed.
+- Appropriate indexes exist.
+- Query plans are inspected.
+- Connection pool limits are configured.
+- Slow queries are monitored.
+- Pagination is used for large result sets.
+- N+1 query patterns are avoided.
+
+### Load Testing
+
+Load testing helps determine how an application behaves under expected and unusually high traffic.
+
+Measure:
+
+- Requests per second.
+- Average response time.
+- High-percentile response time.
+- Error rate.
+- CPU and memory consumption.
+- Database connection usage.
+
+Do not optimize based only on assumptions. Measure first, identify the bottleneck, make a change, and measure again.
+
+### Performance Testing Tools
+
+Go includes built-in benchmarking and profiling support.
+
+You can use:
+
+```bash
+go test -bench=. ./...
+```
+
+For CPU and memory profiling, Go's `pprof` package provides useful tools. Profiling endpoints must be protected because they can expose sensitive runtime information and consume resources.
+
+---
+
+## 9. How to Use the Checklist Before Launch
+
+A checklist is most effective when it is part of the release process rather than a document that nobody reads.
+
+Use the following workflow before deploying a new production application.
+
+### Step 1: Assign Responsibility
+
+Give each checklist category an owner.
+
+For example:
+
+- **Configuration:** Backend developer.
+- **Security:** Backend developer or security reviewer.
+- **Reliability:** Backend developer and infrastructure engineer.
+- **Observability:** Operations or backend team.
+- **Deployment:** Release owner.
+- **Backups and recovery:** Database or infrastructure owner.
+- **Performance:** Backend developer.
+
+One person can own multiple areas in a small project.
+
+### Step 2: Define What Counts as Passing
+
+Every checklist item should have a clear verification method.
+
+For example:
+
+- Configuration passes when the application rejects missing required variables.
+- Security passes when protected endpoints reject unauthorized requests.
+- Reliability passes when graceful shutdown works.
+- Observability passes when errors can be found in structured logs.
+- Deployment passes when the release procedure has been tested.
+- Backups pass when a restore test succeeds.
+- Performance passes when measured traffic stays within agreed limits.
+
+Avoid vague statements such as "security looks good."
+
+### Step 3: Record Results
+
+Use three possible statuses:
+
+- **Pass:** Verified successfully.
+- **Fail:** A problem exists and must be addressed.
+- **Not applicable:** The item does not apply to this application, with a reason recorded.
+
+Do not treat an unchecked item as a pass.
+
+### Step 4: Review Critical Failures
+
+Some failures should block a release.
+
+Examples include:
+
+- Missing production secrets.
+- Broken authentication or authorization.
+- No reliable database backup.
+- Unavailable health checks.
+- Uncontrolled database migrations.
+- No practical rollback procedure.
+
+A release owner should explicitly review unresolved risks before approving deployment.
+
+### Step 5: Verify After Launch
+
+Production readiness does not end when deployment succeeds.
+
+After launch:
+
+- Confirm the application starts correctly.
+- Verify readiness and liveness endpoints.
+- Test important user operations.
+- Check database connectivity.
+- Review logs and error metrics.
+- Monitor latency and resource usage.
+- Confirm backup jobs are running.
+
+Keep the checklist available for future releases.
+
+---
+
+## 10. Using the Checklist After Incidents
+
+An incident is an unexpected event that affects application availability, security, data integrity, or user experience.
+
+After an incident, the checklist should be reviewed to identify missing controls and improve the system.
+
+### Incident Review Process
+
+#### 1. Stabilize the system
+
+Restore service or reduce the impact before investigating every technical detail.
+
+#### 2. Collect evidence
+
+Review application logs, metrics, deployment history, database events, and infrastructure alerts.
+
+#### 3. Identify the failure
+
+Determine what happened and which systems were affected.
+
+#### 4. Review checklist gaps
+
+Ask whether a readiness item could have prevented the incident or reduced its impact.
+
+#### 5. Create corrective actions
+
+Turn findings into specific tasks with owners and deadlines.
+
+#### 6. Verify the improvements
+
+Test the changes and update the checklist.
+
+### Example: Database Connection Failure
+
+Suppose the application becomes unavailable because the database connection pool is exhausted.
+
+A useful incident review might identify:
+
+- No alert existed for high connection usage.
+- Database queries had no deadlines.
+- Connection pool settings were not reviewed.
+- The application did not expose useful database health information.
+
+The checklist can be updated with specific verification steps for connection limits, query timeouts, and database monitoring.
+
+### Avoid Blaming Individuals
+
+An incident review should focus on improving systems and processes.
+
+Instead of asking who made a mistake, ask why the system allowed that mistake to cause an incident. This produces better long-term improvements.
+
+---
+
+## 11. Complete Example: Go Production Readiness Checker
+
+Now build a small command-line program that checks basic production readiness requirements.
+
+The program will verify:
+
+- Required environment variables exist.
+- The configured application port is valid.
+- A database ping placeholder succeeds or fails based on configuration.
+- A health endpoint responds successfully.
+- Every check prints a pass or fail result.
+
+The program exits with a non-zero status when any check fails.
+
+This is a lightweight preflight checker. It does not replace integration tests, security reviews, deployment checks, or real database monitoring.
+
+### Project Structure
+
+```text
+readiness-check/
+├── go.mod
+└── main.go
+```
+
+### Step 1: Create the Module
+
+```bash
+mkdir readiness-check
+cd readiness-check
+go mod init readiness-check
+```
+
+### Step 2: Create the Program
+
+**File: main.go**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type CheckResult struct {
+	Name string
+	Err  error
+}
+
+func checkEnv() error {
+	required := []string{
+		"APP_ENV",
+		"PORT",
+		"DATABASE_URL",
+	}
+
+	for _, name := range required {
+		value := strings.TrimSpace(os.Getenv(name))
+
+		if value == "" {
+			return fmt.Errorf(
+				"required environment variable %s is missing",
+				name,
+			)
+		}
+	}
+
+	port, err := strconv.Atoi(os.Getenv("PORT"))
+	if err != nil {
+		return fmt.Errorf("PORT must be a number")
+	}
+
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("PORT must be between 1 and 65535")
+	}
+
+	return nil
+}
+
+func checkDatabasePlaceholder() error {
+	databaseURL := strings.TrimSpace(
+		os.Getenv("DATABASE_URL"),
+	)
+
+	parsed, err := url.Parse(databaseURL)
+	if err != nil {
+		return fmt.Errorf("invalid DATABASE_URL: %w", err)
+	}
+
+	if parsed.Scheme == "" || parsed.Host == "" {
+		return fmt.Errorf(
+			"DATABASE_URL must contain a scheme and host",
+		)
+	}
+
+	// Placeholder:
+	// A real implementation should open a database connection
+	// and call db.PingContext with a timeout.
+
+	if os.Getenv("DATABASE_PING_OK") != "true" {
+		return fmt.Errorf(
+			"database ping placeholder did not succeed",
+		)
+	}
+
+	return nil
+}
+
+func checkHealthEndpoint() error {
+	endpoint := os.Getenv("HEALTH_URL")
+	if endpoint == "" {
+		endpoint = "http://localhost:8080/health"
+	}
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		3*time.Second,
+	)
+	defer cancel()
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodGet,
+		endpoint,
+		nil,
+	)
+	if err != nil {
+		return fmt.Errorf(
+			"create health request: %w",
+			err,
+		)
+	}
+
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+	}
+
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf(
+			"health endpoint request failed: %w",
+			err,
+		)
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf(
+			"health endpoint returned status %d",
+			response.StatusCode,
+		)
+	}
+
+	return nil
+}
+
+func runCheck(
+	name string,
+	check func() error,
+) CheckResult {
+	err := check()
+
+	if err != nil {
+		fmt.Printf("[FAIL] %s: %v\n", name, err)
+		return CheckResult{
+			Name: name,
+			Err:  err,
+		}
+	}
+
+	fmt.Printf("[PASS] %s\n", name)
+
+	return CheckResult{
+		Name: name,
+	}
+}
 
 func main() {
-	fmt.Println("Hello from Production Checklist")
+	checks := []struct {
+		name string
+		fn   func() error
+	}{
+		{
+			name: "Environment configuration",
+			fn:   checkEnv,
+		},
+		{
+			name: "Database connectivity placeholder",
+			fn:   checkDatabasePlaceholder,
+		},
+		{
+			name: "Health endpoint",
+			fn:   checkHealthEndpoint,
+		},
+	}
+
+	results := make([]CheckResult, 0, len(checks))
+
+	for _, check := range checks {
+		results = append(
+			results,
+			runCheck(check.name, check.fn),
+		)
+	}
+
+	passed := 0
+	failed := 0
+
+	for _, result := range results {
+		if result.Err != nil {
+			failed++
+		} else {
+			passed++
+		}
+	}
+
+	fmt.Println()
+	fmt.Println("Production Readiness Report")
+	fmt.Println("----------------------------")
+	fmt.Printf("Passed: %d\n", passed)
+	fmt.Printf("Failed: %d\n", failed)
+
+	if failed > 0 {
+		fmt.Println("Result: NOT READY")
+		os.Exit(1)
+	}
+
+	fmt.Println("Result: READY")
 }
 ```
 
-## Next Steps
+### Step 3: Run the Program
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying production checklist to a small project.
+The health endpoint must be running before its check can pass.
+
+Start a separate test server in another terminal:
+
+```bash
+mkdir health-server
+cd health-server
+go mod init health-server
+```
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/health", func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+
+	log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Run the health server:
+
+```bash
+go run .
+```
+
+Return to the `readiness-check` directory in another terminal.
+
+Set the required environment variables:
+
+```bash
+export APP_ENV=production
+export PORT=8080
+export DATABASE_URL=postgres://localhost:5432/app
+export DATABASE_PING_OK=true
+export HEALTH_URL=http://localhost:8080/health
+```
+
+Run the checker:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+[PASS] Environment configuration
+[PASS] Database connectivity placeholder
+[PASS] Health endpoint
+
+Production Readiness Report
+----------------------------
+Passed: 3
+Failed: 0
+Result: READY
+```
+
+### Step 4: Test a Failure
+
+Remove the database placeholder success setting:
+
+```bash
+unset DATABASE_PING_OK
+go run .
+```
+
+Expected output:
+
+```text
+[PASS] Environment configuration
+[FAIL] Database connectivity placeholder: database ping placeholder did not succeed
+[PASS] Health endpoint
+
+Production Readiness Report
+----------------------------
+Passed: 2
+Failed: 1
+Result: NOT READY
+```
+
+The process exits with status code 1 because one check failed.
+
+You can verify the exit code with:
+
+```bash
+echo $?
+```
+
+Expected output:
+
+```text
+1
+```
+
+### Step 5: Replace the Database Placeholder
+
+The current database check validates the URL and reads a test environment variable. It does not establish a real database connection.
+
+To perform an actual PostgreSQL ping, use Go's `database/sql` package with a PostgreSQL driver.
+
+For example, after adding and configuring a PostgreSQL driver, the real check would follow this pattern:
+
+```go
+func checkDatabase(db *sql.DB) error {
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		3*time.Second,
+	)
+	defer cancel()
+
+	if err := db.PingContext(ctx); err != nil {
+		return fmt.Errorf(
+			"database ping failed: %w",
+			err,
+		)
+	}
+
+	return nil
+}
+```
+
+This snippet uses the standard library's `database/sql` package. The PostgreSQL driver is an external dependency and must be registered with `database/sql` before opening the connection.
+
+A real readiness checker should receive an initialized database connection rather than creating a new connection for every check.
+
+### Understanding the Design
+
+The example uses a small function for each readiness check.
+
+This makes the program easy to extend. You could add checks for:
+
+- Required secret availability.
+- Application version.
+- Disk space.
+- Cache connectivity.
+- Message queue availability.
+- External service health.
+- Database migration status.
+
+The `CheckResult` structure stores the result of each check. The final report counts successful and failed checks and returns an appropriate process exit status.
+
+In a production deployment pipeline, this exit status can determine whether a release is allowed to continue.
+
+---
+
+## 12. Common Mistakes
+
+### 1. Treating Successful Startup as Production Readiness
+
+An application can start successfully while its database, authentication, backups, or monitoring are incorrectly configured.
+
+Verify the important dependencies and operational requirements, not just the process startup.
+
+### 2. Keeping the Checklist Only in Documentation
+
+A checklist that nobody uses does not reduce production risk.
+
+Integrate it into release reviews, deployment procedures, and incident reviews.
+
+### 3. Ignoring Failed Checks
+
+A failed check should have an owner and a resolution plan.
+
+Do not mark an application ready simply because the team wants to meet a release deadline.
+
+### 4. Assuming Backups Are Working
+
+A successful backup job does not prove that the data can be restored.
+
+Perform regular restoration tests and verify the recovered data.
+
+### 5. Exposing Sensitive Information in Logs
+
+Logging request headers, passwords, tokens, or database credentials can create security incidents.
+
+Log enough information to investigate failures without recording secrets.
+
+### 6. Skipping Rollback Planning
+
+A deployment can introduce application bugs or incompatible database changes.
+
+Keep a known-good release available and understand which schema changes can safely be reversed.
+
+### 7. Ignoring Database Connection Limits
+
+Too many connections can exhaust database resources and make the application unavailable.
+
+Configure connection pooling and monitor actual connection usage.
+
+### 8. Using Only Liveness Checks
+
+A process can be alive while it is unable to serve useful traffic.
+
+Use separate liveness and readiness checks with clearly defined responsibilities.
+
+### 9. Testing Only Under Normal Traffic
+
+An application that works with a few requests may fail under concurrent traffic.
+
+Run realistic load tests and monitor CPU, memory, latency, and database usage.
+
+### 10. Treating Production Readiness as a One-Time Task
+
+Applications change after launch. New dependencies, features, infrastructure changes, and traffic patterns can introduce new risks.
+
+Review the checklist regularly and after significant incidents.
+
+---
+
+## 13. Practice Exercises
+
+### Exercise 1: Create a Configuration Readiness Check
+
+Extend the readiness checker to verify these additional conditions:
+
+- `JWT_SECRET` exists.
+- `APP_ENV` equals `production`.
+- `PORT` is within the valid range.
+- `DATABASE_URL` contains a valid scheme and host.
+
+Print a separate pass or fail message for each condition.
+
+### Exercise 2: Add a Database Health Check
+
+Replace the database placeholder with a real PostgreSQL connection check.
+
+Requirements:
+
+- Use `database/sql`.
+- Use a PostgreSQL driver.
+- Read the connection string from `DATABASE_URL`.
+- Set a three-second ping timeout.
+- Return a useful error when the database is unavailable.
+- Close the database connection when the checker exits.
+
+### Exercise 3: Build a Release Readiness Report
+
+Extend the program to produce a complete readiness report.
+
+Requirements:
+
+- Include at least five checks.
+- Count successful and failed checks.
+- Print the name of every failed check.
+- Exit with status code 1 if any required check fails.
+- Add a check that verifies the application health endpoint.
+- Add a check that verifies the configured application version.
+
+---
+
+### Solutions
+
+The following solutions demonstrate one possible approach. You can organize the checks differently as long as the requirements are satisfied.
+
+### Solution 1: Configuration Validation
+
+```go
+func checkProductionConfig() error {
+	if os.Getenv("APP_ENV") != "production" {
+		return fmt.Errorf(
+			"APP_ENV must be production",
+		)
+	}
+
+	if strings.TrimSpace(
+		os.Getenv("JWT_SECRET"),
+	) == "" {
+		return fmt.Errorf(
+			"JWT_SECRET is required",
+		)
+	}
+
+	if err := checkEnv(); err != nil {
+		return err
+	}
+
+	return nil
+}
+```
+
+This reuses the existing environment check and adds production-specific requirements.
+
+A stronger implementation should also validate secret length and the database URL format.
+
+### Solution 2: Real Database Ping
+
+The following example assumes the application has already registered a PostgreSQL driver.
+
+```go
+func checkDatabase(db *sql.DB) error {
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		3*time.Second,
+	)
+	defer cancel()
+
+	err := db.PingContext(ctx)
+	if err != nil {
+		return fmt.Errorf(
+			"database is unavailable: %w",
+			err,
+		)
+	}
+
+	return nil
+}
+```
+
+The database connection can be initialized once and reused by the checker.
+
+For example:
+
+```go
+db, err := sql.Open(
+	"postgres",
+	os.Getenv("DATABASE_URL"),
+)
+if err != nil {
+	return err
+}
+defer db.Close()
+
+if err := checkDatabase(db); err != nil {
+	return err
+}
+```
+
+The `"postgres"` driver name must match the name registered by the PostgreSQL driver you choose.
+
+### Solution 3: Version Check
+
+You can use an environment variable to identify the deployed application version.
+
+```go
+func checkVersion() error {
+	version := strings.TrimSpace(
+		os.Getenv("APP_VERSION"),
+	)
+
+	if version == "" {
+		return fmt.Errorf(
+			"APP_VERSION is missing",
+		)
+	}
+
+	fmt.Printf(
+		"Application version: %s\n",
+		version,
+	)
+
+	return nil
+}
+```
+
+Add it to the list of checks:
+
+```go
+{
+	name: "Application version",
+	fn:   checkVersion,
+},
+```
+
+You can populate `APP_VERSION` with a Git commit hash, release tag, or build version during deployment.
+
+---
+
+## Summary
+
+- A production readiness checklist helps ensure that a Go application is prepared for real users, infrastructure failures, security threats, and operational problems.
+- **Configuration:** Validate required environment variables, production URLs, and secrets.
+- **Security:** Protect communication, authentication, authorization, inputs, and dependencies.
+- **Reliability:** Configure timeouts, database connections, graceful shutdown, and error handling.
+- **Observability:** Use structured logs, metrics, tracing, and health endpoints.
+- **Deployment:** Verify release procedures, migration compatibility, and rollback plans.
+- **Backups and recovery:** Maintain backups, define RPO and RTO, and test restoration.
+- **Performance:** Measure application behavior, inspect database queries, and run realistic load tests.
+- **Release process:** Assign owners, record check results, and resolve critical failures before launch.
+- **Incident response:** Review failures, identify missing controls, and improve the checklist.
+- The most important lesson is that production readiness is an ongoing process, not a final deployment command. Review the checklist before every important release, monitor the application after launch, and update your procedures whenever an incident reveals a weakness.

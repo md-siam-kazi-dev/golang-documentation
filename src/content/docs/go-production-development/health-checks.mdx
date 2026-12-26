@@ -1,38 +1,2012 @@
 ---
 title: "Health Checks"
-description: "Learn about health checks in Go."
 order: 3
 section: "Go - Production Development"
-slug: "health-checks"
+description: "Learn how to implement liveness, readiness, and startup health checks in Go services, monitor dependencies, and configure reliable production probes."
 ---
 
-Health Checks is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are managing a hospital. Before admitting a patient, the staff must check whether the hospital is ready to receive them. They also need to know whether the hospital is operating properly and whether its essential systems are functioning.
 
-## Overview
+A production application needs similar checks.
 
-Health Checks fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A Go server might be running, but that does not necessarily mean it is ready to handle requests. Its database might be unavailable, its initialization might still be running, or it might already be shutting down.
 
-## Key Concepts
+This is why production applications need health checks.
 
-- Understand the core idea behind health checks.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+Health checks allow infrastructure, deployment platforms, and monitoring systems to understand the operational state of an application. In this lesson, you will learn how to implement liveness, readiness, and startup checks, monitor dependencies, and build a complete health-check system in Go.
 
-## Example
+---
+
+## 1. What Are Health Checks?
+
+A health check is an endpoint or mechanism that reports whether an application or one of its components is operating in an acceptable state.
+
+Infrastructure systems use health checks to make decisions about application availability.
+
+For example, a deployment platform might:
+
+- Restart an application that is no longer responding.
+- Stop sending traffic to an application that is not ready.
+- Wait for an application to finish initialization.
+- Detect database connectivity problems.
+- Monitor application availability.
+
+In Go, health checks are commonly implemented as HTTP endpoints.
+
+A typical backend might expose:
+
+```text
+/health/live
+/health/ready
+/health/startup
+```
+
+Each endpoint has a different responsibility.
+
+### Why Are Health Checks Important?
+
+Without health checks, infrastructure systems may incorrectly assume that a running process is healthy.
+
+Consider a Go API that starts successfully but cannot connect to PostgreSQL.
+
+The operating system sees a running process, but users cannot perform operations that require the database.
+
+Health checks provide more useful information than simply checking whether a process exists.
+
+They help improve:
+
+- **Availability:** Detect services that cannot handle requests.
+- **Reliability:** Identify unhealthy dependencies.
+- **Recovery:** Allow infrastructure to restart failed applications.
+- **Deployment:** Prevent traffic from reaching unready instances.
+- **Monitoring:** Provide operational information to monitoring systems.
+- **Debugging:** Help identify infrastructure and application failures.
+
+The most important concept is that a running application is not necessarily a healthy application.
+
+---
+
+## 2. Understanding the Three Types of Health Checks
+
+Production applications commonly use three types of health checks:
+
+1. Liveness checks.
+2. Readiness checks.
+3. Startup checks.
+
+Although they may look similar, each check answers a different question.
+
+### 2.1 Liveness Check
+
+A liveness check answers:
+
+**Is the application still functioning, or should it be restarted?**
+
+It determines whether the application is alive and capable of continuing to operate.
+
+For example, a Go application might become unresponsive because of a deadlock or an unrecoverable internal failure.
+
+A failed liveness check can tell Kubernetes or another orchestrator that the application should be restarted.
+
+A liveness check should generally be lightweight and should not depend on external services such as databases.
+
+Why?
+
+Suppose PostgreSQL temporarily becomes unavailable.
+
+If your liveness endpoint checks PostgreSQL, every application instance might report itself as unhealthy. Kubernetes could restart all instances even though their processes are functioning correctly.
+
+Restarting healthy processes will not necessarily fix a database outage.
+
+### 2.2 Readiness Check
+
+A readiness check answers:
+
+**Is the application ready to receive traffic?**
+
+An application can be alive but not ready.
+
+For example:
+
+- The application is still initializing.
+- The database connection has not been established.
+- Required dependencies are unavailable.
+- The application is shutting down.
+- Background initialization is incomplete.
+
+When readiness fails, Kubernetes removes the pod from normal service traffic.
+
+Unlike a liveness failure, a readiness failure does not normally cause Kubernetes to restart the container.
+
+This distinction is important.
+
+### 2.3 Startup Check
+
+A startup check answers:
+
+**Has the application completed its initial startup process?**
+
+Some applications require considerable time to initialize.
+
+They might need to:
+
+- Load configuration.
+- Establish database connections.
+- Initialize caches.
+- Load machine learning models.
+- Run application initialization tasks.
+- Prepare internal resources.
+
+Without a startup probe, Kubernetes might execute liveness checks before initialization finishes.
+
+This can cause an application to be restarted repeatedly even though it simply needs more startup time.
+
+A startup probe protects slow-starting applications by delaying liveness and readiness probing until startup succeeds.
+
+### 2.4 Comparing the Three Checks
+
+| Check | Main Question | Failure Behavior |
+|---|---|---|
+| Liveness | Is the process functioning? | Restart the container |
+| Readiness | Can the application receive traffic? | Stop routing traffic to it |
+| Startup | Has initialization completed? | Restart if startup repeatedly fails |
+
+Remember these three questions:
+
+- Liveness checks whether the application should continue running.
+- Readiness checks whether the application should receive traffic.
+- Startup checks whether the application has finished initializing.
+
+---
+
+## 3. Creating a Simple Health Endpoint
+
+Start with a basic HTTP health endpoint.
+
+Go's standard library provides everything needed through the `net/http` package.
+
+### 3.1 Basic Implementation
+
+**File: main.go**
 
 ```go
 package main
 
-import "fmt"
+import (
+"encoding/json"
+"net/http"
+)
+
+type HealthResponse struct {
+Status string `json:"status"`
+}
+
+func healthHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.Header().Set("Content-Type", "application/json")
+
+response := HealthResponse{
+Status: "ok",
+}
+
+json.NewEncoder(w).Encode(response)
+}
 
 func main() {
-	fmt.Println("Hello from Health Checks")
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health", healthHandler)
+
+http.ListenAndServe(":8080", mux)
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying health checks to a small project.
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```json
+{
+"status": "ok"
+}
+```
+
+This endpoint confirms that the HTTP handler is responding.
+
+However, it does not check whether the application can actually serve requests that depend on other components.
+
+It is a useful starting point, but production applications usually need separate liveness and readiness endpoints.
+
+### 3.2 Returning Appropriate HTTP Status Codes
+
+Health endpoints should use HTTP status codes to communicate their state.
+
+Common responses include:
+
+- `200 OK`: The check succeeded.
+- `503 Service Unavailable`: The application is not ready or a required check failed.
+
+For example:
+
+```go
+func healthHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.Header().Set("Content-Type", "application/json")
+
+w.WriteHeader(http.StatusOK)
+
+w.Write([]byte(`{"status":"ok"}`))
+}
+```
+
+For an unhealthy readiness check:
+
+```go
+w.WriteHeader(http.StatusServiceUnavailable)
+```
+
+Infrastructure systems can use these status codes to determine whether an instance should receive traffic.
+
+---
+
+## 4. Implementing Liveness Checks
+
+A liveness endpoint should answer whether the application process is functioning.
+
+It should not perform expensive operations or rely on external dependencies.
+
+A simple implementation can return a successful response whenever the application is running and able to serve HTTP requests.
+
+### 4.1 Liveness Handler
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"encoding/json"
+"net/http"
+)
+
+func liveHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.Header().Set("Content-Type", "application/json")
+
+w.WriteHeader(http.StatusOK)
+
+json.NewEncoder(w).Encode(map[string]string{
+"status": "alive",
+})
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health/live", liveHandler)
+
+http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl -i http://localhost:8080/health/live
+```
+
+Expected response:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"status":"alive"}
+```
+
+The endpoint confirms that the application can respond to HTTP requests.
+
+### 4.2 What Should Liveness Check?
+
+For most services, a liveness check should remain simple.
+
+It can verify that:
+
+- The HTTP server is responding.
+- The process has not entered a known unrecoverable state.
+- Essential internal execution components are functioning.
+
+Avoid checking PostgreSQL, Redis, external APIs, or message brokers in a basic liveness endpoint.
+
+External dependency failures should generally affect readiness instead.
+
+---
+
+## 5. Implementing Readiness Checks
+
+Readiness is more complicated because it depends on whether the application can safely accept new requests.
+
+For example, an application might start its HTTP server before connecting to its database.
+
+During that period, the application is alive but cannot serve normal database-dependent requests.
+
+The readiness endpoint should return an unsuccessful status until the application is fully initialized.
+
+### 5.1 Using an Atomic Readiness State
+
+Go provides the `sync/atomic` package for safely sharing simple state between goroutines.
+
+Create a readiness flag.
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"encoding/json"
+"net/http"
+"sync/atomic"
+)
+
+var ready atomic.Bool
+
+func liveHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.WriteHeader(http.StatusOK)
+w.Write([]byte("alive"))
+}
+
+func readyHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.Header().Set("Content-Type", "application/json")
+
+if !ready.Load() {
+w.WriteHeader(http.StatusServiceUnavailable)
+
+json.NewEncoder(w).Encode(map[string]string{
+"status": "not_ready",
+})
+
+return
+}
+
+w.WriteHeader(http.StatusOK)
+
+json.NewEncoder(w).Encode(map[string]string{
+"status": "ready",
+})
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health/live", liveHandler)
+mux.HandleFunc("/health/ready", readyHandler)
+
+ready.Store(true)
+
+http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl -i http://localhost:8080/health/ready
+```
+
+Expected response:
+
+```text
+HTTP/1.1 200 OK
+
+{"status":"ready"}
+```
+
+The `atomic.Bool` type makes concurrent access to the readiness state safe.
+
+### 5.2 Why Use atomic.Bool?
+
+An HTTP server handles multiple requests concurrently.
+
+One goroutine might update readiness while another goroutine handles a health request.
+
+Using a normal shared boolean without synchronization can create a data race.
+
+The atomic package provides safe operations for this situation.
+
+Important methods include:
+
+- `Store`: Updates the value.
+- `Load`: Reads the value.
+- `Swap`: Replaces the value and returns the previous value.
+- `CompareAndSwap`: Updates the value only when it matches an expected value.
+
+For simple readiness state, `Load` and `Store` are usually sufficient.
+
+---
+
+## 6. Dependency Health Checks
+
+A production backend often depends on external services.
+
+Common dependencies include:
+
+- PostgreSQL.
+- Redis.
+- Message brokers.
+- External APIs.
+- Object storage services.
+
+An application might be running but unable to perform important operations because one of these dependencies is unavailable.
+
+Readiness checks can verify whether required dependencies are accessible.
+
+### 6.1 Checking Database Connectivity
+
+Go's `database/sql` package provides `PingContext` for checking database connectivity.
+
+The method accepts a context so the operation can be canceled or timed out.
+
+Example:
+
+```go
+func checkDatabase(
+ctx context.Context,
+db *sql.DB,
+) error {
+return db.PingContext(ctx)
+}
+```
+
+The PostgreSQL driver is external, but `database/sql` and `context` belong to the standard library.
+
+A database check should always have a reasonable timeout.
+
+### 6.2 Why Use Timeouts?
+
+Imagine PostgreSQL is unreachable.
+
+If your readiness endpoint waits indefinitely for a database response, the health-check request might remain blocked.
+
+Deployment platforms may then interpret the endpoint as unresponsive.
+
+Use `context.WithTimeout` to limit the operation.
+
+**File: database-check.go**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"time"
+)
+
+func checkDatabase(db *sql.DB) error {
+ctx, cancel := context.WithTimeout(
+context.Background(),
+2*time.Second,
+)
+defer cancel()
+
+return db.PingContext(ctx)
+}
+```
+
+The database check can now wait for a maximum of two seconds.
+
+If the database does not respond within that period, the operation returns an error.
+
+### 6.3 Checking Multiple Dependencies
+
+A backend might require both PostgreSQL and Redis.
+
+A simple readiness check can verify both dependencies.
+
+**File: dependencies.go**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"time"
+)
+
+type Dependencies struct {
+DB *sql.DB
+Cache Pinger
+}
+
+type Pinger interface {
+Ping(context.Context) error
+}
+
+func checkDependencies(
+deps Dependencies,
+) error {
+ctx, cancel := context.WithTimeout(
+context.Background(),
+2*time.Second,
+)
+defer cancel()
+
+if err := deps.DB.PingContext(ctx); err != nil {
+return err
+}
+
+if err := deps.Cache.Ping(ctx); err != nil {
+return err
+}
+
+return nil
+}
+```
+
+The `Pinger` interface allows different cache clients to provide their own connectivity-check implementation.
+
+The example uses the standard library for the interface and database check. An actual Redis client would be an external package.
+
+### 6.4 Should Every Dependency Be Required?
+
+Not every external service should determine application readiness.
+
+Suppose your backend uses:
+
+- PostgreSQL for storing orders.
+- Redis for optional response caching.
+- An external analytics service for tracking events.
+
+If Redis becomes unavailable but PostgreSQL still works, your application might continue serving requests without caching.
+
+In that situation, failing readiness because of Redis could unnecessarily remove a functioning application from service.
+
+Classify dependencies according to their importance.
+
+**Critical dependencies**
+
+If unavailable, the application cannot perform its essential operations.
+
+Examples include a required database or an essential authentication service.
+
+**Optional dependencies**
+
+If unavailable, the application can continue operating with reduced functionality.
+
+Examples might include analytics, optional caching, or nonessential notification services.
+
+Only critical dependencies should normally determine readiness.
+
+---
+
+## 7. Implementing a Startup Probe
+
+A startup probe protects applications that need additional initialization time.
+
+Consider a Go service that must initialize several components before it can accept traffic.
+
+Starting the HTTP server does not necessarily mean initialization is complete.
+
+A startup state can represent whether initialization has finished.
+
+### 7.1 Startup State
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"encoding/json"
+"net/http"
+"sync/atomic"
+"time"
+)
+
+var started atomic.Bool
+
+func startupHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.Header().Set("Content-Type", "application/json")
+
+if !started.Load() {
+w.WriteHeader(http.StatusServiceUnavailable)
+
+json.NewEncoder(w).Encode(map[string]string{
+"status": "starting",
+})
+
+return
+}
+
+w.WriteHeader(http.StatusOK)
+
+json.NewEncoder(w).Encode(map[string]string{
+"status": "started",
+})
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health/startup", startupHandler)
+
+go func() {
+time.Sleep(5 * time.Second)
+
+// Simulate completed application initialization.
+started.Store(true)
+}()
+
+http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Immediately test:
+
+```bash
+curl -i http://localhost:8080/health/startup
+```
+
+Expected response:
+
+```text
+HTTP/1.1 503 Service Unavailable
+
+{"status":"starting"}
+```
+
+After five seconds:
+
+```bash
+curl -i http://localhost:8080/health/startup
+```
+
+Expected response:
+
+```text
+HTTP/1.1 200 OK
+
+{"status":"started"}
+```
+
+This example simulates initialization using a delay.
+
+In a real application, set the startup state only after actual initialization tasks have completed successfully.
+
+### 7.2 Startup and Readiness Are Different
+
+An application can finish startup but still be unable to accept traffic.
+
+For example:
+
+1. Configuration loads successfully.
+2. Internal services initialize.
+3. The HTTP server starts.
+4. The database connection fails.
+
+Startup might be complete, but readiness should remain false.
+
+This is why startup and readiness should be represented independently.
+
+---
+
+## 8. Readiness During Graceful Shutdown
+
+One important production requirement is making readiness fail when the application begins shutting down.
+
+Imagine a Kubernetes pod is receiving traffic.
+
+The application receives SIGTERM and begins shutting down.
+
+If its readiness endpoint continues returning HTTP 200, infrastructure might still consider it eligible to receive traffic.
+
+This can cause new requests to arrive while the application is trying to terminate.
+
+A better approach is to update readiness immediately when shutdown begins.
+
+### 8.1 Updating Readiness State
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"net/http"
+"os"
+"os/signal"
+"sync/atomic"
+"syscall"
+"time"
+)
+
+var ready atomic.Bool
+
+func readinessHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+if !ready.Load() {
+http.Error(
+w,
+"not ready",
+http.StatusServiceUnavailable,
+)
+return
+}
+
+w.WriteHeader(http.StatusOK)
+w.Write([]byte("ready"))
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health/ready", readinessHandler)
+
+server := &http.Server{
+Addr: ":8080",
+Handler: mux,
+}
+
+ready.Store(true)
+
+signalCtx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stop()
+
+go server.ListenAndServe()
+
+<-signalCtx.Done()
+
+// Remove the application from readiness.
+ready.Store(false)
+
+// Allow routing systems time to observe the change.
+time.Sleep(2 * time.Second)
+
+shutdownCtx, cancel := context.WithTimeout(
+context.Background(),
+10*time.Second,
+)
+defer cancel()
+
+server.Shutdown(shutdownCtx)
+}
+```
+
+When the shutdown signal arrives, readiness immediately becomes false.
+
+The short delay gives external routing and orchestration systems an opportunity to observe the change before the HTTP server stops.
+
+This delay is not a universal requirement. Its duration should depend on your infrastructure and traffic-routing behavior.
+
+### 8.2 Why Readiness Should Fail Before Shutdown
+
+The sequence should look like this:
+
+```text
+Application receives SIGTERM
+|
+v
+Readiness becomes false
+|
+v
+Infrastructure stops routing new traffic
+|
+v
+Application waits for traffic to drain
+|
+v
+HTTP server shuts down
+|
+v
+Resources are closed
+|
+v
+Application exits
+```
+
+Readiness and graceful shutdown work together.
+
+Readiness communicates that the application should no longer receive traffic, while graceful shutdown provides time for existing requests to complete.
+
+---
+
+## 9. Designing Health Check Responses
+
+Health-check responses should be predictable and easy for infrastructure systems to interpret.
+
+A useful response can include:
+
+- Overall status.
+- Check timestamp.
+- Dependency status.
+- Optional application version.
+
+For example:
+
+```json
+{
+"status": "ok",
+"checks": {
+"database": "ok",
+"cache": "ok"
+}
+}
+```
+
+However, detailed information should not automatically be exposed publicly.
+
+A health endpoint is an operational interface, not a general application-information endpoint.
+
+### 9.1 Use Consistent Response Structures
+
+A simple Go response type might look like this:
+
+```go
+type HealthResponse struct {
+Status string `json:"status"`
+Checks map[string]string `json:"checks,omitempty"`
+}
+```
+
+This makes it easier to produce consistent JSON responses.
+
+For infrastructure probes, a simple status code may be enough.
+
+Detailed dependency information can be reserved for a protected monitoring endpoint.
+
+### 9.2 Avoid Exposing Sensitive Information
+
+Never expose:
+
+- Database passwords.
+- API keys.
+- Authentication tokens.
+- Private connection strings.
+- Internal network credentials.
+- Detailed stack traces.
+- Sensitive customer information.
+
+Even internal infrastructure endpoints should return only the information necessary for their intended consumers.
+
+A database failure message such as `connection refused` may reveal internal infrastructure details.
+
+For public endpoints, prefer a generic response.
+
+For protected monitoring systems, log detailed diagnostic information internally and expose only carefully selected operational details.
+
+---
+
+## 10. Kubernetes Health Probe Configuration
+
+Kubernetes supports three main probe types:
+
+- `livenessProbe`
+- `readinessProbe`
+- `startupProbe`
+
+Each probe periodically sends a request to an application endpoint.
+
+Kubernetes uses the response to determine what action should be taken.
+
+### 10.1 Understanding Probe Settings
+
+Important configuration fields include:
+
+**`initialDelaySeconds`**
+
+How long Kubernetes waits after container startup before beginning a probe.
+
+**`periodSeconds`**
+
+How frequently the probe runs.
+
+**`timeoutSeconds`**
+
+How long Kubernetes waits for a response.
+
+**`failureThreshold`**
+
+How many consecutive failures are required before the probe is considered unsuccessful.
+
+**`successThreshold`**
+
+How many consecutive successful responses are required for the probe to become successful again.
+
+For startup and liveness probes, `successThreshold` must be one.
+
+### 10.2 Complete Kubernetes Configuration
+
+**File: deployment.yaml**
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+
+metadata:
+name: go-api
+
+spec:
+replicas: 2
+
+selector:
+matchLabels:
+app: go-api
+
+template:
+metadata:
+labels:
+app: go-api
+
+spec:
+terminationGracePeriodSeconds: 30
+
+containers:
+- name: api
+image: my-go-app:latest
+
+ports:
+- containerPort: 8080
+
+startupProbe:
+httpGet:
+path: /health/startup
+port: 8080
+periodSeconds: 5
+timeoutSeconds: 2
+failureThreshold: 12
+
+livenessProbe:
+httpGet:
+path: /health/live
+port: 8080
+periodSeconds: 10
+timeoutSeconds: 2
+failureThreshold: 3
+
+readinessProbe:
+httpGet:
+path: /health/ready
+port: 8080
+periodSeconds: 5
+timeoutSeconds: 2
+failureThreshold: 2
+successThreshold: 1
+```
+
+This configuration defines three independent health probes.
+
+### 10.3 Understanding the Startup Probe
+
+The startup probe checks `/health/startup`.
+
+Its settings are:
+
+- Probe interval: five seconds.
+- Request timeout: two seconds.
+- Failure threshold: twelve attempts.
+
+This allows approximately one minute of startup failure time, depending on probe timing and execution.
+
+Until the startup probe succeeds, Kubernetes does not run the liveness or readiness probes for that container.
+
+This protects applications that require additional initialization time.
+
+### 10.4 Understanding the Liveness Probe
+
+The liveness probe checks `/health/live` every ten seconds.
+
+If three consecutive attempts fail, Kubernetes considers the container unhealthy and restarts it.
+
+The endpoint should be lightweight and should not fail merely because an external dependency is temporarily unavailable.
+
+### 10.5 Understanding the Readiness Probe
+
+The readiness probe checks `/health/ready` every five seconds.
+
+If two consecutive attempts fail, Kubernetes marks the pod as not ready.
+
+The pod is then removed from normal service traffic.
+
+When readiness checks succeed again, Kubernetes can make the pod available for traffic.
+
+### 10.6 Applying the Configuration
+
+Apply the deployment:
+
+```bash
+kubectl apply -f deployment.yaml
+```
+
+Check deployment status:
+
+```bash
+kubectl get deployments
+```
+
+Check pods:
+
+```bash
+kubectl get pods
+```
+
+Inspect a pod:
+
+```bash
+kubectl describe pod POD_NAME
+```
+
+Replace `POD_NAME` with the actual pod name.
+
+The description includes probe information and relevant events.
+
+### 10.7 Important Kubernetes Behavior
+
+A failed readiness probe does not restart the container.
+
+A failed liveness probe can trigger a container restart.
+
+A failed startup probe can also trigger a restart after its configured failure threshold is reached.
+
+Understanding this difference prevents incorrect probe configuration.
+
+---
+
+## 11. Dependency Checks Without Overloading Your Application
+
+Checking dependencies is useful, but health endpoints can accidentally become a source of unnecessary load.
+
+Imagine Kubernetes checks readiness every five seconds across many application instances.
+
+Each request performs multiple database queries and Redis connectivity checks.
+
+If your application has many replicas, this can create a large number of unnecessary dependency checks.
+
+### 11.1 Keep Checks Lightweight
+
+A health check should perform the minimum work required to determine whether the service can operate.
+
+For example:
+
+- Use `PingContext` for database connectivity.
+- Use a lightweight ping operation for Redis.
+- Avoid expensive SQL queries.
+- Avoid scanning entire tables.
+- Avoid making multiple external API requests.
+
+### 11.2 Use Short Timeouts
+
+Dependency checks should have short, explicit deadlines.
+
+For example:
+
+```go
+ctx, cancel := context.WithTimeout(
+r.Context(),
+2*time.Second,
+)
+defer cancel()
+```
+
+Using `r.Context()` is useful because it also respects cancellation of the incoming HTTP request.
+
+### 11.3 Avoid Concurrent Check Accumulation
+
+If dependency checks take longer than the probe interval, multiple health-check requests might overlap.
+
+This can increase load during an existing outage.
+
+Possible improvements include:
+
+- Using short timeouts.
+- Limiting concurrent checks.
+- Caching recent dependency results.
+- Running dependency checks periodically in the background.
+
+For many applications, a lightweight direct readiness check is sufficient.
+
+For larger systems, a background health-state manager can reduce repeated dependency operations.
+
+---
+
+## 12. Complete Example: Production-Style Health Checks in Go
+
+Now combine the concepts into a complete small Go application.
+
+The application will support:
+
+- Liveness checks.
+- Readiness checks.
+- Startup checks.
+- Dependency health simulation.
+- Readiness state management.
+- Graceful shutdown.
+- HTTP server shutdown with a timeout.
+
+This example uses only the Go standard library.
+
+The database dependency is simulated so the project can run without PostgreSQL or an external package.
+
+### 12.1 Project Structure
+
+```text
+health-checks/
+├── main.go
+└── go.mod
+```
+
+Initialize:
+
+```bash
+mkdir health-checks
+cd health-checks
+
+go mod init health-checks
+```
+
+### 12.2 Complete Application
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"encoding/json"
+"errors"
+"log"
+"net/http"
+"os"
+"os/signal"
+"sync/atomic"
+"syscall"
+"time"
+)
+
+type HealthResponse struct {
+Status string `json:"status"`
+}
+
+type Application struct {
+ready atomic.Bool
+started atomic.Bool
+
+databaseAvailable atomic.Bool
+}
+
+func NewApplication() *Application {
+return &Application{}
+}
+
+func (app *Application) initialize() error {
+log.Println("Initializing application")
+
+// Simulate application initialization.
+time.Sleep(2 * time.Second)
+
+// Simulate a successful database connection.
+app.databaseAvailable.Store(true)
+
+app.started.Store(true)
+app.ready.Store(true)
+
+log.Println("Application initialization completed")
+
+return nil
+}
+
+func (app *Application) liveHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+writeHealth(w, http.StatusOK, "alive")
+}
+
+func (app *Application) startupHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+if !app.started.Load() {
+writeHealth(
+w,
+http.StatusServiceUnavailable,
+"starting",
+)
+return
+}
+
+writeHealth(w, http.StatusOK, "started")
+}
+
+func (app *Application) readyHandler(
+w http.ResponseWriter,
+r *http.Request,
+) {
+if !app.ready.Load() {
+writeHealth(
+w,
+http.StatusServiceUnavailable,
+"not_ready",
+)
+return
+}
+
+ctx, cancel := context.WithTimeout(
+r.Context(),
+2*time.Second,
+)
+defer cancel()
+
+if err := app.checkDatabase(ctx); err != nil {
+writeHealth(
+w,
+http.StatusServiceUnavailable,
+"not_ready",
+)
+return
+}
+
+writeHealth(w, http.StatusOK, "ready")
+}
+
+func (app *Application) checkDatabase(
+ctx context.Context,
+) error {
+select {
+case <-ctx.Done():
+return ctx.Err()
+
+default:
+}
+
+if !app.databaseAvailable.Load() {
+return errors.New("database unavailable")
+}
+
+return nil
+}
+
+func writeHealth(
+w http.ResponseWriter,
+statusCode int,
+status string,
+) {
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(statusCode)
+
+json.NewEncoder(w).Encode(HealthResponse{
+Status: status,
+})
+}
+
+func (app *Application) routes() http.Handler {
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"/health/live",
+app.liveHandler,
+)
+
+mux.HandleFunc(
+"/health/ready",
+app.readyHandler,
+)
+
+mux.HandleFunc(
+"/health/startup",
+app.startupHandler,
+)
+
+return mux
+}
+
+func main() {
+app := NewApplication()
+
+server := &http.Server{
+Addr: ":8080",
+Handler: app.routes(),
+ReadHeaderTimeout: 5 * time.Second,
+}
+
+signalCtx, stopSignals := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stopSignals()
+
+serverErrors := make(chan error, 1)
+
+go func() {
+log.Println("HTTP server listening on :8080")
+
+err := server.ListenAndServe()
+
+if !errors.Is(err, http.ErrServerClosed) {
+serverErrors <- err
+return
+}
+
+serverErrors <- nil
+}()
+
+// Initialize the application.
+if err := app.initialize(); err != nil {
+log.Println("Initialization failed:", err)
+app.ready.Store(false)
+app.started.Store(false)
+}
+
+if !app.started.Load() {
+log.Println("Application startup failed")
+app.ready.Store(false)
+}
+
+select {
+case <-signalCtx.Done():
+log.Println("Shutdown signal received")
+
+case err := <-serverErrors:
+if err != nil {
+log.Println("HTTP server failed:", err)
+return
+}
+
+return
+}
+
+// Stop receiving new traffic.
+stopSignals()
+
+// Make readiness fail immediately.
+app.ready.Store(false)
+
+log.Println("Application is no longer ready")
+
+// Allow routing systems to observe readiness changes.
+time.Sleep(2 * time.Second)
+
+shutdownCtx, cancel := context.WithTimeout(
+context.Background(),
+10*time.Second,
+)
+defer cancel()
+
+log.Println("Shutting down HTTP server")
+
+if err := server.Shutdown(shutdownCtx); err != nil {
+log.Println("Graceful shutdown failed:", err)
+
+if closeErr := server.Close(); closeErr != nil {
+log.Println("Forced close failed:", closeErr)
+}
+}
+
+log.Println("Application shutdown complete")
+}
+```
+
+### 12.3 Running the Application
+
+Run:
+
+```bash
+go run .
+```
+
+Expected startup output:
+
+```text
+HTTP server listening on :8080
+Initializing application
+Application initialization completed
+```
+
+The HTTP server starts immediately, while initialization takes two seconds.
+
+### 12.4 Testing Liveness
+
+Run:
+
+```bash
+curl -i http://localhost:8080/health/live
+```
+
+Expected response:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"status":"alive"}
+```
+
+This endpoint confirms that the application is responding.
+
+### 12.5 Testing Startup
+
+Run:
+
+```bash
+curl -i http://localhost:8080/health/startup
+```
+
+After initialization:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"status":"started"}
+```
+
+During the simulated initialization period, it returns HTTP 503 with a `starting` status.
+
+### 12.6 Testing Readiness
+
+Run:
+
+```bash
+curl -i http://localhost:8080/health/ready
+```
+
+Expected response:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"status":"ready"}
+```
+
+The readiness handler checks both the readiness state and simulated database availability.
+
+### 12.7 Testing Shutdown
+
+Press Ctrl+C in the server terminal.
+
+Expected output:
+
+```text
+Shutdown signal received
+Application is no longer ready
+Shutting down HTTP server
+Application shutdown complete
+```
+
+During shutdown, `/health/ready` returns HTTP 503.
+
+The liveness endpoint remains independent of the readiness state.
+
+### 12.8 Understanding the Architecture
+
+The `Application` structure owns the health states.
+
+This is useful because different parts of the application can update readiness without relying on global variables.
+
+The three health handlers have separate responsibilities:
+
+- `liveHandler` checks basic application responsiveness.
+- `startupHandler` reports initialization completion.
+- `readyHandler` checks readiness and database availability.
+
+The `initialize` method simulates application startup.
+
+In a real application, this method would establish required connections, initialize services, and verify essential dependencies.
+
+The shutdown sequence first updates readiness and then shuts down the HTTP server.
+
+This prevents the application from advertising itself as ready while it is terminating.
+
+### 12.9 Production Considerations
+
+The example is intentionally small, so several improvements are necessary for a larger service.
+
+First, the simulated database check should be replaced with a real dependency check using `PingContext` or the appropriate client method.
+
+Second, the initialization function should use a context and a timeout so startup cannot block indefinitely.
+
+Third, the server error channel should be monitored throughout the application lifecycle. An unexpected HTTP server failure should trigger coordinated application cleanup.
+
+Finally, if the application has background workers, they should be stopped and awaited before closing shared resources.
+
+---
+
+## 13. Common Mistakes
+
+Health checks are simple in concept, but incorrect implementations can cause unnecessary restarts, traffic failures, or misleading monitoring results.
+
+### Mistake 1: Using One Endpoint for Every Probe
+
+A single endpoint might not provide enough information for infrastructure systems.
+
+Liveness, readiness, and startup have different responsibilities.
+
+Use separate endpoints when their failure conditions differ.
+
+### Mistake 2: Checking the Database in Liveness
+
+If PostgreSQL becomes temporarily unavailable, your liveness endpoint might fail.
+
+Kubernetes could then restart every application instance even though the application itself is functioning.
+
+Keep liveness independent of external dependency availability.
+
+Use readiness for critical dependency checks.
+
+### Mistake 3: Returning HTTP 200 When the Application Is Not Ready
+
+A running server may still be initializing or shutting down.
+
+Returning HTTP 200 in those situations can cause infrastructure to send traffic to an application that cannot handle it.
+
+Use HTTP 503 when readiness conditions are not satisfied.
+
+### Mistake 4: Forgetting Readiness During Shutdown
+
+If readiness remains successful after shutdown begins, infrastructure might continue routing new requests to the terminating instance.
+
+Set readiness to false immediately when shutdown starts.
+
+### Mistake 5: Using Dependency Checks Without Timeouts
+
+A database or external service might become unresponsive.
+
+Without timeouts, health-check requests can remain blocked and consume server resources.
+
+Use `context.WithTimeout` for dependency checks.
+
+### Mistake 6: Checking Every Optional Dependency
+
+An optional analytics service should not necessarily make your entire API unavailable.
+
+Only dependencies required for essential application operations should normally determine readiness.
+
+### Mistake 7: Exposing Sensitive Information
+
+Health endpoints should not reveal database credentials, private network information, stack traces, or authentication secrets.
+
+Keep public health responses minimal.
+
+### Mistake 8: Making Health Checks Expensive
+
+Running large database queries or multiple external requests on every probe can increase infrastructure load.
+
+Keep checks lightweight and predictable.
+
+### Mistake 9: Forgetting Startup Probes
+
+Applications that initialize slowly might repeatedly fail liveness checks before they finish starting.
+
+Use a startup probe when initialization takes considerable time.
+
+### Mistake 10: Assuming Readiness Failure Restarts a Container
+
+Readiness failure normally removes a pod from service traffic.
+
+It does not restart the container.
+
+Liveness and startup failures can trigger container restarts.
+
+Understand these differences before configuring Kubernetes probes.
+
+---
+
+## 14. Practice Exercises
+
+Complete these exercises to strengthen your understanding of production health checks.
+
+### Exercise 1: Build Three Health Endpoints
+
+Create a Go HTTP server with three endpoints:
+
+- `/health/live`
+- `/health/ready`
+- `/health/startup`
+
+Requirements:
+
+- Use `net/http`.
+- Use `sync/atomic` for shared state.
+- Return HTTP 200 when a check succeeds.
+- Return HTTP 503 when a check fails.
+- Use separate state for startup and readiness.
+- Keep liveness independent of external dependencies.
+
+Test all three endpoints using `curl`.
+
+### Exercise 2: Add a Database Health Check
+
+Extend your readiness handler with a database connectivity check.
+
+Requirements:
+
+- Accept a `*sql.DB` dependency.
+- Use `PingContext`.
+- Set a two-second timeout.
+- Return HTTP 503 when the database check fails.
+- Return HTTP 200 when the database is available.
+- Do not expose database credentials or detailed connection errors in the HTTP response.
+
+You may use a real PostgreSQL driver in a separate project, but the health-check implementation should use the standard library `database/sql` interface.
+
+### Exercise 3: Integrate Health Checks with Graceful Shutdown
+
+Create an HTTP server with readiness and liveness endpoints.
+
+Requirements:
+
+- Handle SIGINT and SIGTERM.
+- Use `signal.NotifyContext`.
+- Set readiness to false when shutdown begins.
+- Keep liveness independent of readiness.
+- Allow two seconds for routing systems to observe the readiness change.
+- Shut down the HTTP server using `http.Server.Shutdown`.
+- Configure a ten-second shutdown timeout.
+- Force-close the server if graceful shutdown fails.
+
+Verify that readiness returns HTTP 503 during shutdown.
+
+---
+
+### Solutions
+
+Try implementing the exercises before reviewing the following solutions.
+
+### Solution 1: Build Three Health Endpoints
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"encoding/json"
+"net/http"
+"sync/atomic"
+)
+
+type Health struct {
+started atomic.Bool
+ready atomic.Bool
+}
+
+func writeStatus(
+w http.ResponseWriter,
+code int,
+status string,
+) {
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(code)
+
+json.NewEncoder(w).Encode(map[string]string{
+"status": status,
+})
+}
+
+func (h *Health) live(
+w http.ResponseWriter,
+r *http.Request,
+) {
+writeStatus(w, http.StatusOK, "alive")
+}
+
+func (h *Health) startup(
+w http.ResponseWriter,
+r *http.Request,
+) {
+if !h.started.Load() {
+writeStatus(
+w,
+http.StatusServiceUnavailable,
+"starting",
+)
+return
+}
+
+writeStatus(w, http.StatusOK, "started")
+}
+
+func (h *Health) readiness(
+w http.ResponseWriter,
+r *http.Request,
+) {
+if !h.ready.Load() {
+writeStatus(
+w,
+http.StatusServiceUnavailable,
+"not_ready",
+)
+return
+}
+
+writeStatus(w, http.StatusOK, "ready")
+}
+
+func main() {
+health := &Health{}
+
+health.started.Store(true)
+health.ready.Store(true)
+
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health/live", health.live)
+mux.HandleFunc("/health/startup", health.startup)
+mux.HandleFunc("/health/ready", health.readiness)
+
+http.ListenAndServe(":8080", mux)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/health/live
+curl http://localhost:8080/health/startup
+curl http://localhost:8080/health/ready
+```
+
+Expected outputs:
+
+```json
+{"status":"alive"}
+{"status":"started"}
+{"status":"ready"}
+```
+
+Each endpoint represents a separate application state.
+
+### Solution 2: Add a Database Health Check
+
+**File: database-health.go**
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"encoding/json"
+"net/http"
+"time"
+)
+
+type DatabaseHealth struct {
+DB *sql.DB
+}
+
+func (h *DatabaseHealth) readiness(
+w http.ResponseWriter,
+r *http.Request,
+) {
+ctx, cancel := context.WithTimeout(
+r.Context(),
+2*time.Second,
+)
+defer cancel()
+
+err := h.DB.PingContext(ctx)
+
+w.Header().Set("Content-Type", "application/json")
+
+if err != nil {
+w.WriteHeader(http.StatusServiceUnavailable)
+
+json.NewEncoder(w).Encode(map[string]string{
+"status": "not_ready",
+})
+
+return
+}
+
+w.WriteHeader(http.StatusOK)
+
+json.NewEncoder(w).Encode(map[string]string{
+"status": "ready",
+})
+}
+```
+
+The `DatabaseHealth` structure receives the database connection pool through dependency injection.
+
+This keeps database initialization separate from HTTP health-check logic.
+
+The actual driver must be registered and the `*sql.DB` initialized elsewhere.
+
+### Solution 3: Integrate Health Checks with Graceful Shutdown
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"net/http"
+"os"
+"os/signal"
+"sync/atomic"
+"syscall"
+"time"
+)
+
+type Application struct {
+ready atomic.Bool
+}
+
+func (app *Application) readiness(
+w http.ResponseWriter,
+r *http.Request,
+) {
+if !app.ready.Load() {
+http.Error(
+w,
+"not ready",
+http.StatusServiceUnavailable,
+)
+return
+}
+
+w.WriteHeader(http.StatusOK)
+w.Write([]byte("ready"))
+}
+
+func (app *Application) liveness(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.WriteHeader(http.StatusOK)
+w.Write([]byte("alive"))
+}
+
+func main() {
+app := &Application{}
+app.ready.Store(true)
+
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health/ready", app.readiness)
+mux.HandleFunc("/health/live", app.liveness)
+
+server := &http.Server{
+Addr: ":8080",
+Handler: mux,
+}
+
+signalCtx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stop()
+
+go server.ListenAndServe()
+
+<-signalCtx.Done()
+
+stop()
+
+app.ready.Store(false)
+
+time.Sleep(2 * time.Second)
+
+shutdownCtx, cancel := context.WithTimeout(
+context.Background(),
+10*time.Second,
+)
+defer cancel()
+
+if err := server.Shutdown(shutdownCtx); err != nil {
+server.Close()
+}
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test readiness:
+
+```bash
+curl http://localhost:8080/health/ready
+```
+
+Expected response before shutdown:
+
+```text
+ready
+```
+
+Press Ctrl+C.
+
+During the shutdown period, readiness becomes unsuccessful while liveness remains independent.
+
+This demonstrates how health checks and graceful shutdown work together in a production Go service.
+
+---
+
+## Summary
+
+Health checks help production infrastructure understand whether a Go application is running, ready to receive traffic, and capable of completing its startup process.
+
+In this lesson, you learned:
+
+- **Health checks:** Provide operational information about application availability and dependencies.
+- **Liveness probes:** Determine whether an application should continue running or be restarted.
+- **Readiness probes:** Determine whether an application should receive new traffic.
+- **Startup probes:** Protect applications that require additional initialization time.
+- **HTTP health endpoints:** Provide simple interfaces for infrastructure monitoring.
+- **HTTP status codes:** Use HTTP 200 for successful checks and HTTP 503 for unsuccessful readiness checks.
+- **Atomic readiness state:** Use `sync/atomic` to safely manage health state across goroutines.
+- **Dependency checks:** Verify required services such as PostgreSQL and Redis.
+- **Context timeouts:** Prevent dependency checks from waiting indefinitely.
+- **Shutdown readiness:** Mark an application unready before stopping its HTTP server.
+- **Kubernetes probes:** Configure startup, liveness, and readiness behavior using deployment configuration.
+- **Security:** Avoid exposing credentials, internal infrastructure details, and sensitive information through health endpoints.
+- **Lightweight checks:** Keep health endpoints fast and avoid unnecessary dependency operations.
+- **Production architecture:** Separate startup, readiness, liveness, dependency monitoring, and graceful shutdown responsibilities.
+
+The most important principle is that liveness, readiness, and startup are different states. Implementing them separately allows infrastructure to restart genuinely unhealthy applications, avoid sending traffic to unready instances, and give slowly initializing services enough time to start safely.

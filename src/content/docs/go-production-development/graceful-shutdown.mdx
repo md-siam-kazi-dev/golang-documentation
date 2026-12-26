@@ -1,36 +1,2104 @@
 ---
 title: "Graceful Shutdown"
-description: "Learn about graceful shutdown in Go."
 order: 2
 section: "Go - Production Development"
-slug: "graceful-shutdown"
+description: "Learn how to safely shut down Go services by handling operating system signals, draining in-flight requests, and closing application resources."
 ---
 
-## Overview
+Imagine you are managing a restaurant. At closing time, you do not immediately lock the doors while customers are still eating. Instead, you stop accepting new customers, allow existing customers to finish, clean the kitchen, and then close the restaurant.
 
-Graceful Shutdown fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A production server should behave in the same way.
 
-## Key Concepts
+When a Go application receives a shutdown signal, it should not immediately terminate. It should stop accepting new requests, allow ongoing requests to finish, close database connections, stop background workers, and release other resources safely.
 
-- Understand the core idea behind graceful shutdown.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+This process is called **graceful shutdown**.
 
-## Example
+Without it, users might experience interrupted requests, incomplete database operations, failed payments, or lost background jobs.
+
+In this lesson, you will learn how Go handles operating system signals, how to shut down HTTP servers safely, how to drain in-flight requests, and how to coordinate the shutdown of application resources.
+
+---
+
+## 1. What Is Graceful Shutdown?
+
+Graceful shutdown is the process of stopping an application in a controlled manner while giving its active operations an opportunity to complete.
+
+A Go application normally runs until it receives a termination signal, encounters a fatal error, or is stopped by its execution environment.
+
+A graceful shutdown changes what happens after that event.
+
+Instead of immediately terminating, the application follows an ordered shutdown procedure.
+
+A typical sequence looks like this:
+
+1. Receive a shutdown signal.
+2. Stop accepting new requests.
+3. Allow existing requests to complete.
+4. Stop background workers.
+5. Close database connections.
+6. Release other resources.
+7. Exit the application.
+
+The exact order depends on your application's architecture and resource dependencies.
+
+### Why Is Graceful Shutdown Important?
+
+Production applications often handle multiple operations simultaneously.
+
+For example, an e-commerce backend might be:
+
+- Processing a customer checkout.
+- Saving an order to PostgreSQL.
+- Sending a notification.
+- Handling API requests.
+- Running background jobs.
+
+If the application terminates immediately, some operations might be interrupted.
+
+Graceful shutdown helps protect application reliability and user experience.
+
+### Graceful Shutdown vs Abrupt Termination
+
+| Graceful Shutdown | Abrupt Termination |
+|---|---|
+| Stops accepting new work | May terminate immediately |
+| Allows active requests to finish | Can interrupt requests |
+| Closes resources in order | Resources may not be cleaned up |
+| Uses shutdown timeouts | Does not wait for cleanup |
+| Reduces connection failures | Can cause incomplete operations |
+| Provides predictable termination | Can produce unexpected behavior |
+
+Graceful shutdown cannot guarantee that every operation completes successfully. However, it gives the application an opportunity to finish important work before termination.
+
+---
+
+## 2. Understanding Operating System Signals
+
+Operating systems communicate with running processes through signals.
+
+Signals are notifications that indicate an event or request, such as an interrupt or termination.
+
+For production Go applications, two important signals are SIGINT and SIGTERM.
+
+### 2.1 SIGINT
+
+SIGINT stands for interrupt signal.
+
+It is commonly generated when a user presses `Ctrl+C` in a terminal.
+
+For example:
+
+```bash
+go run main.go
+```
+
+While the application is running, pressing:
+
+```text
+Ctrl+C
+```
+
+sends SIGINT to the foreground process.
+
+Go applications can listen for this signal and begin their shutdown procedure.
+
+### 2.2 SIGTERM
+
+SIGTERM stands for termination signal.
+
+It is commonly used by deployment systems and process managers to request that an application stop.
+
+Examples include:
+
+- Docker stopping a container.
+- Kubernetes terminating a pod.
+- Linux process management tools.
+- Cloud deployment platforms.
+
+SIGTERM gives the application an opportunity to perform cleanup before exiting.
+
+### 2.3 SIGKILL
+
+SIGKILL is different from SIGTERM.
+
+It forces the operating system to terminate a process immediately.
+
+An application cannot catch, ignore, or handle SIGKILL.
+
+This means Go cleanup functions, deferred functions, and graceful shutdown procedures cannot run after SIGKILL terminates the process.
+
+You should therefore complete shutdown before the operating system reaches its final termination deadline.
+
+### 2.4 Signal Comparison
+
+| Signal | Purpose | Can Go Handle It? |
+|---|---|---|
+| SIGINT | Interrupt, commonly Ctrl+C | Yes |
+| SIGTERM | Request process termination | Yes |
+| SIGKILL | Force immediate termination | No |
+| SIGHUP | Terminal hangup or reload request | Yes |
+
+For a typical production HTTP service, SIGINT and SIGTERM are the most important signals to handle.
+
+---
+
+## 3. Handling Signals with signal.NotifyContext
+
+Go provides the `os/signal` package for receiving operating system signals.
+
+One convenient approach is `signal.NotifyContext`.
+
+It creates a context that is automatically canceled when one of the specified signals arrives.
+
+This allows your application to use the normal Go context cancellation mechanism.
+
+### 3.1 Basic Signal Handling
+
+**File: main.go**
 
 ```go
 package main
 
-import "fmt"
+import (
+"context"
+"fmt"
+"os"
+"os/signal"
+"syscall"
+)
 
 func main() {
-	fmt.Println("Hello from Graceful Shutdown")
+ctx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stop()
+
+fmt.Println("Application started")
+fmt.Println("Waiting for shutdown signal...")
+
+<-ctx.Done()
+
+fmt.Println("Shutdown signal received")
+fmt.Println("Application stopped")
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying graceful shutdown to a small project.
+```bash
+go run main.go
+```
+
+Expected output before pressing Ctrl+C:
+
+```text
+Application started
+Waiting for shutdown signal...
+```
+
+After pressing Ctrl+C:
+
+```text
+Shutdown signal received
+Application stopped
+```
+
+The important parts are:
+
+**`signal.NotifyContext`**
+
+Creates a context that becomes canceled when a configured signal is received.
+
+**`context.Background`**
+
+Provides the parent context for the signal-aware context.
+
+**`os.Interrupt`**
+
+Handles the interrupt signal generated by Ctrl+C.
+
+**`syscall.SIGTERM`**
+
+Handles the termination signal commonly sent by deployment systems.
+
+**`ctx.Done()`**
+
+Returns a channel that is closed when the context is canceled.
+
+The receive operation blocks until the shutdown signal arrives.
+
+### 3.2 Understanding the stop Function
+
+The `stop` function unregisters the signal notification behavior associated with the context and releases related resources.
+
+Calling it is important when your application no longer needs signal handling.
+
+A common pattern is:
+
+```go
+ctx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stop()
+```
+
+In a real shutdown implementation, you may also call `stop` immediately after receiving the first signal.
+
+This restores the default handling for subsequent signals, allowing another interrupt or termination signal to force the process to exit instead of waiting indefinitely.
+
+---
+
+## 4. Understanding http.Server Shutdown
+
+Go provides the `http.Server` type for building HTTP servers.
+
+It includes a method called `Shutdown` specifically designed for graceful server shutdown.
+
+Unlike abruptly closing a server, `Shutdown` performs an orderly shutdown.
+
+Its behavior includes:
+
+- Closing the server's listeners.
+- Preventing new connections from being accepted.
+- Closing idle connections.
+- Waiting for active connections to become idle.
+- Returning when shutdown completes or its context is canceled.
+
+This is the standard approach for gracefully stopping a Go HTTP server.
+
+### 4.1 Basic HTTP Server
+
+First, consider a simple HTTP server.
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health", func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "OK")
+})
+
+server := &http.Server{
+Addr: ":8080",
+Handler: mux,
+}
+
+log.Println("Server listening on :8080")
+
+if err := server.ListenAndServe(); err != nil &&
+err != http.ErrServerClosed {
+log.Fatal(err)
+}
+}
+```
+
+**File: main.go**
+
+Run:
+
+```bash
+go run main.go
+```
+
+In another terminal:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```text
+OK
+```
+
+The server listens for HTTP requests on port `8080`.
+
+However, this example does not yet implement graceful shutdown.
+
+### 4.2 Calling Shutdown
+
+The `Shutdown` method accepts a context.
+
+That context determines how long the application can wait for active requests to finish.
+
+Example:
+
+```go
+ctx, cancel := context.WithTimeout(
+context.Background(),
+10*time.Second,
+)
+defer cancel()
+
+if err := server.Shutdown(ctx); err != nil {
+log.Printf("Graceful shutdown failed: %v", err)
+}
+```
+
+This allows the server up to ten seconds to complete its shutdown.
+
+If active connections do not finish within the deadline, `Shutdown` returns an error.
+
+An important distinction is that `Shutdown` does not automatically force-close every remaining connection when its context expires. If you want to terminate remaining connections after the deadline, call `server.Close()`.
+
+### 4.3 Shutdown vs Close
+
+Both methods stop an HTTP server, but their behavior differs.
+
+| Method | Behavior |
+|---|---|
+| `Shutdown(ctx)` | Gracefully stops the server and waits for active connections |
+| `Close()` | Immediately closes active connections and listeners |
+
+Use `Shutdown` first.
+
+Use `Close` as a fallback when the graceful shutdown deadline expires.
+
+Also remember that `Shutdown` does not automatically manage hijacked connections, such as WebSocket connections. Those require separate lifecycle management.
+
+---
+
+## 5. Building a Graceful HTTP Server
+
+Now combine signal handling with HTTP server shutdown.
+
+The application should:
+
+1. Start the HTTP server.
+2. Listen for SIGINT and SIGTERM.
+3. Stop accepting new requests when a signal arrives.
+4. Give active requests time to finish.
+5. Force-close remaining connections if the deadline expires.
+
+### 5.1 Complete HTTP Shutdown Example
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"errors"
+"fmt"
+"log"
+"net/http"
+"os"
+"os/signal"
+"syscall"
+"time"
+)
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health", func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "OK")
+})
+
+mux.HandleFunc("/slow", func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+log.Println("Slow request started")
+
+time.Sleep(5 * time.Second)
+
+fmt.Fprintln(w, "Request completed")
+
+log.Println("Slow request completed")
+})
+
+server := &http.Server{
+Addr: ":8080",
+Handler: mux,
+ReadHeaderTimeout: 5 * time.Second,
+}
+
+signalCtx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stop()
+
+serverErrors := make(chan error, 1)
+
+go func() {
+log.Println("Server listening on :8080")
+
+err := server.ListenAndServe()
+
+if !errors.Is(err, http.ErrServerClosed) {
+serverErrors <- err
+return
+}
+
+serverErrors <- nil
+}()
+
+select {
+case <-signalCtx.Done():
+log.Println("Shutdown signal received")
+
+case err := <-serverErrors:
+if err != nil {
+log.Fatal("Server error:", err)
+}
+
+return
+}
+
+stop()
+
+shutdownCtx, cancel := context.WithTimeout(
+context.Background(),
+10*time.Second,
+)
+defer cancel()
+
+log.Println("Shutting down HTTP server")
+
+if err := server.Shutdown(shutdownCtx); err != nil {
+log.Println("Graceful shutdown failed:", err)
+
+if closeErr := server.Close(); closeErr != nil {
+log.Println("Forced close failed:", closeErr)
+}
+}
+
+log.Println("Application stopped")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected initial output:
+
+```text
+Server listening on :8080
+```
+
+In another terminal:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected response:
+
+```text
+OK
+```
+
+To test in-flight requests, start:
+
+```bash
+curl http://localhost:8080/slow
+```
+
+While the request is running, press Ctrl+C in the server terminal.
+
+Expected shutdown behavior:
+
+```text
+Shutdown signal received
+Shutting down HTTP server
+```
+
+After the active request completes, the server can finish shutting down:
+
+```text
+Application stopped
+```
+
+The exact ordering of request and shutdown log messages can vary because the server and request handler execute concurrently.
+
+### 5.2 Why Use a Buffered Error Channel?
+
+The example creates:
+
+```go
+serverErrors := make(chan error, 1)
+```
+
+The server runs in a separate goroutine.
+
+If `ListenAndServe` returns an unexpected error, the goroutine sends that error through the channel.
+
+A buffer of one prevents the goroutine from becoming blocked while reporting its single result.
+
+The main goroutine can then distinguish between a shutdown signal and an unexpected server failure.
+
+### 5.3 Understanding http.ErrServerClosed
+
+When the HTTP server is shut down normally, `ListenAndServe` returns `http.ErrServerClosed`.
+
+This is expected behavior.
+
+It should not be treated as an application failure.
+
+That is why the example checks:
+
+```go
+if !errors.Is(err, http.ErrServerClosed) {
+serverErrors <- err
+return
+}
+```
+
+Using `errors.Is` is preferable to comparing errors directly because it also supports wrapped errors.
+
+---
+
+## 6. Understanding In-Flight Request Draining
+
+An in-flight request is a request that has already started processing but has not yet completed.
+
+Suppose your backend receives a payment request.
+
+The handler might:
+
+1. Validate the request.
+2. Check payment information.
+3. Create an order.
+4. Save the order to the database.
+5. Return an HTTP response.
+
+If the server terminates while these steps are running, the client may receive an incomplete response or lose its connection.
+
+Graceful shutdown allows active HTTP requests to finish before the server exits.
+
+This process is called **request draining**.
+
+### 6.1 How Request Draining Works
+
+Consider this sequence:
+
+```text
+Client sends request
+|
+v
+HTTP handler starts
+|
+v
+Application receives SIGTERM
+|
+v
+Server stops accepting new connections
+|
+v
+Existing request continues
+|
+v
+Handler finishes processing
+|
+v
+HTTP response is completed
+|
+v
+Server shutdown completes
+```
+
+The important point is that the application does not immediately interrupt every active handler.
+
+It waits for the server's active connections to become idle.
+
+### 6.2 Testing Request Draining
+
+Create a handler that takes several seconds to finish.
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"log"
+"net/http"
+"os"
+"os/signal"
+"syscall"
+"time"
+)
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/work", func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+log.Println("Work started")
+
+time.Sleep(4 * time.Second)
+
+fmt.Fprintln(w, "Work completed")
+
+log.Println("Work finished")
+})
+
+server := &http.Server{
+Addr: ":8080",
+Handler: mux,
+}
+
+signalCtx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stop()
+
+go func() {
+log.Println("Server started")
+
+if err := server.ListenAndServe(); err != nil &&
+err != http.ErrServerClosed {
+log.Println("Server error:", err)
+}
+}()
+
+<-signalCtx.Done()
+
+stop()
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+8*time.Second,
+)
+defer cancel()
+
+log.Println("Beginning graceful shutdown")
+
+if err := server.Shutdown(ctx); err != nil {
+log.Println("Shutdown timeout:", err)
+server.Close()
+}
+
+log.Println("Shutdown completed")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+In another terminal:
+
+```bash
+curl http://localhost:8080/work
+```
+
+While the request is running, press Ctrl+C.
+
+Expected request output:
+
+```text
+Work completed
+```
+
+The server waits for the active request before completing shutdown, provided it finishes within the configured timeout.
+
+### 6.3 Important Limitation
+
+Graceful shutdown does not automatically guarantee that every background operation completes.
+
+It primarily manages the HTTP server's connection lifecycle.
+
+If your handlers start background goroutines, those goroutines need their own cancellation and completion mechanism.
+
+Also, HTTP handlers should respect their request contexts when performing cancellable work.
+
+For example, a database operation should generally use `QueryContext` or `ExecContext` rather than an operation that ignores cancellation.
+
+---
+
+## 7. Using Context Timeouts for Shutdown
+
+A graceful shutdown must not wait forever.
+
+Imagine an HTTP request that takes several minutes because an external service is not responding.
+
+If the application waits indefinitely, deployment systems may eventually terminate the process forcefully.
+
+Use `context.WithTimeout` to establish a maximum shutdown duration.
+
+### 7.1 Creating a Shutdown Timeout
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"time"
+)
+
+func main() {
+shutdownCtx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+fmt.Println("Shutdown started")
+
+select {
+case <-time.After(3 * time.Second):
+fmt.Println("Cleanup completed")
+
+case <-shutdownCtx.Done():
+fmt.Println("Shutdown deadline exceeded")
+}
+
+fmt.Println("Application exiting")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Shutdown started
+Cleanup completed
+Application exiting
+```
+
+The cleanup operation completes before the five-second deadline.
+
+### 7.2 Testing a Timeout
+
+Change:
+
+```go
+case <-time.After(3 * time.Second):
+```
+
+to:
+
+```go
+case <-time.After(8 * time.Second):
+```
+
+Now the cleanup operation takes longer than the configured timeout.
+
+Expected output:
+
+```text
+Shutdown started
+Shutdown deadline exceeded
+Application exiting
+```
+
+The context timeout prevents the cleanup operation from blocking indefinitely.
+
+However, a context timeout only notifies operations that observe its cancellation. It does not automatically terminate arbitrary goroutines.
+
+### 7.3 Choosing a Suitable Timeout
+
+Your shutdown timeout should account for:
+
+- Maximum expected HTTP request duration.
+- Database operations.
+- Background worker completion.
+- External service calls.
+- Resource cleanup.
+- Deployment platform termination deadlines.
+
+A ten-second timeout may be sufficient for one application but insufficient for another.
+
+Do not select a timeout without understanding how long your application needs to stop safely.
+
+---
+
+## 8. Handling a Second Shutdown Signal
+
+A useful production behavior is allowing the first signal to initiate graceful shutdown and a second signal to force immediate termination.
+
+For example:
+
+1. The first Ctrl+C starts graceful shutdown.
+2. The application stops accepting new requests.
+3. Existing requests receive time to finish.
+4. Another Ctrl+C requests immediate termination.
+
+Without this behavior, users might press Ctrl+C repeatedly but see no immediate response while the application waits for cleanup.
+
+### 8.1 How signal.NotifyContext Helps
+
+The `stop` function returned by `signal.NotifyContext` unregisters its signal notification.
+
+After receiving the first signal, calling `stop()` restores the default signal behavior.
+
+A subsequent SIGINT or SIGTERM can then terminate the process using the operating system's default handling.
+
+Example:
+
+```go
+signalCtx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+
+<-signalCtx.Done()
+
+stop()
+
+fmt.Println("Graceful shutdown started")
+```
+
+The first signal cancels the context.
+
+Calling `stop()` stops the custom signal handling.
+
+This means another signal can interrupt the remaining shutdown process.
+
+### 8.2 Why Not Call os.Exit Immediately?
+
+You might consider using `os.Exit(1)` when a second signal arrives.
+
+However, `os.Exit` immediately terminates the application and does not execute deferred functions.
+
+The default signal behavior is often a simpler choice for a forceful second interrupt.
+
+If your application needs custom second-signal behavior, use a separate signal channel and carefully coordinate the shutdown lifecycle.
+
+Do not accidentally register multiple competing signal handlers.
+
+---
+
+## 9. Shutting Down Database Connections
+
+HTTP servers are only one part of a production application.
+
+A typical Go backend may also use:
+
+- PostgreSQL connections.
+- Redis connections.
+- Message queues.
+- Background workers.
+- File handles.
+- External API clients.
+
+These resources should be closed in an appropriate order.
+
+For example, closing the database before active HTTP handlers finish can cause those handlers to fail when they attempt database operations.
+
+A safer order is:
+
+1. Stop accepting new HTTP requests.
+2. Allow active HTTP requests to finish.
+3. Stop background workers.
+4. Wait for workers to finish.
+5. Close database connections.
+6. Exit.
+
+The correct sequence depends on dependencies between components.
+
+### 9.1 Closing a Database Connection Pool
+
+Go's `database/sql` package provides the `DB.Close` method.
+
+A typical initialization looks like this:
+
+```go
+db, err := sql.Open("postgres", databaseURL)
+if err != nil {
+return err
+}
+
+if err := db.PingContext(ctx); err != nil {
+return err
+}
+```
+
+The PostgreSQL driver is external. The `database/sql` package itself belongs to the standard library.
+
+When the application is shutting down:
+
+```go
+if err := db.Close(); err != nil {
+log.Println("Database close error:", err)
+}
+```
+
+`DB.Close` prevents new queries from starting and waits for queries already processing on the pool to finish.
+
+It does not accept a context, so do not assume that wrapping it in a context automatically makes it cancellable.
+
+### 9.2 Why Close the Database Last?
+
+Consider a request handler that performs a database query.
+
+If you close the database pool before stopping the HTTP server, active handlers may fail unexpectedly.
+
+The HTTP server should finish its active work first.
+
+Only after application components no longer need the database should the database pool be closed.
+
+---
+
+## 10. Stopping Background Workers
+
+Many backend applications run background workers.
+
+Examples include:
+
+- Sending emails.
+- Processing uploaded files.
+- Generating reports.
+- Updating analytics.
+- Processing queued jobs.
+- Performing scheduled maintenance.
+
+These workers need a controlled shutdown mechanism too.
+
+A common approach is to use contexts and goroutines.
+
+### 10.1 Creating a Cancellable Worker
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"time"
+)
+
+func worker(ctx context.Context) {
+ticker := time.NewTicker(time.Second)
+defer ticker.Stop()
+
+for {
+select {
+case <-ticker.C:
+fmt.Println("Worker processing task")
+
+case <-ctx.Done():
+fmt.Println("Worker stopping")
+return
+}
+}
+}
+
+func main() {
+ctx, cancel := context.WithCancel(
+context.Background(),
+)
+
+go worker(ctx)
+
+time.Sleep(4 * time.Second)
+
+fmt.Println("Requesting worker shutdown")
+
+cancel()
+
+time.Sleep(100 * time.Millisecond)
+
+fmt.Println("Application stopped")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Worker processing task
+Worker processing task
+Worker processing task
+Requesting worker shutdown
+Worker stopping
+Application stopped
+```
+
+The worker listens for cancellation through `ctx.Done()`.
+
+When the main function calls `cancel`, the worker exits its loop.
+
+### 10.2 Waiting for Workers to Finish
+
+Calling `cancel()` requests that workers stop.
+
+It does not guarantee they have actually finished.
+
+Use `sync.WaitGroup` to wait for their completion.
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"sync"
+"time"
+)
+
+func worker(
+ctx context.Context,
+wg *sync.WaitGroup,
+) {
+defer wg.Done()
+
+for {
+select {
+case <-time.After(time.Second):
+fmt.Println("Worker processing")
+
+case <-ctx.Done():
+fmt.Println("Worker stopped")
+return
+}
+}
+}
+
+func main() {
+ctx, cancel := context.WithCancel(
+context.Background(),
+)
+
+var wg sync.WaitGroup
+
+wg.Add(1)
+
+go worker(ctx, &wg)
+
+time.Sleep(3 * time.Second)
+
+fmt.Println("Stopping worker")
+
+cancel()
+
+wg.Wait()
+
+fmt.Println("All workers stopped")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Worker processing
+Worker processing
+Stopping worker
+Worker stopped
+All workers stopped
+```
+
+The `WaitGroup` ensures that the main function does not continue until the worker has returned.
+
+For applications with many workers, maintain a single coordinated worker lifecycle rather than creating unrelated shutdown logic in multiple packages.
+
+---
+
+## 11. Understanding Shutdown Order and Resource Dependencies
+
+A production application may have several interconnected components.
+
+For example:
+
+```text
+HTTP Server
+|
+v
+Application Services
+|
+v
+Database Connection Pool
+|
+v
+PostgreSQL
+```
+
+The HTTP handlers depend on application services, and the services depend on the database.
+
+This means the database must remain available while active handlers are completing.
+
+The same idea applies to background workers.
+
+### 11.1 Recommended Shutdown Sequence
+
+A practical shutdown sequence for a typical Go backend is:
+
+**Step 1: Stop accepting new HTTP requests**
+
+Call `server.Shutdown`.
+
+**Step 2: Wait for active HTTP requests**
+
+Allow handlers to finish within the shutdown deadline.
+
+**Step 3: Stop background workers**
+
+Cancel worker contexts or stop their job consumers.
+
+**Step 4: Wait for worker completion**
+
+Use `sync.WaitGroup` or another lifecycle coordination mechanism.
+
+**Step 5: Close external resources**
+
+Close database pools, message queue connections, Redis clients, and other resources after their users have stopped.
+
+**Step 6: Exit**
+
+Log successful shutdown and return from `main`.
+
+Some systems need a slightly different order. For example, a message consumer might need to stop receiving new messages before HTTP shutdown begins.
+
+The guiding principle is to stop producers of new work before destroying the resources required to finish existing work.
+
+### 11.2 Shutdown Dependencies
+
+| Component | Shutdown Action |
+|---|---|
+| HTTP server | Stop accepting requests and drain active requests |
+| Background workers | Cancel and wait |
+| Message consumers | Stop receiving and finish accepted jobs |
+| Database pool | Close after dependent work finishes |
+| Redis client | Close after dependent work finishes |
+| File resources | Flush and close |
+| Application | Exit after cleanup |
+
+Never close a shared resource while another component still depends on it.
+
+---
+
+## 12. Complete Example: Production-Style Graceful Shutdown
+
+Now combine the concepts into one small Go application.
+
+This example will include:
+
+- An HTTP server.
+- SIGINT and SIGTERM handling.
+- A cancellable background worker.
+- Worker completion tracking.
+- A database-like cleanup resource.
+- A shutdown timeout.
+- Forced HTTP connection closure after timeout.
+
+The example uses only the Go standard library.
+
+The database cleanup function represents a resource that would normally be closed using its actual client's `Close` method.
+
+### 12.1 Project Structure
+
+```text
+graceful-shutdown/
+├── main.go
+└── go.mod
+```
+
+Initialize the project:
+
+```bash
+mkdir graceful-shutdown
+cd graceful-shutdown
+
+go mod init graceful-shutdown
+```
+
+### 12.2 Complete Application
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"errors"
+"fmt"
+"log"
+"net/http"
+"os"
+"os/signal"
+"sync"
+"syscall"
+"time"
+)
+
+func startWorker(
+ctx context.Context,
+wg *sync.WaitGroup,
+) {
+wg.Add(1)
+
+go func() {
+defer wg.Done()
+
+ticker := time.NewTicker(3 * time.Second)
+defer ticker.Stop()
+
+for {
+select {
+case <-ticker.C:
+log.Println("Background worker running")
+
+case <-ctx.Done():
+log.Println("Background worker stopping")
+return
+}
+}
+}()
+}
+
+func closeResources() {
+log.Println("Closing application resources")
+
+// Close database, Redis, and other clients here.
+
+log.Println("Application resources closed")
+}
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health", func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "OK")
+})
+
+mux.HandleFunc("/work", func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+log.Println("Request started")
+
+select {
+case <-time.After(5 * time.Second):
+fmt.Fprintln(w, "Request completed")
+
+case <-r.Context().Done():
+log.Println("Request canceled")
+return
+}
+
+log.Println("Request finished")
+})
+
+server := &http.Server{
+Addr: ":8080",
+Handler: mux,
+ReadHeaderTimeout: 5 * time.Second,
+}
+
+signalCtx, stopSignals := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stopSignals()
+
+workerCtx, cancelWorkers := context.WithCancel(
+context.Background(),
+)
+defer cancelWorkers()
+
+var workerGroup sync.WaitGroup
+
+startWorker(workerCtx, &workerGroup)
+
+serverErrors := make(chan error, 1)
+
+go func() {
+log.Println("HTTP server listening on :8080")
+
+err := server.ListenAndServe()
+
+if !errors.Is(err, http.ErrServerClosed) {
+serverErrors <- err
+return
+}
+
+serverErrors <- nil
+}()
+
+select {
+case <-signalCtx.Done():
+log.Println("Shutdown signal received")
+
+case err := <-serverErrors:
+if err != nil {
+log.Println("HTTP server error:", err)
+
+cancelWorkers()
+workerGroup.Wait()
+closeResources()
+
+os.Exit(1)
+}
+
+return
+}
+
+// Restore default signal handling.
+stopSignals()
+
+shutdownCtx, cancelShutdown := context.WithTimeout(
+context.Background(),
+10*time.Second,
+)
+defer cancelShutdown()
+
+log.Println("Starting graceful shutdown")
+
+// Stop accepting new HTTP requests and drain active ones.
+if err := server.Shutdown(shutdownCtx); err != nil {
+log.Println("HTTP shutdown failed:", err)
+
+if closeErr := server.Close(); closeErr != nil {
+log.Println("HTTP forced close failed:", closeErr)
+}
+}
+
+// Request background workers to stop.
+log.Println("Stopping background workers")
+
+cancelWorkers()
+
+// Wait for workers to finish.
+workerDone := make(chan struct{})
+
+go func() {
+workerGroup.Wait()
+close(workerDone)
+}()
+
+select {
+case <-workerDone:
+log.Println("All background workers stopped")
+
+case <-shutdownCtx.Done():
+log.Println("Worker shutdown deadline exceeded")
+}
+
+// Close resources after dependent work has stopped.
+closeResources()
+
+log.Println("Application shutdown complete")
+}
+```
+
+### 12.3 Running the Application
+
+Run:
+
+```bash
+go run .
+```
+
+Expected initial output:
+
+```text
+HTTP server listening on :8080
+```
+
+The background worker periodically prints:
+
+```text
+Background worker running
+```
+
+Test the health endpoint:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```text
+OK
+```
+
+Test a request that takes several seconds:
+
+```bash
+curl http://localhost:8080/work
+```
+
+Expected response:
+
+```text
+Request completed
+```
+
+### 12.4 Testing Graceful Shutdown
+
+Start the server and send a request to `/work`.
+
+While the request is processing, press Ctrl+C in the server terminal.
+
+Expected shutdown messages include:
+
+```text
+Shutdown signal received
+Starting graceful shutdown
+Stopping background workers
+Background worker stopping
+All background workers stopped
+Closing application resources
+Application resources closed
+Application shutdown complete
+```
+
+The request may finish before the server completes its shutdown.
+
+The precise log order depends on when the signal arrives relative to the active request and worker activity.
+
+### 12.5 Understanding the Complete Example
+
+There are several important details in this implementation.
+
+**Separate contexts**
+
+The application uses different contexts for signal handling, worker cancellation, and shutdown deadlines.
+
+This keeps the responsibilities of each context clear.
+
+**Buffered server error channel**
+
+The HTTP server reports unexpected startup or runtime errors through a buffered channel.
+
+**HTTP request draining**
+
+The application calls `server.Shutdown` before closing resources used by HTTP handlers.
+
+**Worker cancellation**
+
+The worker receives a cancellation signal through `workerCtx.Done()`.
+
+**WaitGroup**
+
+The application waits for background workers to finish before closing dependent resources.
+
+**Shutdown timeout**
+
+The shutdown context limits how long the application waits.
+
+**Second signal behavior**
+
+Calling `stopSignals()` restores default handling, so another termination signal can force the process to exit.
+
+### 12.6 Important Production Improvements
+
+The example demonstrates the shutdown lifecycle, but a production service needs a few additional considerations.
+
+First, the worker wait and resource cleanup should share a carefully managed shutdown deadline. A context timeout does not automatically interrupt an unresponsive worker or resource close operation.
+
+Second, if the HTTP shutdown deadline expires, the application should not assume that all handlers have completed successfully. Forced connection closure can interrupt remaining requests.
+
+Third, the example's server-error branch uses `os.Exit`, which skips deferred functions. A larger application should coordinate server failures through a common shutdown path rather than exiting directly.
+
+Finally, real database and queue clients should be initialized during application startup and closed through their actual lifecycle methods.
+
+---
+
+## 13. Graceful Shutdown in Docker and Kubernetes
+
+Production Go applications are frequently deployed inside containers.
+
+Docker and Kubernetes use termination signals to request that applications stop.
+
+Understanding their behavior helps you choose appropriate shutdown timeouts.
+
+### 13.1 Docker Shutdown
+
+When you stop a running Docker container:
+
+```bash
+docker stop my-go-app
+```
+
+Docker normally sends SIGTERM to the container's main process.
+
+It waits for the configured stop timeout.
+
+If the process has not exited before the timeout expires, Docker sends SIGKILL.
+
+The default stop timeout is generally ten seconds unless configured otherwise.
+
+You can specify a different timeout:
+
+```bash
+docker stop --time 30 my-go-app
+```
+
+This gives the application up to thirty seconds to finish shutting down before Docker forces termination.
+
+### 13.2 Kubernetes Shutdown
+
+Kubernetes also provides a termination period when shutting down a pod.
+
+The normal lifecycle includes:
+
+1. The pod begins termination.
+2. Its readiness state is updated so it should no longer receive new traffic through normal service routing.
+3. Its termination handling begins.
+4. The container receives its termination signal.
+5. The application performs graceful shutdown.
+6. Kubernetes eventually forces termination if the grace period expires.
+
+The default `terminationGracePeriodSeconds` is 30 seconds unless configured otherwise.
+
+Example:
+
+```yaml
+apiVersion: v1
+kind: Pod
+metadata:
+name: go-api
+spec:
+terminationGracePeriodSeconds: 30
+containers:
+- name: api
+image: my-go-app:latest
+ports:
+- containerPort: 8080
+```
+
+Your application's shutdown timeout should fit within the platform's available termination period.
+
+Also account for any pre-stop lifecycle hooks and platform-specific termination behavior.
+
+### 13.3 Choosing the Correct Timeout
+
+Suppose Kubernetes allows thirty seconds for termination.
+
+You might configure:
+
+- HTTP request draining: up to 15 seconds.
+- Worker shutdown: up to 8 seconds.
+- Resource cleanup: up to 3 seconds.
+- Remaining time: safety margin.
+
+The exact values depend on your workload.
+
+Avoid setting your application's timeout equal to the entire platform grace period. The application needs time to exit cleanly before the platform sends SIGKILL.
+
+---
+
+## 14. Common Mistakes
+
+Graceful shutdown is easy to implement incorrectly if you do not understand how Go contexts, goroutines, and HTTP connections interact.
+
+Here are common mistakes to avoid.
+
+### Mistake 1: Using server.Close Instead of server.Shutdown
+
+Bad approach:
+
+```go
+server.Close()
+```
+
+This immediately closes active connections.
+
+Better approach:
+
+```go
+server.Shutdown(ctx)
+```
+
+Use graceful shutdown first and force-close connections only when necessary.
+
+### Mistake 2: Forgetting SIGTERM
+
+Handling only `os.Interrupt` might work when testing locally with Ctrl+C.
+
+However, deployment platforms commonly send SIGTERM.
+
+Register both signals:
+
+```go
+signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+```
+
+### Mistake 3: Using an Unlimited Shutdown Context
+
+Bad approach:
+
+```go
+server.Shutdown(context.Background())
+```
+
+This has no deadline.
+
+An unresponsive request might keep shutdown waiting indefinitely.
+
+Use `context.WithTimeout` to establish a maximum duration.
+
+### Mistake 4: Closing the Database Before Active Requests Finish
+
+If you close the database pool while HTTP handlers are still running, their database operations might fail.
+
+Drain active HTTP requests before closing resources they depend on.
+
+### Mistake 5: Canceling Workers Without Waiting
+
+Calling a cancellation function only requests that workers stop.
+
+It does not prove that they have finished.
+
+Use `sync.WaitGroup` or another completion mechanism to wait for their termination.
+
+### Mistake 6: Assuming SIGKILL Can Be Handled
+
+SIGKILL cannot be intercepted by Go.
+
+No cleanup function can run after the operating system forcefully terminates the process.
+
+Complete graceful shutdown before the deployment deadline.
+
+### Mistake 7: Ignoring ListenAndServe Errors
+
+An HTTP server might fail because its port is already in use or because of another startup problem.
+
+Always monitor the error returned by `ListenAndServe`.
+
+Ignore `http.ErrServerClosed` during normal shutdown, but handle unexpected errors.
+
+### Mistake 8: Forgetting Background Goroutines
+
+Stopping the HTTP server does not automatically stop goroutines created by your application.
+
+Workers, consumers, and scheduled tasks need their own cancellation and completion mechanisms.
+
+### Mistake 9: Assuming Shutdown Stops WebSockets Automatically
+
+Hijacked connections, including WebSocket connections, are not managed by `http.Server.Shutdown` in the same way as ordinary HTTP connections.
+
+Maintain a registry of active connections and provide a separate shutdown mechanism for them.
+
+### Mistake 10: Calling os.Exit During Normal Cleanup
+
+`os.Exit` immediately terminates the process without executing deferred functions.
+
+Avoid using it as the normal way to finish graceful shutdown.
+
+Prefer returning from `main` after cleanup has completed.
+
+---
+
+## 15. Practice Exercises
+
+Use these exercises to test your understanding of graceful shutdown.
+
+### Exercise 1: Signal Handler
+
+Create a Go application that listens for SIGINT and SIGTERM.
+
+Requirements:
+
+- Use `signal.NotifyContext`.
+- Print a startup message.
+- Wait for a shutdown signal.
+- Print a shutdown message.
+- Call the returned stop function.
+
+Example output:
+
+```text
+Application started
+Waiting for shutdown signal...
+Shutdown signal received
+Application stopped
+```
+
+### Exercise 2: Graceful HTTP Server
+
+Build a small HTTP server that supports graceful shutdown.
+
+Requirements:
+
+- Listen on port `8080`.
+- Create a `/health` endpoint.
+- Create a `/slow` endpoint that takes five seconds.
+- Handle SIGINT and SIGTERM.
+- Use `http.Server.Shutdown`.
+- Set a ten-second shutdown timeout.
+- Force-close remaining connections if graceful shutdown fails.
+
+Test the application by starting a slow request and sending Ctrl+C while it is running.
+
+### Exercise 3: Worker and Resource Cleanup
+
+Create an application with a background worker and a simulated database resource.
+
+Requirements:
+
+- Start a background worker using a goroutine.
+- Use a cancellable context.
+- Use `sync.WaitGroup` to track the worker.
+- Receive SIGINT or SIGTERM.
+- Stop the worker after the shutdown signal.
+- Wait for the worker to finish.
+- Close the simulated database resource.
+- Print a final shutdown message.
+
+Expected shutdown order:
+
+```text
+Shutdown signal received
+Stopping worker
+Worker stopped
+Closing database
+Database closed
+Application stopped
+```
+
+---
+
+### Solutions
+
+Try completing the exercises independently before reviewing these implementations.
+
+### Solution 1: Signal Handler
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"os"
+"os/signal"
+"syscall"
+)
+
+func main() {
+ctx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stop()
+
+fmt.Println("Application started")
+fmt.Println("Waiting for shutdown signal...")
+
+<-ctx.Done()
+
+stop()
+
+fmt.Println("Shutdown signal received")
+fmt.Println("Application stopped")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Press Ctrl+C.
+
+Expected output:
+
+```text
+Application started
+Waiting for shutdown signal...
+Shutdown signal received
+Application stopped
+```
+
+The context is canceled when either registered signal arrives.
+
+### Solution 2: Graceful HTTP Server
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"log"
+"net/http"
+"os"
+"os/signal"
+"syscall"
+"time"
+)
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health", func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+fmt.Fprintln(w, "OK")
+})
+
+mux.HandleFunc("/slow", func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+time.Sleep(5 * time.Second)
+fmt.Fprintln(w, "Request completed")
+})
+
+server := &http.Server{
+Addr: ":8080",
+Handler: mux,
+}
+
+ctx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stop()
+
+serverErrors := make(chan error, 1)
+
+go func() {
+err := server.ListenAndServe()
+
+if err != nil && err != http.ErrServerClosed {
+serverErrors <- err
+return
+}
+
+serverErrors <- nil
+}()
+
+select {
+case <-ctx.Done():
+log.Println("Shutdown signal received")
+
+case err := <-serverErrors:
+if err != nil {
+log.Fatal(err)
+}
+
+return
+}
+
+stop()
+
+shutdownCtx, cancel := context.WithTimeout(
+context.Background(),
+10*time.Second,
+)
+defer cancel()
+
+if err := server.Shutdown(shutdownCtx); err != nil {
+log.Println("Graceful shutdown failed:", err)
+server.Close()
+}
+
+log.Println("Application stopped")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```text
+OK
+```
+
+The `/slow` endpoint allows you to test how active requests behave during shutdown.
+
+### Solution 3: Worker and Resource Cleanup
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"os"
+"os/signal"
+"sync"
+"syscall"
+"time"
+)
+
+func startWorker(
+ctx context.Context,
+wg *sync.WaitGroup,
+) {
+wg.Add(1)
+
+go func() {
+defer wg.Done()
+
+for {
+select {
+case <-time.After(time.Second):
+fmt.Println("Worker processing")
+
+case <-ctx.Done():
+fmt.Println("Worker stopped")
+return
+}
+}
+}()
+}
+
+func closeDatabase() {
+fmt.Println("Closing database")
+fmt.Println("Database closed")
+}
+
+func main() {
+signalCtx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stop()
+
+workerCtx, cancelWorker := context.WithCancel(
+context.Background(),
+)
+defer cancelWorker()
+
+var wg sync.WaitGroup
+
+startWorker(workerCtx, &wg)
+
+<-signalCtx.Done()
+
+stop()
+
+fmt.Println("Shutdown signal received")
+fmt.Println("Stopping worker")
+
+cancelWorker()
+
+wg.Wait()
+
+closeDatabase()
+
+fmt.Println("Application stopped")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Press Ctrl+C to initiate shutdown.
+
+Expected output includes:
+
+```text
+Shutdown signal received
+Stopping worker
+Worker stopped
+Closing database
+Database closed
+Application stopped
+```
+
+The `WaitGroup` ensures the worker has finished before the database cleanup begins.
+
+---
+
+## Summary
+
+Graceful shutdown is an essential production practice that allows Go applications to stop safely without unnecessarily interrupting active operations.
+
+In this lesson, you learned:
+
+- **Graceful shutdown:** Stops an application in a controlled manner while allowing active work to finish.
+- **SIGINT:** Commonly generated when a user presses Ctrl+C.
+- **SIGTERM:** Commonly sent by deployment platforms to request application termination.
+- **SIGKILL:** Immediately terminates a process and cannot be handled by Go.
+- **signal.NotifyContext:** Creates a context that is canceled when configured operating system signals arrive.
+- **http.Server.Shutdown:** Stops accepting new connections and waits for active HTTP connections to become idle.
+- **http.Server.Close:** Immediately closes active connections and listeners.
+- **In-flight requests:** Requests that have started processing and need time to complete.
+- **Context timeouts:** Prevent shutdown from waiting indefinitely.
+- **Second signal handling:** Allows another termination signal to force the application to stop.
+- **Database cleanup:** Closes database connections after dependent application work has finished.
+- **Background workers:** Use context cancellation and `sync.WaitGroup` to coordinate worker shutdown.
+- **Resource dependencies:** Stop components in an order that allows existing work to finish safely.
+- **Docker and Kubernetes:** Provide termination deadlines that your application's shutdown timeout must respect.
+
+The most important principle is to stop accepting new work first, allow existing work to finish within a reasonable deadline, stop background workers, and close shared resources only after their dependent components have stopped.

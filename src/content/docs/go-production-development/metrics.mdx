@@ -1,38 +1,2008 @@
 ---
 title: "Metrics"
-description: "Learn about metrics in Go."
 order: 5
 section: "Go - Production Development"
-slug: "metrics"
+description: "Learn to measure Go application performance and reliability using counters, gauges, histograms, Prometheus, and HTTP instrumentation."
 ---
 
-Metrics is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine managing a busy restaurant. You want to know how many customers arrive, how many orders are completed, how many are delayed, and how long customers wait. Reading individual customer complaints may help you understand specific problems, but it will not tell you whether the restaurant is getting slower every day.
 
-## Overview
+A backend application has the same challenge. Logs describe individual events, while metrics summarize application behavior over time. Metrics help you answer questions such as how many requests your server handles, how many fail, how long they take, and whether the application is running out of resources.
 
-Metrics fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In this lesson, you will learn the main metric types, apply the RED method to HTTP services, use the Prometheus client library, expose a `/metrics` endpoint, monitor Go runtime behavior, and instrument a complete HTTP application.
 
-## Key Concepts
+---
 
-- Understand the core idea behind metrics.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Are Application Metrics?
 
-## Example
+Application metrics are numerical measurements collected over time to describe the health, performance, and behavior of an application.
+
+Examples include:
+
+- Total HTTP requests received.
+- Number of failed database operations.
+- Current number of active connections.
+- Request processing duration.
+- Memory currently used by the application.
+- Number of background jobs waiting in a queue.
+
+Unlike logs, metrics usually focus on measurements rather than individual events.
+
+### 1.1 Logs vs Metrics
+
+Logs and metrics are both important parts of observability, but they answer different questions.
+
+| Logs | Metrics |
+|---|---|
+| Describe individual events | Summarize measurements |
+| Often contain detailed context | Usually contain numerical values |
+| Useful for investigating a specific failure | Useful for detecting trends and abnormal behavior |
+| Can be large and detailed | Usually compact and aggregated |
+| Example: one request failed | Example: 5% of requests failed |
+
+For example, a log might record that a particular request failed because a database connection timed out. A metric might show that database failures increased significantly during the last five minutes.
+
+You often use metrics to identify that a problem exists and logs to investigate what caused it.
+
+### 1.2 Why Production Applications Need Metrics
+
+A backend can appear healthy while quietly becoming slower or less reliable.
+
+For example:
+
+- Requests may take longer because a database is overloaded.
+- Memory usage may increase continuously.
+- A background queue may grow faster than workers can process it.
+- A third-party service may begin returning errors.
+- Traffic may suddenly increase beyond normal capacity.
+
+Without measurements, developers may discover these problems only after users report them.
+
+Metrics provide continuous visibility into application behavior. They can also power dashboards, alerts, capacity planning, and performance investigations.
+
+### 1.3 Metrics Are Time-Series Data
+
+Most monitoring systems store metrics as time-series data.
+
+A time series is a sequence of measurements associated with a metric and its identifying attributes.
+
+For example:
+
+```text
+http_requests_total{method="GET",status="200"} 1250
+http_requests_total{method="POST",status="201"} 430
+http_requests_total{method="GET",status="500"} 12
+```
+
+Each series represents a measurement with a particular set of labels.
+
+As time passes, the monitoring system collects new values and stores them. You can then inspect how the values change.
+
+---
+
+## 2. Understanding the Three Main Metric Types
+
+Prometheus provides several metric types. Three of the most commonly used are counters, gauges, and histograms.
+
+Choosing the correct type is important because each type represents a different kind of measurement.
+
+### 2.1 Counter
+
+A counter is a cumulative value that increases over time or resets when the application restarts.
+
+It is useful for measuring events that happen repeatedly.
+
+Examples include:
+
+- Total HTTP requests.
+- Total failed payments.
+- Total messages processed.
+- Total database query errors.
+- Total completed background jobs.
+
+A counter should not decrease during normal operation.
+
+Example:
+
+```text
+http_requests_total 100
+http_requests_total 101
+http_requests_total 102
+http_requests_total 103
+```
+
+If the application restarts, the in-memory counter may return to zero. Prometheus understands counter resets when calculating rates.
+
+A counter answers questions such as how many events occurred over a period.
+
+### 2.2 Gauge
+
+A gauge represents a value that can increase or decrease.
+
+It is useful for measuring something that exists at a particular moment.
+
+Examples include:
+
+- Current active HTTP requests.
+- Current database connections.
+- Queue size.
+- Current memory usage.
+- Number of active workers.
+
+Example:
+
+```text
+active_requests 4
+active_requests 7
+active_requests 3
+active_requests 0
+```
+
+Unlike a counter, a gauge can decrease.
+
+A gauge answers questions such as how much of a resource is currently being used.
+
+### 2.3 Histogram
+
+A histogram measures the distribution of observed values by counting observations in configurable buckets.
+
+It is especially useful for measuring request durations, database query times, and job processing times.
+
+For example, a histogram might track how long HTTP requests take:
+
+```text
+request_duration_seconds_bucket{le="0.1"} 80
+request_duration_seconds_bucket{le="0.5"} 150
+request_duration_seconds_bucket{le="1"} 190
+request_duration_seconds_bucket{le="+Inf"} 200
+request_duration_seconds_sum 65
+request_duration_seconds_count 200
+```
+
+These values indicate that 200 requests were observed, their total duration was 65 seconds, and 80 completed within 0.1 seconds.
+
+Histogram buckets are cumulative. The bucket for 0.5 seconds includes observations that also fit inside the 0.1-second bucket.
+
+Histograms help answer questions such as how many requests completed within a particular duration and what the latency distribution looks like.
+
+### 2.4 Comparing Metric Types
+
+| Metric type | Can decrease? | Common purpose |
+|---|---|---|
+| Counter | No, except reset | Count events |
+| Gauge | Yes | Measure current state |
+| Histogram | Observations accumulate | Measure distributions |
+
+A useful way to remember them:
+
+- Counter: How many events happened?
+- Gauge: What is the current value?
+- Histogram: How are observed values distributed?
+
+Do not use a counter to represent active connections or a gauge to represent total requests. Select the type that matches the behavior of the measurement.
+
+---
+
+## 3. Understanding the RED Method
+
+The RED method is a practical framework for monitoring request-driven services.
+
+RED stands for:
+
+- Rate.
+- Errors.
+- Duration.
+
+These three measurements provide a useful overview of an HTTP service's behavior.
+
+### 3.1 Rate
+
+Rate describes how many requests a service receives or processes over a period.
+
+For example:
+
+```text
+HTTP requests: 250 requests per second
+```
+
+A sudden increase may indicate a traffic spike. A sudden decrease may indicate an outage, a routing problem, or a change in demand.
+
+A request counter is commonly used to calculate request rate.
+
+### 3.2 Errors
+
+Errors measure the number or proportion of requests that fail.
+
+For example:
+
+```text
+Total requests: 10,000
+Failed requests: 250
+Error ratio: 2.5%
+```
+
+A high error ratio may indicate:
+
+- Application bugs.
+- Database failures.
+- External dependency problems.
+- Invalid server configuration.
+- Resource exhaustion.
+
+Define clearly what counts as an error for your service. A client validation failure is not necessarily the same as an internal server failure.
+
+### 3.3 Duration
+
+Duration measures how long requests take to complete.
+
+For example:
+
+```text
+Average request duration: 120ms
+```
+
+An average alone can hide slow requests. Imagine that most requests finish quickly while a small number take several seconds.
+
+Histograms allow you to inspect latency distributions and calculate percentiles such as the 95th percentile.
+
+The 95th percentile, often written as p95, represents a latency threshold at or below which approximately 95% of observations fall.
+
+### 3.4 Applying RED to an HTTP API
+
+A typical API might expose these metrics:
+
+```text
+http_requests_total
+http_request_errors_total
+http_request_duration_seconds
+```
+
+Together, they help answer:
+
+- Is the service receiving traffic?
+- Are requests failing?
+- Are requests becoming slower?
+
+The RED method is a starting point rather than a complete monitoring strategy. You may also need database, queue, runtime, and infrastructure metrics.
+
+---
+
+## 4. Prometheus and the Go Client Library
+
+Prometheus is an open-source monitoring and alerting system.
+
+It collects metrics from applications, stores them as time-series data, and provides a query language called PromQL.
+
+Go does not include a built-in Prometheus client in its standard library. You need the official Prometheus Go client library to instrument an application and expose Prometheus-compatible metrics.
+
+**External package**
+
+**Prometheus Go client library:** `github.com/prometheus/client_golang`
+
+### 4.1 Install the Library
+
+Create a Go module:
+
+```bash
+mkdir metrics-demo
+cd metrics-demo
+
+go mod init metrics-demo
+```
+
+Install the Prometheus client:
+
+```bash
+go get github.com/prometheus/client_golang/prometheus
+go get github.com/prometheus/client_golang/prometheus/promhttp
+```
+
+The first package provides metric types and registration. The second provides HTTP handlers for exposing metrics.
+
+These are external packages, not part of the Go standard library.
+
+### 4.2 How Prometheus Collection Works
+
+Prometheus commonly uses a pull-based collection model.
+
+The general flow is:
+
+1. Your Go application records measurements.
+2. The application exposes a `/metrics` HTTP endpoint.
+3. Prometheus periodically sends HTTP requests to that endpoint.
+4. The application returns the current metric values.
+5. Prometheus stores the collected samples.
+6. You query and visualize the measurements.
+
+Your application does not normally need to send every measurement directly to Prometheus.
+
+The application exposes metrics, and Prometheus collects them.
+
+### 4.3 Understand Metric Registration
+
+A metric must be registered with a Prometheus registry before it can be exposed.
+
+The client provides a default registry, but you can also create a custom registry.
+
+A custom registry is useful because it makes application configuration more explicit and allows you to control which collectors are exposed.
+
+---
+
+## 5. Creating a Counter
+
+Let's create a counter that measures the total number of HTTP requests.
+
+Create `main.go`:
 
 ```go
 package main
 
-import "fmt"
+import (
+"net/http"
+
+"github.com/prometheus/client_golang/prometheus"
+"github.com/prometheus/client_golang/prometheus/promhttp"
+)
 
 func main() {
-	fmt.Println("Hello from Metrics")
+requestCounter := prometheus.NewCounter(
+prometheus.CounterOpts{
+Name: "http_requests_total",
+Help: "Total number of HTTP requests.",
+},
+)
+
+prometheus.MustRegister(requestCounter)
+
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"/",
+func(
+writer http.ResponseWriter,
+request *http.Request,
+) {
+requestCounter.Inc()
+
+writer.Write([]byte("Hello from Go"))
+},
+)
+
+mux.Handle(
+"/metrics",
+promhttp.Handler(),
+)
+
+http.ListenAndServe(":8080", mux)
 }
 ```
 
-## Next Steps
+### 5.1 Understand the Counter
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying metrics to a small project.
+Create the counter with `prometheus.NewCounter`.
+
+```go
+requestCounter := prometheus.NewCounter(
+prometheus.CounterOpts{
+Name: "http_requests_total",
+Help: "Total number of HTTP requests.",
+},
+)
+```
+
+The `Name` identifies the metric, while `Help` describes what it measures.
+
+Register it:
+
+```go
+prometheus.MustRegister(requestCounter)
+```
+
+This adds the counter to the default Prometheus registry.
+
+Increase it whenever a request is received:
+
+```go
+requestCounter.Inc()
+```
+
+The `Inc` method increases the counter by one.
+
+You can also increase it by a specific non-negative amount:
+
+```go
+requestCounter.Add(5)
+```
+
+### 5.2 Run the Application
+
+Run:
+
+```bash
+go run .
+```
+
+Send a request:
+
+```bash
+curl http://localhost:8080/
+```
+
+Expected response:
+
+```text
+Hello from Go
+```
+
+Inspect the metrics:
+
+```bash
+curl http://localhost:8080/metrics
+```
+
+You should find an entry similar to:
+
+```text
+# HELP http_requests_total Total number of HTTP requests.
+# TYPE http_requests_total counter
+http_requests_total 1
+```
+
+The value increases as more requests reach the handler.
+
+The metrics endpoint also contains other registered metrics, depending on the registry and client configuration.
+
+---
+
+## 6. Creating a Gauge
+
+Now measure the number of requests currently being processed.
+
+A gauge is appropriate because the value increases when a request starts and decreases when it finishes.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+"net/http"
+"time"
+
+"github.com/prometheus/client_golang/prometheus"
+"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+func main() {
+activeRequests := prometheus.NewGauge(
+prometheus.GaugeOpts{
+Name: "http_active_requests",
+Help: "Number of HTTP requests currently being processed.",
+},
+)
+
+prometheus.MustRegister(activeRequests)
+
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"/work",
+func(
+writer http.ResponseWriter,
+request *http.Request,
+) {
+activeRequests.Inc()
+
+defer activeRequests.Dec()
+
+time.Sleep(2 * time.Second)
+
+writer.Write([]byte("Work completed"))
+},
+)
+
+mux.Handle(
+"/metrics",
+promhttp.Handler(),
+)
+
+http.ListenAndServe(":8080", mux)
+}
+```
+
+### 6.1 Understand Gauge Operations
+
+A gauge supports operations such as:
+
+```go
+activeRequests.Inc()
+activeRequests.Dec()
+activeRequests.Set(10)
+activeRequests.Add(3)
+activeRequests.Sub(2)
+```
+
+The operations change the current value.
+
+In the HTTP example, `Inc` runs when processing starts. `Dec` runs when the handler returns.
+
+Using `defer` ensures that the decrement happens when the handler exits normally, including when it returns early.
+
+### 6.2 Test the Gauge
+
+Start the server:
+
+```bash
+go run .
+```
+
+In one terminal:
+
+```bash
+curl http://localhost:8080/work
+```
+
+While the request is sleeping, inspect the metrics from another terminal:
+
+```bash
+curl http://localhost:8080/metrics
+```
+
+You may see:
+
+```text
+# HELP http_active_requests Number of HTTP requests currently being processed.
+# TYPE http_active_requests gauge
+http_active_requests 1
+```
+
+After the request finishes, the value should return to zero.
+
+Because the request lasts only two seconds, you need to inspect the endpoint while the request is still being processed.
+
+---
+
+## 7. Creating a Histogram
+
+A histogram is useful when you need to understand how long operations take.
+
+Let's measure HTTP handler duration in seconds.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+"net/http"
+"time"
+
+"github.com/prometheus/client_golang/prometheus"
+"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+func main() {
+requestDuration := prometheus.NewHistogram(
+prometheus.HistogramOpts{
+Name: "http_request_duration_seconds",
+Help: "Duration of HTTP requests in seconds.",
+Buckets: []float64{
+0.1,
+0.25,
+0.5,
+1,
+2.5,
+5,
+},
+},
+)
+
+prometheus.MustRegister(requestDuration)
+
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"/work",
+func(
+writer http.ResponseWriter,
+request *http.Request,
+) {
+start := time.Now()
+
+time.Sleep(300 * time.Millisecond)
+
+requestDuration.Observe(
+time.Since(start).Seconds(),
+)
+
+writer.Write([]byte("Completed"))
+},
+)
+
+mux.Handle(
+"/metrics",
+promhttp.Handler(),
+)
+
+http.ListenAndServe(":8080", mux)
+}
+```
+
+### 7.1 Understand Observe
+
+The `Observe` method records one measurement.
+
+```go
+requestDuration.Observe(
+time.Since(start).Seconds(),
+)
+```
+
+`time.Since(start)` returns a duration. Calling `Seconds()` converts it to a floating-point number representing seconds.
+
+Prometheus metric names commonly include the unit. For example, use `_seconds` for durations and `_bytes` for byte measurements.
+
+### 7.2 Understand Histogram Buckets
+
+The configured buckets define thresholds for observations.
+
+```go
+Buckets: []float64{
+0.1,
+0.25,
+0.5,
+1,
+2.5,
+5,
+},
+```
+
+These thresholds represent 100 milliseconds, 250 milliseconds, 500 milliseconds, one second, 2.5 seconds, and five seconds.
+
+Prometheus automatically includes an infinite upper bucket.
+
+For example, after collecting 100 observations, the histogram may expose:
+
+```text
+http_request_duration_seconds_bucket{le="0.1"} 0
+http_request_duration_seconds_bucket{le="0.25"} 0
+http_request_duration_seconds_bucket{le="0.5"} 100
+http_request_duration_seconds_bucket{le="1"} 100
+http_request_duration_seconds_bucket{le="2.5"} 100
+http_request_duration_seconds_bucket{le="5"} 100
+http_request_duration_seconds_bucket{le="+Inf"} 100
+http_request_duration_seconds_sum 30
+http_request_duration_seconds_count 100
+```
+
+The values are illustrative. The bucket counts are cumulative, so the 0.5-second bucket includes observations that also fit inside smaller buckets.
+
+### 7.3 Choosing Buckets
+
+Buckets should reflect the performance characteristics and service objectives of the operation being measured.
+
+For an API expected to respond within a few hundred milliseconds, useful buckets might be:
+
+```go
+Buckets: []float64{
+0.05,
+0.1,
+0.2,
+0.3,
+0.5,
+1,
+2,
+}
+```
+
+For a long-running background job, these thresholds would probably be too small.
+
+Choose buckets that make meaningful latency thresholds visible. Do not add dozens of arbitrary buckets without a reason.
+
+---
+
+## 8. Understanding Prometheus Labels
+
+Labels add dimensions to metrics.
+
+For example, a request counter without labels tells you the total number of requests. A counter with method and status labels lets you distinguish request categories.
+
+Example:
+
+```text
+http_requests_total{method="GET",status="200"} 120
+http_requests_total{method="POST",status="201"} 45
+http_requests_total{method="GET",status="500"} 3
+```
+
+All these series belong to the same metric family but represent different label combinations.
+
+### 8.1 Create a Counter With Labels
+
+Use `prometheus.NewCounterVec` when a counter needs labels.
+
+```go
+requestCounter := prometheus.NewCounterVec(
+prometheus.CounterOpts{
+Name: "http_requests_total",
+Help: "Total HTTP requests by method and status.",
+},
+[]string{
+"method",
+"status",
+},
+)
+```
+
+The label names are declared when creating the metric.
+
+Record a request:
+
+```go
+requestCounter.WithLabelValues(
+"GET",
+"200",
+).Inc()
+```
+
+The values must appear in the same order as the label names.
+
+This creates or retrieves the series with `method="GET"` and `status="200"`.
+
+### 8.2 Use Named Labels
+
+For readability, you can use `With`:
+
+```go
+requestCounter.With(
+prometheus.Labels{
+"method": "GET",
+"status": "200",
+},
+).Inc()
+```
+
+This makes the relationship between names and values explicit.
+
+It is particularly useful when a metric has several labels.
+
+### 8.3 Avoid High Cardinality
+
+Cardinality describes the number of unique time series created by metric labels.
+
+Every unique combination of label values creates another series.
+
+For example, these labels are usually manageable:
+
+```text
+method="GET"
+method="POST"
+status="200"
+status="404"
+status="500"
+```
+
+However, a label containing a unique request ID can create a new time series for every request.
+
+Avoid labels such as:
+
+- Request IDs.
+- User IDs.
+- Email addresses.
+- Full URLs containing dynamic identifiers.
+- Raw search queries.
+- Arbitrary error messages.
+- Session identifiers.
+
+These values can create enormous numbers of time series and increase memory, storage, and query costs.
+
+### 8.4 Use Route Templates Instead of Raw Paths
+
+Consider these request paths:
+
+```text
+/users/101
+/users/102
+/users/103
+```
+
+If you use the raw path as a label, each user ID can create a different time series.
+
+Prefer a route template:
+
+```text
+/users/{id}
+```
+
+A metric can then use a stable label such as:
+
+```text
+route="/users/{id}"
+```
+
+In real applications, obtain the route pattern from the router when possible instead of trying to reconstruct it from arbitrary request paths.
+
+### 8.5 Keep Label Values Bounded
+
+Good label values come from small, predictable sets.
+
+For example:
+
+| Label | Reasonable values |
+|---|---|
+| method | GET, POST, PUT, DELETE |
+| status_class | 2xx, 3xx, 4xx, 5xx |
+| environment | development, staging, production |
+| operation | create_order, update_order, list_users |
+
+A useful rule is to ask whether the number of possible values is limited and predictable.
+
+If a label can contain almost any string, it probably does not belong in a metric.
+
+---
+
+## 9. Metric Naming Conventions
+
+Good metric names make dashboards and PromQL queries easier to understand.
+
+Prometheus metric names commonly follow a pattern:
+
+```text
+application_component_measurement_unit
+```
+
+Examples:
+
+```text
+http_requests_total
+http_request_duration_seconds
+database_connections_active
+process_memory_bytes
+background_jobs_total
+```
+
+### 9.1 Use Clear Names
+
+A metric should explain what it measures without requiring someone to inspect the source code.
+
+Avoid names such as:
+
+```text
+requests
+time
+value
+count
+```
+
+Prefer:
+
+```text
+http_requests_total
+http_request_duration_seconds
+```
+
+### 9.2 Include Units
+
+Use unit suffixes for measurements.
+
+Examples:
+
+- `_seconds` for time durations.
+- `_bytes` for memory or data sizes.
+- `_total` for cumulative counters.
+
+For example:
+
+```text
+database_query_duration_seconds
+process_resident_memory_bytes
+payments_processed_total
+```
+
+Use seconds as the unit for duration metrics rather than mixing milliseconds and seconds under ambiguous names.
+
+### 9.3 Do Not Encode Labels in Metric Names
+
+Avoid creating separate metric names for every method or status.
+
+For example, do not create:
+
+```text
+http_get_requests_total
+http_post_requests_total
+http_200_requests_total
+http_500_requests_total
+```
+
+Prefer one metric with labels:
+
+```text
+http_requests_total{method="GET",status="200"}
+```
+
+This produces a consistent metric family and makes aggregation easier.
+
+---
+
+## 10. Exposing the /metrics Endpoint
+
+Prometheus needs an HTTP endpoint from which it can collect measurements.
+
+The official client provides `promhttp.Handler()`.
+
+```go
+http.Handle(
+"/metrics",
+promhttp.Handler(),
+)
+```
+
+This handler gathers metrics from the default Prometheus registry and returns them in a format Prometheus can understand.
+
+### 10.1 Use a Custom Registry
+
+For larger applications, a custom registry can make metric collection more predictable.
+
+```go
+registry := prometheus.NewRegistry()
+
+registry.MustRegister(
+requestCounter,
+)
+```
+
+Expose the registry:
+
+```go
+metricsHandler := promhttp.HandlerFor(
+registry,
+promhttp.HandlerOpts{},
+)
+```
+
+Then register the endpoint:
+
+```go
+mux.Handle(
+"/metrics",
+metricsHandler,
+)
+```
+
+A custom registry exposes only the collectors you register with it. You can explicitly add Go runtime and process collectors when needed.
+
+### 10.2 Why Separate Metrics From Application Routes?
+
+The metrics endpoint is normally used by monitoring infrastructure rather than ordinary users.
+
+It is often useful to keep it separate from public application endpoints.
+
+For example:
+
+```text
+Application server:
+/health
+/users
+/orders
+
+Metrics server:
+/metrics
+```
+
+A separate listener allows you to apply different network access rules to metrics collection.
+
+If you expose `/metrics` on the public application server, make sure it is protected appropriately. Metric output can reveal internal architecture, traffic patterns, and operational information.
+
+### 10.3 Metrics Endpoint Is Not a Dashboard
+
+The `/metrics` endpoint exposes measurements, not charts or dashboards.
+
+Prometheus collects those measurements. A visualization system such as Grafana can then display graphs, dashboards, and alerts using the collected data.
+
+---
+
+## 11. Adding Go Runtime Metrics
+
+Your application is not the only thing worth monitoring. The Go runtime manages goroutines, memory, garbage collection, and other resources that affect application performance.
+
+The Prometheus Go client provides collectors that expose useful Go runtime and process metrics.
+
+### 11.1 Register the Go Collector
+
+With the default registry, register the runtime collector:
+
+```go
+prometheus.MustRegister(
+prometheus.NewGoCollector(),
+)
+```
+
+With a custom registry:
+
+```go
+registry := prometheus.NewRegistry()
+
+registry.MustRegister(
+prometheus.NewGoCollector(),
+)
+```
+
+The collector exposes measurements about the Go runtime.
+
+Depending on the client library version, runtime metrics can include:
+
+- Goroutine counts.
+- Garbage collection activity.
+- Heap memory statistics.
+- Stack memory statistics.
+- Runtime memory allocation information.
+- Go runtime scheduling information.
+
+These measurements help diagnose resource usage and runtime behavior.
+
+### 11.2 Monitor Goroutines
+
+A goroutine is a lightweight execution unit managed by the Go runtime.
+
+A large or continuously increasing goroutine count may indicate:
+
+- Workloads creating too many concurrent tasks.
+- Goroutines waiting indefinitely.
+- Missing cancellation.
+- Blocked channels.
+- Unbounded background processing.
+
+A high goroutine count is not automatically a problem. Investigate its trend and relationship to traffic, memory usage, and application behavior.
+
+### 11.3 Monitor Memory
+
+The runtime exposes memory-related measurements such as allocated heap memory and total allocation activity.
+
+Memory metrics can help you identify:
+
+- Unexpected memory growth.
+- Excessive allocation.
+- Garbage collection pressure.
+- Memory usage changes after deployment.
+
+Remember that allocated heap memory, heap objects, and process resident memory represent different measurements. Do not treat them as interchangeable.
+
+### 11.4 Register the Process Collector
+
+The official Prometheus Go client also provides a process collector on supported platforms.
+
+With the default registry, it can be registered using:
+
+```go
+prometheus.MustRegister(
+prometheus.NewProcessCollector(
+prometheus.ProcessCollectorOpts{},
+),
+)
+```
+
+It can expose process-level measurements such as CPU time and resident memory where supported.
+
+Use the Go runtime collector for Go-specific behavior and the process collector for operating-system process information.
+
+### 11.5 Avoid Duplicating Collectors
+
+A custom registry should register each collector only once.
+
+If you register the same collector twice, Prometheus may reject the registration because it would produce duplicate metric descriptions or identities.
+
+Keep collector registration in one central initialization function.
+
+---
+
+## 12. Connecting Prometheus to Your Application
+
+Exposing metrics is only one part of monitoring. Prometheus must also know where your application is running and how frequently to collect metrics.
+
+### 12.1 Install Prometheus
+
+Download and install Prometheus using the official installation instructions for your operating system.
+
+For local development, you can run Prometheus with a configuration file that points to your Go application's metrics endpoint.
+
+The Prometheus server and the Go application are separate processes.
+
+### 12.2 Create a Prometheus Configuration
+
+Create `prometheus.yml`:
+
+```yaml
+global:
+scrape_interval: 15s
+
+scrape_configs:
+- job_name: "go-api"
+static_configs:
+- targets:
+- "localhost:8080"
+```
+
+This configuration tells Prometheus to collect metrics from the Go application every 15 seconds.
+
+The target address must be reachable from the Prometheus process. If Prometheus runs inside a container, `localhost` refers to that container rather than your host machine.
+
+### 12.3 Start Prometheus
+
+Run Prometheus with the configuration:
+
+```bash
+prometheus --config.file=prometheus.yml
+```
+
+The default Prometheus web interface is available at:
+
+```text
+http://localhost:9090
+```
+
+Open the Prometheus interface and query:
+
+```promql
+http_requests_total
+```
+
+Prometheus should return the request counter if your application registered and exposed it.
+
+### 12.4 Understand the Scrape Interval
+
+The `scrape_interval` controls how frequently Prometheus collects metrics.
+
+For example:
+
+```yaml
+global:
+scrape_interval: 15s
+```
+
+A shorter interval provides more frequent observations but increases collection and storage overhead.
+
+A longer interval reduces collection frequency but may miss short-lived changes.
+
+Choose an interval based on the application's requirements and monitoring infrastructure.
+
+---
+
+## 13. Querying Metrics With PromQL
+
+Prometheus includes PromQL, a query language for selecting, aggregating, and calculating values from time-series data.
+
+You do not need to master PromQL to instrument a Go application, but understanding a few basic queries makes metrics more useful.
+
+### 13.1 Query a Counter
+
+To inspect a request counter:
+
+```promql
+http_requests_total
+```
+
+This returns the current collected series for that metric.
+
+### 13.2 Calculate Request Rate
+
+A counter records a cumulative value. To calculate how quickly it increases, use `rate`.
+
+```promql
+rate(http_requests_total[5m])
+```
+
+This estimates the average per-second increase over the last five minutes.
+
+The `rate` function handles counter resets, making it more suitable than simply subtracting two counter values.
+
+### 13.3 Calculate Error Rate
+
+If your counter includes a `status` label, you can calculate the rate of server errors:
+
+```promql
+sum(rate(http_requests_total{status=~"5.."}[5m]))
+```
+
+This query selects status values matching the regular expression `5..` and calculates the total rate across matching series.
+
+To calculate the proportion of server errors among all requests:
+
+```promql
+sum(rate(http_requests_total{status=~"5.."}[5m]))
+/
+sum(rate(http_requests_total[5m]))
+```
+
+This query assumes that the counter records every relevant request and that the denominator is not zero.
+
+### 13.4 Calculate Request Latency
+
+A histogram provides a count and cumulative buckets.
+
+You can calculate an approximate p95 latency using:
+
+```promql
+histogram_quantile(
+0.95,
+sum by (le) (
+rate(http_request_duration_seconds_bucket[5m])
+)
+)
+```
+
+This estimates the 95th percentile request duration across the selected series.
+
+The result is in seconds because the original metric uses seconds.
+
+### 13.5 Calculate Average Duration
+
+A histogram also exposes the sum and count of observations.
+
+You can calculate average request duration with:
+
+```promql
+sum(rate(http_request_duration_seconds_sum[5m]))
+/
+sum(rate(http_request_duration_seconds_count[5m]))
+```
+
+This produces average request duration in seconds over the selected interval.
+
+An average is useful, but it should not replace percentile measurements because a small number of slow requests can be hidden by many fast requests.
+
+---
+
+## 14. A Complete HTTP Metrics Example
+
+Now build a small Go API that combines counters, gauges, histograms, and Go runtime metrics.
+
+This example uses the official Prometheus Go client library as an external dependency.
+
+### 14.1 Project Structure
+
+Create:
+
+```text
+go-metrics/
+├── go.mod
+├── main.go
+└── prometheus.yml
+```
+
+Initialize the module:
+
+```bash
+mkdir go-metrics
+cd go-metrics
+
+go mod init go-metrics
+
+go get github.com/prometheus/client_golang/prometheus
+go get github.com/prometheus/client_golang/prometheus/promhttp
+```
+
+### 14.2 Create the Metrics
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+"log"
+"net/http"
+"strconv"
+"time"
+
+"github.com/prometheus/client_golang/prometheus"
+"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+var (
+requestsTotal = prometheus.NewCounterVec(
+prometheus.CounterOpts{
+Name: "http_requests_total",
+Help: "Total HTTP requests.",
+},
+[]string{
+"method",
+"route",
+"status",
+},
+)
+
+requestDuration = prometheus.NewHistogramVec(
+prometheus.HistogramOpts{
+Name: "http_request_duration_seconds",
+Help: "HTTP request duration in seconds.",
+Buckets: []float64{
+0.05,
+0.1,
+0.2,
+0.3,
+0.5,
+1,
+2,
+},
+},
+[]string{
+"method",
+"route",
+},
+)
+
+activeRequests = prometheus.NewGauge(
+prometheus.GaugeOpts{
+Name: "http_active_requests",
+Help: "Current number of active HTTP requests.",
+},
+)
+)
+
+func initMetrics() {
+prometheus.MustRegister(
+requestsTotal,
+requestDuration,
+activeRequests,
+prometheus.NewGoCollector(),
+prometheus.NewProcessCollector(
+prometheus.ProcessCollectorOpts{},
+),
+)
+}
+```
+
+The metrics are declared at package scope so that the middleware and handlers can use the same registered metric instances.
+
+The counter records completed requests by method, route, and status. The histogram records request duration by method and route, while the gauge tracks active requests.
+
+### 14.3 Create Response Status Tracking
+
+Add the following code to `main.go`:
+
+```go
+type responseRecorder struct {
+http.ResponseWriter
+status int
+}
+
+func newResponseRecorder(
+writer http.ResponseWriter,
+) *responseRecorder {
+return &responseRecorder{
+ResponseWriter: writer,
+status: http.StatusOK,
+}
+}
+
+func (recorder *responseRecorder) WriteHeader(
+status int,
+) {
+if recorder.status != http.StatusOK {
+return
+}
+
+recorder.status = status
+
+recorder.ResponseWriter.WriteHeader(status)
+}
+```
+
+This wrapper records the status code for the metrics middleware.
+
+As with the earlier logging example, production implementations must preserve optional response writer interfaces when required by the handlers they wrap.
+
+### 14.4 Instrument the HTTP Handler
+
+Add:
+
+```go
+func MetricsMiddleware(
+next http.Handler,
+) http.Handler {
+return http.HandlerFunc(
+func(
+writer http.ResponseWriter,
+request *http.Request,
+) {
+start := time.Now()
+
+activeRequests.Inc()
+
+defer activeRequests.Dec()
+
+recorder := newResponseRecorder(writer)
+
+next.ServeHTTP(recorder, request)
+
+duration := time.Since(start).Seconds()
+
+route := request.URL.Path
+
+if route == "" {
+route = "/"
+}
+
+method := request.Method
+
+status := strconv.Itoa(
+recorder.status,
+)
+
+requestsTotal.WithLabelValues(
+method,
+route,
+status,
+).Inc()
+
+requestDuration.WithLabelValues(
+method,
+route,
+).Observe(duration)
+},
+)
+}
+```
+
+The middleware records measurements after the handler completes.
+
+The active request gauge is increased before execution and decreased afterward. The counter and histogram record completed request information.
+
+For this small example, the paths are fixed. In a real API, do not use arbitrary raw URL paths as labels when they may contain IDs or other unbounded values. Use stable route templates from your router.
+
+### 14.5 Create Application Routes
+
+Add:
+
+```go
+func main() {
+initMetrics()
+
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"/health",
+func(
+writer http.ResponseWriter,
+request *http.Request,
+) {
+writer.WriteHeader(http.StatusOK)
+writer.Write([]byte("OK"))
+},
+)
+
+mux.HandleFunc(
+"/users",
+func(
+writer http.ResponseWriter,
+request *http.Request,
+) {
+time.Sleep(100 * time.Millisecond)
+
+writer.Header().Set(
+"Content-Type",
+"application/json",
+)
+
+writer.WriteHeader(http.StatusOK)
+
+writer.Write(
+[]byte(`{"users":[{"id":1},{"id":2}]}`),
+)
+},
+)
+
+mux.HandleFunc(
+"/fail",
+func(
+writer http.ResponseWriter,
+request *http.Request,
+) {
+http.Error(
+writer,
+"something went wrong",
+http.StatusInternalServerError,
+)
+},
+)
+
+mux.Handle(
+"/metrics",
+promhttp.Handler(),
+)
+
+handler := MetricsMiddleware(mux)
+
+server := &http.Server{
+Addr: ":8080",
+Handler: handler,
+}
+
+log.Println("server listening on :8080")
+
+if err := server.ListenAndServe(); err != nil &&
+err != http.ErrServerClosed {
+log.Fatal(err)
+}
+}
+```
+
+The metrics endpoint is registered directly on the mux, so requests to `/metrics` are also passed through the middleware in this simple arrangement.
+
+For a production service, you may prefer to expose metrics on a separate listener or exclude the metrics endpoint from application request instrumentation. This avoids monitoring scrapes inflating the application's own request metrics.
+
+### 14.6 Run the Application
+
+Run:
+
+```bash
+go run .
+```
+
+Test the health endpoint:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected response:
+
+```text
+OK
+```
+
+Test the users endpoint:
+
+```bash
+curl http://localhost:8080/users
+```
+
+Expected response:
+
+```json
+{"users":[{"id":1},{"id":2}]}
+```
+
+Test the error endpoint:
+
+```bash
+curl -i http://localhost:8080/fail
+```
+
+Expected status:
+
+```text
+HTTP/1.1 500 Internal Server Error
+```
+
+Inspect the metrics:
+
+```bash
+curl http://localhost:8080/metrics
+```
+
+You should find metrics similar to:
+
+```text
+# HELP http_requests_total Total HTTP requests.
+# TYPE http_requests_total counter
+http_requests_total{method="GET",route="/health",status="200"} 1
+http_requests_total{method="GET",route="/users",status="200"} 1
+http_requests_total{method="GET",route="/fail",status="500"} 1
+
+# HELP http_active_requests Current number of active HTTP requests.
+# TYPE http_active_requests gauge
+http_active_requests 0
+
+# HELP http_request_duration_seconds HTTP request duration in seconds.
+# TYPE http_request_duration_seconds histogram
+```
+
+The actual output also contains histogram buckets, sums, counts, runtime metrics, and process metrics. The values depend on how many requests you have made and how long they took.
+
+### 14.7 Add the Prometheus Scrape Configuration
+
+Create `prometheus.yml`:
+
+```yaml
+global:
+scrape_interval: 15s
+
+scrape_configs:
+- job_name: "go-metrics"
+static_configs:
+- targets:
+- "localhost:8080"
+```
+
+Start Prometheus:
+
+```bash
+prometheus --config.file=prometheus.yml
+```
+
+Open:
+
+```text
+http://localhost:9090
+```
+
+Try these queries:
+
+```promql
+rate(http_requests_total[5m])
+```
+
+```promql
+sum(rate(http_requests_total{status=~"5.."}[5m]))
+```
+
+```promql
+http_active_requests
+```
+
+```promql
+histogram_quantile(
+0.95,
+sum by (le) (
+rate(http_request_duration_seconds_bucket[5m])
+)
+)
+```
+
+These queries let you inspect request throughput, server errors, active requests, and p95 latency.
+
+---
+
+## 15. Production Metrics Design
+
+A metrics system should help you understand application behavior without creating unnecessary complexity or overhead.
+
+### 15.1 Start With Important Questions
+
+Before creating metrics, decide which operational questions matter.
+
+For an HTTP API, you might ask:
+
+- How much traffic does the service receive?
+- What proportion of requests fail?
+- How long do requests take?
+- Are there too many concurrent requests?
+- Is memory usage increasing?
+- Are goroutines growing unexpectedly?
+- Are dependencies becoming slower?
+
+Each metric should help answer a meaningful question.
+
+Avoid creating metrics simply because a value is available in the code.
+
+### 15.2 Use Consistent Labels
+
+Keep labels consistent across related metrics.
+
+For example, if several HTTP metrics use a `method` label, use the same method values and naming convention.
+
+Consistent labels make aggregation and comparison easier.
+
+### 15.3 Keep Metric Cardinality Under Control
+
+Every unique label combination creates another time series.
+
+Before introducing a label, estimate how many unique values it can produce. Avoid unbounded values such as user IDs, request IDs, and arbitrary paths.
+
+High cardinality can increase Prometheus memory consumption, storage requirements, and query cost.
+
+### 15.4 Instrument Important Operations
+
+HTTP requests are a good starting point, but a backend may also need measurements for:
+
+- Database query duration.
+- Database connection pool usage.
+- Cache hit and miss counts.
+- Queue length.
+- Background job duration.
+- External API request duration.
+- Retry counts.
+
+Instrument the operations that are important to your application's reliability and performance.
+
+### 15.5 Avoid Excessive Metric Collection
+
+Metrics collection has a cost.
+
+Too many collectors, labels, buckets, and observations can increase CPU usage, memory usage, and storage requirements.
+
+Start with a small set of meaningful metrics. Add more when they help answer a specific operational question.
+
+### 15.6 Protect the Metrics Endpoint
+
+Metrics may expose internal information such as service names, traffic patterns, runtime behavior, and dependency activity.
+
+Consider:
+
+- Binding the metrics listener to a private network.
+- Applying firewall or network policies.
+- Restricting access to trusted monitoring systems.
+- Using authentication or a protected reverse proxy where appropriate.
+- Avoiding sensitive labels and values.
+
+Do not assume that an endpoint is safe simply because it is named `/metrics`.
+
+---
+
+## 16. Common Mistakes
+
+### Mistake 1: Using a Counter for Current State
+
+A counter is intended for cumulative events. Using it to represent current active connections or queue size produces incorrect measurements.
+
+**Better approach:** Use a gauge for values that can increase and decrease.
+
+### Mistake 2: Using a Gauge for Total Events
+
+A gauge can decrease, so it does not correctly represent a cumulative request or payment count.
+
+**Better approach:** Use a counter for events that accumulate over time.
+
+### Mistake 3: Measuring Duration With a Counter
+
+A counter can count completed operations, but it cannot describe their duration distribution.
+
+**Better approach:** Use a histogram to record duration observations and calculate latency percentiles.
+
+### Mistake 4: Putting User IDs in Metric Labels
+
+A unique user ID can create a large number of time series.
+
+**Better approach:** Keep labels bounded and use logs or traces when individual user or request correlation is required.
+
+### Mistake 5: Using Raw Dynamic URLs as Labels
+
+Paths such as `/users/101` and `/users/102` create separate series if recorded directly.
+
+**Better approach:** Use stable route templates such as `/users/{id}`.
+
+### Mistake 6: Forgetting to Register Metrics
+
+Creating a metric does not automatically expose it.
+
+**Better approach:** Register each metric with the registry used by the metrics handler.
+
+### Mistake 7: Recording Milliseconds Under a Seconds Metric Name
+
+A metric named `request_duration_seconds` should contain values measured in seconds.
+
+**Better approach:** Use consistent units and convert `time.Duration` using `Seconds()`.
+
+### Mistake 8: Choosing Arbitrary Histogram Buckets
+
+Buckets that do not match the service's latency range provide little useful information.
+
+**Better approach:** Choose thresholds based on expected performance and operational targets.
+
+### Mistake 9: Exposing Metrics Publicly Without Considering Security
+
+Metrics may reveal operational details about the application.
+
+**Better approach:** Restrict access to trusted monitoring infrastructure and avoid sensitive metric labels.
+
+### Mistake 10: Treating Average Latency as the Whole Story
+
+A good average can hide a small group of extremely slow requests.
+
+**Better approach:** Use histogram percentiles such as p50, p95, and p99 alongside averages.
+
+---
+
+## 17. Practice Exercises
+
+Complete these exercises using Go and the Prometheus client library.
+
+### Exercise 1: Create an API Request Counter
+
+Create an HTTP application with:
+
+- A counter named `api_requests_total`.
+- Labels for HTTP method and status code.
+- A `/health` endpoint.
+- A `/metrics` endpoint.
+
+Make several requests and verify that the counter increases for the correct label combinations.
+
+### Exercise 2: Measure Request Duration
+
+Add a histogram named `api_request_duration_seconds`.
+
+Your implementation should:
+
+- Measure each handler's duration.
+- Use seconds as the unit.
+- Define meaningful histogram buckets.
+- Expose the histogram through `/metrics`.
+
+Make requests with different artificial processing delays and inspect the histogram output.
+
+### Exercise 3: Apply the RED Method
+
+Instrument a small API with:
+
+- Request rate using a counter.
+- Error measurements using status labels.
+- Request duration using a histogram.
+
+Write PromQL queries to calculate:
+
+- Total request rate over five minutes.
+- Server error rate over five minutes.
+- Error ratio.
+- p95 request duration.
+
+Also explain why request IDs and user IDs should not be metric labels.
+
+---
+
+### Solutions
+
+These solutions demonstrate one possible implementation for each exercise.
+
+#### Solution 1: API Request Counter
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+"net/http"
+"strconv"
+
+"github.com/prometheus/client_golang/prometheus"
+"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+func main() {
+requests := prometheus.NewCounterVec(
+prometheus.CounterOpts{
+Name: "api_requests_total",
+Help: "Total API requests.",
+},
+[]string{
+"method",
+"status",
+},
+)
+
+prometheus.MustRegister(requests)
+
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"/health",
+func(
+writer http.ResponseWriter,
+request *http.Request,
+) {
+status := http.StatusOK
+
+writer.WriteHeader(status)
+
+requests.WithLabelValues(
+request.Method,
+strconv.Itoa(status),
+).Inc()
+
+writer.Write([]byte("OK"))
+},
+)
+
+mux.Handle(
+"/metrics",
+promhttp.Handler(),
+)
+
+http.ListenAndServe(":8080", mux)
+}
+```
+
+This example records the request after writing the response. In a larger application, middleware is preferable because it centralizes instrumentation and captures status codes consistently.
+
+#### Solution 2: Request Duration Histogram
+
+Create a histogram:
+
+```go
+requestDuration := prometheus.NewHistogram(
+prometheus.HistogramOpts{
+Name: "api_request_duration_seconds",
+Help: "API request duration in seconds.",
+Buckets: []float64{
+0.05,
+0.1,
+0.25,
+0.5,
+1,
+2,
+},
+},
+)
+```
+
+Observe the duration inside a handler:
+
+```go
+start := time.Now()
+
+// Perform the operation.
+
+requestDuration.Observe(
+time.Since(start).Seconds(),
+)
+```
+
+Register the histogram before exposing the metrics endpoint.
+
+The histogram will expose buckets, a sum, and a count.
+
+#### Solution 3: RED Method Queries
+
+A request counter can provide request rate:
+
+```promql
+sum(rate(api_requests_total[5m]))
+```
+
+Server error rate:
+
+```promql
+sum(
+rate(api_requests_total{status=~"5.."}[5m])
+)
+```
+
+Error ratio:
+
+```promql
+sum(
+rate(api_requests_total{status=~"5.."}[5m])
+)
+/
+sum(
+rate(api_requests_total[5m])
+)
+```
+
+The error ratio is meaningful when the denominator is nonzero and the counter includes all relevant requests.
+
+For a histogram named `api_request_duration_seconds`, calculate p95:
+
+```promql
+histogram_quantile(
+0.95,
+sum by (le) (
+rate(api_request_duration_seconds_bucket[5m])
+)
+)
+```
+
+Request IDs and user IDs should not be metric labels because they can create an enormous number of unique time series. Use structured logs or tracing systems for individual request correlation instead.
+
+---
+
+## Summary
+
+- Application metrics are numerical measurements that help monitor application health, reliability, and performance over time.
+- Logs describe individual events, while metrics summarize behavior and reveal trends.
+- Counters measure cumulative events, gauges measure current values, and histograms measure distributions.
+- The RED method monitors Rate, Errors, and Duration for request-driven services.
+- Prometheus is a monitoring system that collects and stores application metrics as time-series data.
+- The Prometheus Go client library is an external dependency available through `github.com/prometheus/client_golang`.
+- Register metrics before exposing them through a Prometheus HTTP handler.
+- Use `/metrics` to expose application measurements in Prometheus-compatible format.
+- Use labels to distinguish bounded categories such as HTTP methods, route templates, and status codes.
+- Avoid high-cardinality labels such as request IDs, user IDs, email addresses, and arbitrary URLs.
+- Follow consistent metric naming conventions and include units such as `_seconds` and `_bytes`.
+- Histograms help analyze latency distributions and calculate percentiles such as p95 and p99.
+- Register Go runtime and process collectors to monitor goroutines, memory, garbage collection, and process behavior.
+- Use PromQL to calculate request rates, error ratios, averages, and latency percentiles.
+- Instrument important operations such as HTTP requests, database queries, cache activity, and background jobs.
+- Protect the metrics endpoint and keep collection overhead, cardinality, and retention under control.

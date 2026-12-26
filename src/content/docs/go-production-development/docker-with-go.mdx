@@ -1,36 +1,2559 @@
 ---
 title: "Docker with Go"
-description: "Learn about docker with go in Go."
 order: 8
 section: "Go - Production Development"
-slug: "docker-with-go"
+description: "Learn how to containerize Go applications with Docker using multi-stage builds, small images, secure runtime settings, and production-ready container practices."
 ---
 
-## Overview
+Imagine you build a house in one city and want to move it to another. If you only carry the furniture but forget the tools, materials, and instructions needed to assemble everything, the house may not work in its new location.
 
-Docker with Go fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Software deployment has a similar problem. An application might run perfectly on your laptop but fail on a production server because the operating system, libraries, configuration, or runtime environment is different.
 
-## Key Concepts
+Docker helps solve this problem by packaging an application and its required runtime environment into a container image. Think of an image as a prepared package and a container as a running instance of that package.
 
-- Understand the core idea behind docker with go.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+In this lesson, you will learn how to containerize Go applications, create small and secure Docker images, and run a complete Go HTTP server inside a container.
 
-## Example
+---
+
+## 1. Why Containers?
+
+A container packages an application and the environment needed to run it.
+
+It provides a consistent way to build, distribute, and execute software across development machines, testing environments, and production servers.
+
+### The problem without containers
+
+Imagine your Go application works on your Ubuntu laptop but fails on a production server.
+
+Possible reasons include:
+
+- Different operating system libraries.
+- Missing runtime dependencies.
+- Different environment variables.
+- Incorrect configuration.
+- Different system packages.
+- Unexpected file permissions.
+
+Manually configuring every environment can become difficult as an application grows.
+
+### How Docker helps
+
+Docker allows you to describe an application's environment using a Dockerfile.
+
+Docker then builds an image containing the application and the files required to run it.
+
+You can distribute that image and run it on systems with a compatible container runtime.
+
+```text
+Developer Machine
+       |
+       v
+   Dockerfile
+       |
+       v
+   Docker Image
+       |
+       v
+  Container Registry
+       |
+       v
+ Production Server
+       |
+       v
+ Running Container
+```
+
+The image provides a consistent application package.
+
+### What is a container?
+
+A container is an isolated running process created from an image.
+
+It has its own filesystem view, process environment, network configuration, and resource controls.
+
+Containers share the host operating system's kernel rather than running a complete guest operating system like a traditional virtual machine.
+
+### Containers versus virtual machines
+
+| Feature | Container | Virtual Machine |
+|---|---|---|
+| Operating system | Shares host kernel | Includes guest OS |
+| Startup | Usually fast | Usually slower |
+| Resource usage | Generally lower | Generally higher |
+| Isolation | Process-level isolation | Hardware virtualization |
+| Packaging | Application and dependencies | Complete machine environment |
+
+Containers are useful for deploying applications efficiently, but they are not a replacement for every virtual machine use case.
+
+### Why Go works well with Docker
+
+Go is particularly convenient for containerization because it can compile applications into standalone executables.
+
+A simple Go HTTP server may need only:
+
+- Its compiled executable.
+- Required configuration.
+- Certificates or other runtime files when applicable.
+
+This makes it possible to build very small container images.
+
+---
+
+## 2. Understanding Docker Fundamentals
+
+Before creating a Dockerfile, understand the main Docker concepts.
+
+### Docker Engine
+
+Docker Engine is the technology responsible for building and running containers.
+
+It includes:
+
+- Docker daemon.
+- Docker API.
+- Docker CLI.
+
+The Docker CLI communicates with the Docker daemon to perform operations such as building images and starting containers.
+
+### Dockerfile
+
+A Dockerfile is a text file containing instructions for building an image.
+
+For example:
+
+```dockerfile
+FROM golang:1.22
+WORKDIR /app
+COPY . .
+RUN go build -o server .
+CMD ["./server"]
+```
+
+Each instruction describes a step in the image build process.
+
+### Docker image
+
+An image is a packaged, read-only template used to create containers.
+
+An image can contain:
+
+- Base filesystem.
+- Application executable.
+- Runtime libraries.
+- Configuration files.
+- Metadata.
+
+Images are commonly stored in registries.
+
+Examples include Docker Hub and private container registries.
+
+### Docker container
+
+A container is a running or stopped instance created from an image.
+
+You can start multiple containers from the same image.
+
+For example, the same Go API image might run in several containers behind a load balancer.
+
+### Docker registry
+
+A registry stores and distributes container images.
+
+A common workflow is:
+
+```text
+Build Image
+    |
+    v
+Tag Image
+    |
+    v
+Push to Registry
+    |
+    v
+Pull on Server
+    |
+    v
+Run Container
+```
+
+### Useful Docker terminology
+
+| Term | Meaning |
+|---|---|
+| Image | Packaged application environment |
+| Container | Running instance of an image |
+| Dockerfile | Image build instructions |
+| Volume | Persistent or shared storage |
+| Network | Communication between containers |
+| Registry | Image storage and distribution |
+| Tag | Identifier for an image version |
+| Layer | Filesystem change created during a build |
+
+---
+
+## 3. Installing and Verifying Docker
+
+Docker installation depends on your operating system and distribution.
+
+On Ubuntu, use Docker's official installation instructions rather than relying on an outdated package setup.
+
+Official documentation:
+
+- Docker Engine installation: https://docs.docker.com/engine/install/ubuntu/
+- Docker post-installation steps: https://docs.docker.com/engine/install/linux-postinstall/
+
+After installation, verify the Docker CLI:
+
+```bash
+docker --version
+```
+
+Expected output resembles:
+
+```text
+Docker version 27.x.x, build ...
+```
+
+The actual version depends on your installation.
+
+Check whether the Docker daemon is running:
+
+```bash
+sudo systemctl status docker
+```
+
+Start Docker if necessary:
+
+```bash
+sudo systemctl start docker
+```
+
+Enable it to start automatically:
+
+```bash
+sudo systemctl enable docker
+```
+
+Test the installation:
+
+```bash
+sudo docker run hello-world
+```
+
+Expected output includes:
+
+```text
+Hello from Docker!
+This message shows that your installation appears to be working correctly.
+```
+
+The command downloads the test image if it is not already available and runs a container from it.
+
+### Running Docker without sudo
+
+On Linux, Docker commands may require sudo depending on your installation.
+
+You can add your account to the Docker group:
+
+```bash
+sudo usermod -aG docker "$USER"
+```
+
+Log out and log back in for the group change to take effect.
+
+Then test:
+
+```bash
+docker run hello-world
+```
+
+**Security warning:** Membership in the Docker group grants powerful control over the Docker daemon and can effectively provide root-level privileges on the host. Only add trusted users to this group.
+
+---
+
+## 4. Dockerfile Basics
+
+A Dockerfile defines how Docker builds an image.
+
+It contains instructions such as FROM, WORKDIR, COPY, RUN, ENV, EXPOSE, and CMD.
+
+### FROM
+
+FROM defines the base image.
+
+```dockerfile
+FROM golang:1.22
+```
+
+This starts the build from an image containing a Go development environment.
+
+A base image may include an operating system filesystem, Go compiler, tools, and other dependencies.
+
+### WORKDIR
+
+WORKDIR defines the working directory inside the image.
+
+```dockerfile
+WORKDIR /app
+```
+
+Subsequent instructions use this directory unless another path is specified.
+
+Docker creates the directory if it does not already exist.
+
+### COPY
+
+COPY copies files from the build context into the image.
+
+```dockerfile
+COPY . .
+```
+
+The first path is the source, and the second path is the destination.
+
+For example:
+
+```dockerfile
+COPY go.mod go.sum ./
+```
+
+This copies dependency definition files into the working directory.
+
+### RUN
+
+RUN executes a command during the image build.
+
+```dockerfile
+RUN go mod download
+```
+
+This downloads the Go module dependencies.
+
+The command executes while building the image, not when starting a container.
+
+### ENV
+
+ENV defines environment variables inside the image.
+
+```dockerfile
+ENV APP_ENV=production
+```
+
+The application can read this variable using Go's os.Getenv.
+
+Avoid storing passwords, API keys, or other secrets in Dockerfile environment declarations.
+
+### EXPOSE
+
+EXPOSE documents the port that an application expects to use.
+
+```dockerfile
+EXPOSE 8080
+```
+
+It does not automatically publish the port to the host.
+
+You still need -p when running a container if you want to make the port accessible through the host.
+
+### CMD
+
+CMD defines the default command executed when the container starts.
+
+```dockerfile
+CMD ["./server"]
+```
+
+The JSON array form is called exec form.
+
+It is generally preferred because the executable becomes the container's main process and receives signals directly.
+
+### ENTRYPOINT
+
+ENTRYPOINT defines the main executable for a container.
+
+```dockerfile
+ENTRYPOINT ["./server"]
+```
+
+You can combine it with CMD to provide default arguments.
+
+For most simple Go applications, using only exec-form CMD is sufficient.
+
+### A basic Dockerfile
+
+Consider this small project:
+
+```text
+go-server/
+|
++-- go.mod
+|
++-- main.go
+|
++-- Dockerfile
+```
+
+**File: main.go**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"log"
+	"net/http"
+)
 
 func main() {
-	fmt.Println("Hello from Docker with Go")
+	http.HandleFunc(
+		"/",
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte("Hello from Docker"))
+		},
+	)
+
+	log.Println("Server listening on :8080")
+
+	if err := http.ListenAndServe(":8080", nil); err != nil {
+		log.Fatal(err)
+	}
 }
 ```
 
-## Next Steps
+**File: go.mod**
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying docker with go to a small project.
+```go
+module go-server
+
+go 1.22
+```
+
+**File: Dockerfile**
+
+```dockerfile
+FROM golang:1.22
+
+WORKDIR /app
+
+COPY go.mod ./
+COPY main.go ./
+
+RUN go build -o server .
+
+EXPOSE 8080
+
+CMD ["./server"]
+```
+
+Build the image:
+
+```bash
+docker build -t go-server .
+```
+
+Run the container:
+
+```bash
+docker run -p 8080:8080 go-server
+```
+
+Open another terminal:
+
+```bash
+curl http://localhost:8080
+```
+
+Expected output:
+
+```text
+Hello from Docker
+```
+
+This basic Dockerfile works, but the final image includes the Go compiler and development tools.
+
+For production, you generally want a smaller runtime image.
+
+---
+
+## 5. Understanding Docker Build Context
+
+The build context is the set of files Docker can access during an image build.
+
+When you run:
+
+```bash
+docker build -t go-server .
+```
+
+The final . identifies the current directory as the build context.
+
+Docker can access files inside this context when processing instructions such as COPY and ADD.
+
+### Why build context matters
+
+Suppose your project contains:
+
+```text
+go-server/
+|
++-- main.go
++-- go.mod
++-- go.sum
++-- .git/
++-- node_modules/
++-- tmp/
++-- Dockerfile
+```
+
+You probably do not need to send .git, node_modules, or temporary files to Docker.
+
+A large build context can slow down builds and expose unnecessary files to the build process.
+
+### Use .dockerignore
+
+A .dockerignore file excludes files and directories from the build context.
+
+**File: .dockerignore**
+
+```text
+.git
+.gitignore
+
+.env
+.env.*
+
+node_modules
+vendor
+
+tmp
+logs
+coverage
+
+*.log
+*.test
+*.out
+
+README.md
+```
+
+Adjust the entries according to your project.
+
+Do not exclude files that your Dockerfile needs to copy.
+
+### Why exclude environment files?
+
+Files such as .env may contain database passwords, API keys, or other sensitive configuration.
+
+They should not be copied into an image unnecessarily.
+
+Instead, provide runtime configuration through your deployment environment or an appropriate secret management mechanism.
+
+### Verify the build context
+
+Build the image:
+
+```bash
+docker build -t go-server .
+```
+
+Docker reports the build context size during the build process.
+
+A smaller context generally means faster and cleaner builds.
+
+**Important:** .dockerignore is a build-context filter, not a complete secret-management solution. Protect secrets in source control, build systems, registries, and runtime environments too.
+
+---
+
+## 6. Multi-Stage Builds
+
+A multi-stage build uses multiple FROM instructions in one Dockerfile.
+
+It allows you to build an application in one stage and copy only the required output into another stage.
+
+This is especially useful for Go applications.
+
+### Why use multi-stage builds?
+
+A normal Go build image may contain:
+
+- Go compiler.
+- Go toolchain.
+- Module cache.
+- Shell utilities.
+- Development dependencies.
+- Source code.
+
+A running Go application usually does not need all these files.
+
+A multi-stage build separates compilation from execution.
+
+```text
+Build Stage
+    |
+    +-- Go Compiler
+    +-- Source Code
+    +-- Dependencies
+    |
+    v
+Compiled Executable
+    |
+    v
+Runtime Stage
+    |
+    +-- Executable
+    +-- Required Runtime Files
+    |
+    v
+Small Final Image
+```
+
+The final image contains only the selected files from the build stage and the chosen runtime base.
+
+### Understanding AS
+
+You can name a build stage using AS.
+
+```dockerfile
+FROM golang:1.22 AS builder
+```
+
+The stage is now named builder.
+
+### Understanding COPY --from
+
+You can copy files from another stage.
+
+```dockerfile
+COPY --from=builder /app/server /server
+```
+
+This copies the compiled executable from the builder stage into the final stage.
+
+### A multi-stage Dockerfile
+
+**File: Dockerfile**
+
+```dockerfile
+FROM golang:1.22 AS builder
+
+WORKDIR /app
+
+COPY go.mod ./
+
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath \
+    -ldflags="-s -w" \
+    -o server .
+
+FROM alpine:3.21
+
+WORKDIR /app
+
+COPY --from=builder /app/server ./server
+
+EXPOSE 8080
+
+CMD ["./server"]
+```
+
+The first stage compiles the Go application.
+
+The second stage contains the application executable and Alpine's minimal user-space environment.
+
+The compiler and source code are not copied into the final image.
+
+### Build the image
+
+```bash
+docker build -t go-server:multi .
+```
+
+### Run the container
+
+```bash
+docker run --rm -p 8080:8080 go-server:multi
+```
+
+Test it:
+
+```bash
+curl http://localhost:8080
+```
+
+Expected output:
+
+```text
+Hello from Docker
+```
+
+### Inspect the image size
+
+```bash
+docker images go-server
+```
+
+Expected output resembles:
+
+```text
+REPOSITORY   TAG      IMAGE ID       CREATED        SIZE
+go-server    multi    abc123...      1 minute ago   15MB
+```
+
+The actual size depends on the Go application, base image, architecture, and build configuration.
+
+### Why use -trimpath?
+
+-trimpath removes local filesystem paths from compiled executable information.
+
+This helps produce cleaner and more reproducible build artifacts.
+
+### Why use -ldflags="-s -w"?
+
+These linker flags remove symbol table and debugging information from the executable.
+
+They can reduce executable size, but they also make debugging with certain tools more difficult.
+
+Use them when smaller production binaries are more important than retaining that debugging information.
+
+---
+
+## 7. Static Go Binaries and CGO_ENABLED=0
+
+Go can compile many applications into standalone executables.
+
+A standalone executable is useful when creating minimal container images.
+
+### What is CGO?
+
+CGO allows Go programs to call C code and link against C libraries.
+
+It is useful when an application needs native libraries or packages that depend on C functionality.
+
+However, using CGO may introduce runtime dependencies on shared libraries.
+
+### What does CGO_ENABLED=0 do?
+
+This setting disables CGO during compilation.
+
+```bash
+CGO_ENABLED=0 go build -o server .
+```
+
+When your application and its dependencies support pure Go compilation, this can produce an executable that does not require external shared libraries.
+
+It is particularly useful when deploying to minimal images such as scratch.
+
+### Build for Linux
+
+When building inside a Linux-based Docker build stage:
+
+```dockerfile
+RUN CGO_ENABLED=0 GOOS=linux go build -o server .
+```
+
+This explicitly targets Linux and disables CGO.
+
+### Verify executable dependencies
+
+On a Linux development machine, you can inspect a compiled binary using:
+
+```bash
+file server
+```
+
+For a dynamically linked executable, you may see information about its interpreter or shared libraries.
+
+For a statically linked executable, the output may indicate that it is statically linked.
+
+You can also inspect dynamic dependencies with:
+
+```bash
+ldd server
+```
+
+A statically linked executable commonly produces output indicating that it is not a dynamic executable.
+
+The exact output depends on the platform and binary format.
+
+### Important CGO limitations
+
+Disabling CGO is not always appropriate.
+
+Some Go packages require C libraries or CGO-enabled compilation.
+
+For example:
+
+- Certain database drivers.
+- Native image processing libraries.
+- Packages that call operating-system libraries through C.
+- Applications that require native integrations.
+
+If your application depends on CGO, use a suitable runtime image containing the required shared libraries.
+
+**Rule:** Use CGO_ENABLED=0 when your application and all required dependencies support it. Do not assume every Go application can be compiled this way.
+
+---
+
+## 8. Choosing a Runtime Image: Scratch, Distroless, and Alpine
+
+The final image determines which runtime files and tools are available to your application.
+
+Choosing a small image can reduce storage, network transfer, and attack surface.
+
+Three common choices are scratch, distroless, and Alpine.
+
+### Scratch
+
+scratch is Docker's empty base image.
+
+It contains no operating system utilities, shell, package manager, or standard filesystem tools.
+
+Example:
+
+```dockerfile
+FROM scratch
+
+COPY --from=builder /app/server /server
+
+CMD ["/server"]
+```
+
+This can produce extremely small images for suitable Go applications.
+
+However, the application must bring everything it needs.
+
+Potential requirements include:
+
+- TLS certificate authorities.
+- Time zone data.
+- Configuration files.
+- User and group information.
+- Any required runtime assets.
+
+### Distroless
+
+Distroless images provide a minimal runtime environment without the usual package manager and shell.
+
+They are designed to include only the runtime components needed by an application.
+
+An example using a distroless base:
+
+```dockerfile
+FROM gcr.io/distroless/static-debian12:nonroot
+
+COPY --from=builder /app/server /server
+
+EXPOSE 8080
+
+ENTRYPOINT ["/server"]
+```
+
+The nonroot variant is intended for running applications as a non-root user.
+
+Distroless is useful when you want a minimal runtime but also need selected system files that an empty image does not provide.
+
+### Alpine
+
+Alpine Linux is a small Linux distribution based on musl libc.
+
+It includes a package manager and commonly used utilities, although the default image is still relatively minimal.
+
+Example:
+
+```dockerfile
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates
+
+WORKDIR /app
+
+COPY --from=builder /app/server ./server
+
+USER 10001:10001
+
+EXPOSE 8080
+
+CMD ["./server"]
+```
+
+Alpine is convenient when you need a small environment with some basic operating-system functionality.
+
+### Comparing the options
+
+| Image | Advantages | Tradeoffs |
+|---|---|---|
+| scratch | Extremely minimal | No shell, certificates, or utilities by default |
+| Distroless | Minimal runtime with selected system files | Debugging and customization require different approaches |
+| Alpine | Small distribution with package manager | Uses musl libc and includes more runtime components |
+
+### Which one should you choose?
+
+Choose scratch when:
+
+- Your application is compatible with a minimal filesystem.
+- You can provide required certificates and runtime files.
+- You do not need shell utilities.
+
+Choose distroless when:
+
+- You want a minimal runtime with selected system components.
+- You prefer an image designed for application execution rather than interactive administration.
+- You want a non-root image variant.
+
+Choose Alpine when:
+
+- You need a small Linux environment.
+- You need a package manager or basic utilities.
+- Your application is compatible with Alpine's runtime libraries.
+
+Do not choose an image based only on its size. Compatibility, security updates, debugging needs, and operational requirements matter too.
+
+---
+
+## 9. Using Scratch for a Go Application
+
+A pure Go application can often run inside a scratch image.
+
+However, an empty filesystem means that common files such as certificate authorities may not exist.
+
+This matters when your Go application makes HTTPS requests.
+
+### Why certificates matter
+
+When Go connects to an HTTPS service, it normally verifies the remote server's TLS certificate using trusted certificate authorities.
+
+If the runtime image does not contain trusted certificates, HTTPS requests may fail with certificate verification errors.
+
+### Copy certificates into scratch
+
+You can copy certificate authorities from the build stage.
+
+**File: Dockerfile**
+
+```dockerfile
+FROM golang:1.22 AS builder
+
+WORKDIR /app
+
+COPY go.mod ./
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath \
+    -o server .
+
+FROM scratch
+
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt \
+    /etc/ssl/certs/ca-certificates.crt
+
+COPY --from=builder /app/server /server
+
+EXPOSE 8080
+
+ENTRYPOINT ["/server"]
+```
+
+This copies the certificate bundle and executable into the final image.
+
+The exact certificate location depends on the builder image.
+
+### Time zone data
+
+Applications that need named time zones may also need time zone database files.
+
+You can include the Go time zone database in the executable by importing the standard library's time/tzdata package.
+
+**File: main.go**
+
+```go
+package main
+
+import (
+	_ "time/tzdata"
+)
+```
+
+The blank import includes time zone database data in the executable.
+
+This is useful for minimal images that do not contain system time zone files.
+
+### User information
+
+A scratch image does not provide a normal /etc/passwd file.
+
+If your application needs to resolve user names or use a named non-root user, you must provide suitable user information or use a different base image.
+
+For a simple Go application, you can create a minimal passwd file in the build stage and copy it into the final image.
+
+**File: Dockerfile**
+
+```dockerfile
+FROM golang:1.22 AS builder
+
+WORKDIR /app
+
+COPY go.mod ./
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath \
+    -o server .
+
+RUN printf 'appuser:x:10001:10001:Application User:/nonexistent:/sbin/nologin\n' \
+    > /etc/passwd
+
+FROM scratch
+
+COPY --from=builder /etc/passwd /etc/passwd
+
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt \
+    /etc/ssl/certs/ca-certificates.crt
+
+COPY --from=builder /app/server /server
+
+USER 10001:10001
+
+EXPOSE 8080
+
+ENTRYPOINT ["/server"]
+```
+
+The runtime process uses the numeric user and group IDs.
+
+The passwd entry is included for applications or libraries that need user lookup information.
+
+**Important:** The scratch image has no shell. Commands such as docker exec -it container sh will not work unless you explicitly include a shell in the image.
+
+---
+
+## 10. Running Containers as a Non-Root User
+
+By default, a container process may run as root inside its container filesystem.
+
+Running as root increases the potential impact of application vulnerabilities or process compromise.
+
+A non-root user provides an additional security boundary.
+
+### Why use a non-root user?
+
+Suppose an attacker finds a vulnerability in your HTTP handler.
+
+If the application runs as root, the compromised process may have unnecessary privileges inside the container.
+
+If it runs as an unprivileged user, the available permissions are more limited.
+
+This does not make a container automatically secure, but it follows the principle of least privilege.
+
+### Setting USER in Dockerfile
+
+For Alpine:
+
+```dockerfile
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+
+USER appuser
+```
+
+The USER instruction sets the user used by subsequent Dockerfile instructions and the container's runtime process.
+
+For a minimal image, you can use numeric IDs:
+
+```dockerfile
+USER 10001:10001
+```
+
+### File permissions
+
+A non-root process needs permission to access its application files.
+
+For example:
+
+```dockerfile
+COPY --from=builder --chown=10001:10001 /app/server /server
+
+USER 10001:10001
+```
+
+This assigns ownership to the selected user and group.
+
+### Writable directories
+
+If your application needs to write files, create an appropriate directory and assign ownership.
+
+```dockerfile
+RUN mkdir -p /app/data
+```
+
+For multi-stage builds, create writable directories in the final stage using an appropriate base image, or copy them with the correct ownership.
+
+Do not make the entire application filesystem writable unless necessary.
+
+### Additional security practices
+
+- Run as a non-root user.
+- Avoid unnecessary Linux capabilities.
+- Do not mount the Docker socket into application containers.
+- Keep base images updated.
+- Avoid embedding secrets in image layers.
+- Use read-only filesystems where practical.
+- Limit container CPU and memory when appropriate.
+
+---
+
+## 11. Adding a Docker Healthcheck
+
+A Docker healthcheck allows Docker to evaluate whether a container is functioning according to a configured test.
+
+It can report the container's health state as starting, healthy, or unhealthy.
+
+### Why healthchecks matter
+
+A container can be running without its application actually responding correctly.
+
+For example:
+
+- The process may be stuck.
+- The HTTP server may not be listening.
+- The application may have failed to initialize.
+- A critical internal operation may be broken.
+
+A healthcheck provides an additional signal beyond process status.
+
+### HEALTHCHECK instruction
+
+A Dockerfile can define a healthcheck:
+
+```dockerfile
+HEALTHCHECK --interval=30s \
+    --timeout=5s \
+    --start-period=10s \
+    --retries=3 \
+    CMD ["some-health-command"]
+```
+
+Important options:
+
+| Option | Meaning |
+|---|---|
+| --interval | Time between checks |
+| --timeout | Maximum time for one check |
+| --start-period | Startup grace period |
+| --retries | Consecutive failures before unhealthy |
+
+The command must return exit code 0 for success and a non-zero exit code for failure.
+
+### A health endpoint in Go
+
+Create a dedicated endpoint:
+
+**File: main.go**
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func healthHandler(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("OK"))
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/health", healthHandler)
+
+	mux.HandleFunc(
+		"/",
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte("Hello from Go"))
+		},
+	)
+
+	log.Println("Server listening on :8080")
+
+	if err := http.ListenAndServe(":8080", mux); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+### Healthcheck with Alpine
+
+Alpine includes BusyBox utilities, but you should ensure the required command is available in the selected image.
+
+One option is to install curl:
+
+```dockerfile
+RUN apk add --no-cache ca-certificates curl
+```
+
+Then define:
+
+```dockerfile
+HEALTHCHECK --interval=30s \
+    --timeout=5s \
+    --start-period=10s \
+    --retries=3 \
+    CMD ["curl", "-f", "http://localhost:8080/health"]
+```
+
+The -f option makes curl return a failure exit code for HTTP error responses.
+
+### Inspect container health
+
+Start the container:
+
+```bash
+docker run -d \
+  --name go-api \
+  -p 8080:8080 \
+  go-server
+```
+
+Inspect its state:
+
+```bash
+docker inspect --format='{{.State.Health.Status}}' go-api
+```
+
+Expected output after successful checks:
+
+```text
+healthy
+```
+
+### Important healthcheck limitation
+
+A Docker healthcheck reports container health status.
+
+It does not automatically restart an unhealthy container in every Docker deployment configuration.
+
+Orchestrators such as Kubernetes have their own liveness and readiness mechanisms.
+
+Use healthchecks as one part of a broader deployment health strategy.
+
+---
+
+## 12. Building, Running, Tagging, and Managing Images
+
+After creating a Dockerfile, you need to know how to build images and manage containers.
+
+### Build an image
+
+```bash
+docker build -t go-api .
+```
+
+The -t option assigns a name and tag.
+
+The default tag is latest when no explicit tag is provided.
+
+### Build with a version tag
+
+```bash
+docker build -t go-api:1.0.0 .
+```
+
+The image can now be referenced using:
+
+```text
+go-api:1.0.0
+```
+
+### List images
+
+```bash
+docker images
+```
+
+Example output:
+
+```text
+REPOSITORY   TAG      IMAGE ID       CREATED        SIZE
+go-api       1.0.0    abc123...      1 minute ago   15MB
+```
+
+### Run a container
+
+```bash
+docker run -p 8080:8080 go-api:1.0.0
+```
+
+The -p option maps a host port to a container port.
+
+The format is:
+
+```text
+HOST_PORT:CONTAINER_PORT
+```
+
+For example:
+
+```bash
+docker run -p 9090:8080 go-api:1.0.0
+```
+
+The application listens on port 8080 inside the container, but you access it through port 9090 on the host.
+
+### Run in detached mode
+
+```bash
+docker run -d -p 8080:8080 go-api:1.0.0
+```
+
+The -d option runs the container in the background.
+
+### Assign a container name
+
+```bash
+docker run -d \
+  --name go-api \
+  -p 8080:8080 \
+  go-api:1.0.0
+```
+
+### List running containers
+
+```bash
+docker ps
+```
+
+List all containers, including stopped ones:
+
+```bash
+docker ps -a
+```
+
+### View logs
+
+```bash
+docker logs go-api
+```
+
+Follow logs continuously:
+
+```bash
+docker logs -f go-api
+```
+
+### Stop a container
+
+```bash
+docker stop go-api
+```
+
+### Start a stopped container
+
+```bash
+docker start go-api
+```
+
+### Remove a container
+
+```bash
+docker rm go-api
+```
+
+A running container must be stopped before it can normally be removed.
+
+### Remove an image
+
+```bash
+docker rmi go-api:1.0.0
+```
+
+The image cannot be removed while it is still required by existing containers unless the appropriate force operation is used.
+
+### Tag an image
+
+Tagging gives an existing image another name or version reference.
+
+```bash
+docker tag go-api:1.0.0 go-api:latest
+```
+
+For registry distribution, use a fully qualified image name.
+
+For example:
+
+```bash
+docker tag go-api:1.0.0 username/go-api:1.0.0
+```
+
+Replace the registry namespace with the account or organization you actually use.
+
+### Push an image to Docker Hub
+
+Authenticate:
+
+```bash
+docker login
+```
+
+Push:
+
+```bash
+docker push username/go-api:1.0.0
+```
+
+### Pull an image
+
+On another machine:
+
+```bash
+docker pull username/go-api:1.0.0
+```
+
+Run it:
+
+```bash
+docker run -d \
+  --name go-api \
+  -p 8080:8080 \
+  username/go-api:1.0.0
+```
+
+This is a basic image distribution workflow.
+
+---
+
+## 13. Complete Example: Containerizing a Go HTTP Server
+
+Now combine the concepts into a small production-oriented example.
+
+The application will expose:
+
+- `/` for a welcome response.
+- `/health` for a simple health check.
+- `/api/status` for an application status response.
+
+It will use a multi-stage build, a minimal Alpine runtime image, a non-root user, and a Docker healthcheck.
+
+### Project structure
+
+```text
+go-docker/
+|
++-- go.mod
+|
++-- main.go
+|
++-- Dockerfile
+|
++-- .dockerignore
+```
+
+**File: go.mod**
+
+```go
+module go-docker
+
+go 1.22
+```
+
+**File: main.go**
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"os"
+	"time"
+)
+
+type StatusResponse struct {
+	Status    string    `json:"status"`
+	Service   string    `json:"service"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+func healthHandler(w http.ResponseWriter, r *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("OK"))
+}
+
+func homeHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set(
+		"Content-Type",
+		"text/plain; charset=utf-8",
+	)
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Hello from Go Docker"))
+}
+
+func statusHandler(w http.ResponseWriter, r *http.Request) {
+	response := StatusResponse{
+		Status:    "healthy",
+		Service:   "go-api",
+		Timestamp: time.Now().UTC(),
+	}
+
+	w.Header().Set(
+		"Content-Type",
+		"application/json",
+	)
+
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		log.Println("failed to encode status response:", err)
+	}
+}
+
+func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("/", homeHandler)
+	mux.HandleFunc("/health", healthHandler)
+	mux.HandleFunc("/api/status", statusHandler)
+
+	server := &http.Server{
+		Addr:              ":" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	log.Printf("Go API listening on port %s", port)
+
+	if err := server.ListenAndServe(); err != nil &&
+		err != http.ErrServerClosed {
+		log.Fatal("server failed:", err)
+	}
+}
+```
+
+The application reads its port from the PORT environment variable.
+
+If the variable is missing, it uses port 8080.
+
+**File: .dockerignore**
+
+```text
+.git
+.gitignore
+
+.env
+.env.*
+
+*.log
+*.test
+*.out
+
+tmp
+coverage
+dist
+
+README.md
+```
+
+This keeps unnecessary files and local environment configuration out of the build context.
+
+**File: Dockerfile**
+
+```dockerfile
+FROM golang:1.22 AS builder
+
+WORKDIR /app
+
+COPY go.mod ./
+
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath \
+    -ldflags="-s -w" \
+    -o go-api .
+
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates \
+    && addgroup -S appgroup \
+    && adduser -S appuser -G appgroup
+
+WORKDIR /app
+
+COPY --from=builder --chown=appuser:appgroup \
+    /app/go-api ./go-api
+
+USER appuser
+
+ENV PORT=8080
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s \
+    --timeout=5s \
+    --start-period=10s \
+    --retries=3 \
+    CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+
+CMD ["./go-api"]
+```
+
+The builder stage compiles the application with CGO disabled.
+
+The final Alpine stage contains the executable, trusted certificates, and a non-root user.
+
+The healthcheck uses Alpine's BusyBox wget command to request the local health endpoint.
+
+### Build the image
+
+```bash
+docker build -t go-api:1.0.0 .
+```
+
+Expected output includes:
+
+```text
+[+] Building ... FINISHED
+```
+
+The actual build output depends on your Docker version and cache state.
+
+### Inspect the image
+
+```bash
+docker images go-api
+```
+
+Expected output resembles:
+
+```text
+REPOSITORY   TAG      IMAGE ID       CREATED        SIZE
+go-api       1.0.0    abc123...      1 minute ago   15MB
+```
+
+### Run the container
+
+```bash
+docker run -d \
+  --name go-api \
+  -p 8080:8080 \
+  go-api:1.0.0
+```
+
+Expected output:
+
+```text
+a1b2c3d4e5f6...
+```
+
+Docker returns the container ID.
+
+### Test the home endpoint
+
+```bash
+curl http://localhost:8080/
+```
+
+Expected output:
+
+```text
+Hello from Go Docker
+```
+
+### Test the health endpoint
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```text
+OK
+```
+
+### Test the status endpoint
+
+```bash
+curl http://localhost:8080/api/status
+```
+
+Expected output resembles:
+
+```json
+{
+  "status": "healthy",
+  "service": "go-api",
+  "timestamp": "2026-12-26T10:00:00Z"
+}
+```
+
+The timestamp will reflect the actual request time.
+
+### Inspect the container
+
+```bash
+docker ps
+```
+
+Inspect the health state:
+
+```bash
+docker inspect \
+  --format='{{.State.Health.Status}}' \
+  go-api
+```
+
+After the initial healthcheck succeeds, expected output is:
+
+```text
+healthy
+```
+
+### View application logs
+
+```bash
+docker logs go-api
+```
+
+Expected output:
+
+```text
+2026/12/26 10:00:00 Go API listening on port 8080
+```
+
+The timestamp will vary.
+
+### Stop and remove the container
+
+```bash
+docker stop go-api
+docker rm go-api
+```
+
+The image remains available after removing the container.
+
+### Tag and push the image
+
+```bash
+docker tag go-api:1.0.0 username/go-api:1.0.0
+```
+
+Authenticate:
+
+```bash
+docker login
+```
+
+Push:
+
+```bash
+docker push username/go-api:1.0.0
+```
+
+The image can now be pulled and run on another compatible Docker host.
+
+---
+
+## 14. Docker Best Practices for Go Production Applications
+
+A working Dockerfile is only the beginning.
+
+Production containers should be small, secure, predictable, and easy to operate.
+
+### Use multi-stage builds
+
+Keep the Go compiler and build dependencies out of the final runtime image.
+
+This reduces image size and avoids shipping unnecessary tools.
+
+### Pin base image versions
+
+Avoid relying blindly on floating tags such as:
+
+```dockerfile
+FROM golang:latest
+```
+
+A floating tag can change over time and produce different builds.
+
+Prefer an explicit version:
+
+```dockerfile
+FROM golang:1.22 AS builder
+```
+
+For stronger reproducibility, pin images by digest and update them through a controlled process.
+
+### Use a non-root user
+
+Run the application with only the privileges it requires.
+
+Use USER in the final stage and ensure that application files and writable directories have suitable permissions.
+
+### Keep secrets outside the image
+
+Never put secrets directly into:
+
+- Dockerfile instructions.
+- Build arguments intended to carry secrets.
+- Source code copied into the image.
+- Image environment variables.
+- Public image layers.
+
+Use an appropriate runtime secret mechanism or secure deployment configuration.
+
+### Use .dockerignore
+
+Exclude unnecessary and sensitive files from the build context.
+
+This improves build performance and reduces accidental exposure.
+
+### Keep the final image minimal
+
+Choose scratch, distroless, or Alpine according to application compatibility and operational needs.
+
+A smaller image can reduce attack surface, but it does not guarantee security.
+
+### Handle shutdown signals
+
+Your Go server should shut down gracefully when the container receives a termination signal.
+
+Docker normally sends a termination signal to the container's main process when stopping a container.
+
+A production HTTP server should handle this signal, stop accepting new work, and allow active requests to finish within a timeout.
+
+**File: main.go**
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(
+		"/health",
+		func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("OK"))
+		},
+	)
+
+	server := &http.Server{
+		Addr:              ":8080",
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	go func() {
+		log.Println("Server listening on :8080")
+
+		if err := server.ListenAndServe(); err != nil &&
+			!errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	<-ctx.Done()
+
+	log.Println("Shutdown signal received")
+
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		10*time.Second,
+	)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Println("Graceful shutdown failed:", err)
+
+		if err := server.Close(); err != nil {
+			log.Println("Server close failed:", err)
+		}
+	}
+
+	log.Println("Server stopped")
+}
+```
+
+This example uses the standard library to handle termination signals and shut down the HTTP server.
+
+Use exec-form CMD or ENTRYPOINT so the application receives termination signals correctly.
+
+### Set resource limits
+
+Containers can be configured with CPU and memory limits.
+
+For example:
+
+```bash
+docker run -d \
+  --name go-api \
+  --memory=256m \
+  --cpus=1 \
+  -p 8080:8080 \
+  go-api:1.0.0
+```
+
+This limits the container to a configured memory amount and CPU quota.
+
+Choose limits based on application measurements and expected traffic.
+
+### Scan images for vulnerabilities
+
+Use image scanning tools as part of your build and release workflow.
+
+Scanning helps identify known vulnerabilities in base image packages and included dependencies.
+
+Keep scanning results current because vulnerability databases and software packages change over time.
+
+### Use immutable release tags
+
+Avoid using only latest for production deployments.
+
+Prefer versioned tags:
+
+```text
+go-api:1.0.0
+go-api:1.1.0
+go-api:1.2.0
+```
+
+You can also deploy by image digest to ensure that a specific image artifact is used.
+
+### Separate configuration from code
+
+Use environment variables or configuration files mounted at runtime.
+
+For example:
+
+```bash
+docker run -d \
+  --name go-api \
+  -e PORT=8080 \
+  -p 8080:8080 \
+  go-api:1.0.0
+```
+
+This allows the same image to run in development, staging, and production with different configuration.
+
+---
+
+## 15. Common Mistakes
+
+### 1. Using a full Go image in production
+
+A Go development image includes the compiler, toolchain, and other build tools.
+
+Shipping all of those components in the runtime image increases image size and unnecessary attack surface.
+
+Use a multi-stage build and copy only the required application files.
+
+### 2. Copying the entire project into the final image
+
+A Dockerfile that uses COPY . . in the final stage may include source code, Git history, local configuration, and development files.
+
+Use .dockerignore and copy only the required runtime files into the final stage.
+
+### 3. Forgetting CGO dependencies
+
+Disabling CGO works only when the application and its dependencies support it.
+
+If your program needs native libraries, a binary compiled with CGO_ENABLED=0 may fail to build or may not provide the required functionality.
+
+Check dependency requirements before choosing a minimal runtime image.
+
+### 4. Using scratch without certificates
+
+A scratch image contains no certificate bundle by default.
+
+Applications making HTTPS requests may fail certificate verification if trusted certificate authorities are missing.
+
+Copy a suitable certificate bundle or choose a runtime image that provides one.
+
+### 5. Running the application as root
+
+Running as root gives the process unnecessary privileges.
+
+Create or select an unprivileged user in the final image and use the USER instruction.
+
+### 6. Assuming EXPOSE publishes a port
+
+EXPOSE 8080 documents the application's expected container port.
+
+It does not make the port accessible from your host automatically.
+
+Use docker run -p HOST_PORT:CONTAINER_PORT when publishing a port.
+
+### 7. Using shell-form CMD unnecessarily
+
+This form:
+
+```dockerfile
+CMD ./server
+```
+
+runs through a shell.
+
+The shell may become the process receiving termination signals rather than the application itself.
+
+Prefer exec form:
+
+```dockerfile
+CMD ["./server"]
+```
+
+### 8. Forgetting .dockerignore
+
+Without .dockerignore, Docker may send unnecessary files to the build process.
+
+This can increase build time and accidentally expose sensitive files to image layers.
+
+### 9. Putting secrets into Docker images
+
+Secrets embedded in image layers can remain accessible even if a later layer deletes the file.
+
+Keep secrets outside the image and provide them through secure runtime configuration.
+
+### 10. Treating a running container as a healthy application
+
+A running container only indicates that its main process has not exited.
+
+It does not guarantee that the HTTP server responds correctly.
+
+Use healthchecks and external monitoring to verify application behavior.
+
+### 11. Using an incompatible runtime image
+
+A binary compiled with dependencies on shared libraries may fail inside a minimal runtime image.
+
+Choose a compatible base image and test the final image, not just the build stage.
+
+### 12. Ignoring graceful shutdown
+
+Containers may be stopped during deployments or scaling operations.
+
+If your Go application ignores termination signals, active requests or background work may be interrupted.
+
+Implement graceful shutdown and configure an appropriate container stop timeout.
+
+### 13. Using latest for every production deployment
+
+A floating image tag may refer to different image contents over time.
+
+Use versioned tags or image digests so deployments are predictable and rollback is reliable.
+
+### 14. Making assumptions about container security
+
+A small image is not automatically secure.
+
+Security also depends on user privileges, capabilities, image updates, secrets, network exposure, resource limits, and host configuration.
+
+---
+
+## 16. Practice Exercises
+
+### Exercise 1: Create a basic Go Docker image
+
+Create a Go HTTP server with:
+
+- A `/` endpoint returning a welcome message.
+- A `/health` endpoint returning HTTP 200.
+- A server listening on port 8080.
+
+Requirements:
+
+- Create a Dockerfile.
+- Use a Go base image.
+- Build the executable.
+- Expose port 8080.
+- Run the container with port mapping.
+- Verify both endpoints using curl.
+
+Expected result:
+
+```text
+GET /
+
+Hello from Docker
+
+GET /health
+
+OK
+```
+
+### Exercise 2: Create a multi-stage production image
+
+Improve Exercise 1.
+
+Requirements:
+
+- Use a Go builder stage.
+- Compile with CGO_ENABLED=0.
+- Build for Linux.
+- Use -trimpath.
+- Create a minimal runtime stage.
+- Run as a non-root user.
+- Add a healthcheck.
+- Add a .dockerignore file.
+- Compare the image size against the basic single-stage image.
+
+Expected result:
+
+A smaller runtime image that contains only the application and the files required to run it.
+
+### Exercise 3: Containerize a configurable Go API
+
+Build a Go API with these endpoints:
+
+- `/health` for health checks.
+- `/api/info` for application information.
+- `/api/environment` for the current environment.
+
+Requirements:
+
+- Read the server port from PORT.
+- Read the environment from APP_ENV.
+- Use a multi-stage Dockerfile.
+- Run as a non-root user.
+- Support graceful shutdown.
+- Add a healthcheck.
+- Run the container with environment variables.
+- Tag the image with a version number.
+
+Expected result:
+
+A containerized Go application that can run in different environments without rebuilding the image.
+
+---
+
+### Solutions
+
+### Solution 1: Create a basic Go Docker image
+
+**File: main.go**
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+)
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(
+		"/",
+		func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte("Hello from Docker"))
+		},
+	)
+
+	mux.HandleFunc(
+		"/health",
+		func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("OK"))
+		},
+	)
+
+	log.Println("Listening on :8080")
+
+	if err := http.ListenAndServe(":8080", mux); err != nil {
+		log.Fatal(err)
+	}
+}
+```
+
+**File: go.mod**
+
+```go
+module docker-exercise
+
+go 1.22
+```
+
+**File: Dockerfile**
+
+```dockerfile
+FROM golang:1.22
+
+WORKDIR /app
+
+COPY go.mod ./
+COPY main.go ./
+
+RUN go build -o server .
+
+EXPOSE 8080
+
+CMD ["./server"]
+```
+
+Build and run:
+
+```bash
+docker build -t docker-exercise:1.0.0 .
+
+docker run -d \
+  --name docker-exercise \
+  -p 8080:8080 \
+  docker-exercise:1.0.0
+```
+
+Test:
+
+```bash
+curl http://localhost:8080/
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```text
+Hello from Docker
+OK
+```
+
+### Solution 2: Create a multi-stage production image
+
+**File: Dockerfile**
+
+```dockerfile
+FROM golang:1.22 AS builder
+
+WORKDIR /app
+
+COPY go.mod ./
+
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath \
+    -ldflags="-s -w" \
+    -o server .
+
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates \
+    && addgroup -S appgroup \
+    && adduser -S appuser -G appgroup
+
+WORKDIR /app
+
+COPY --from=builder --chown=appuser:appgroup \
+    /app/server ./server
+
+USER appuser
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s \
+    --timeout=5s \
+    --start-period=10s \
+    --retries=3 \
+    CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+
+CMD ["./server"]
+```
+
+**File: .dockerignore**
+
+```text
+.git
+.env
+.env.*
+*.log
+*.test
+tmp
+coverage
+```
+
+Build the image:
+
+```bash
+docker build -t docker-exercise:production .
+```
+
+Inspect its size:
+
+```bash
+docker images docker-exercise
+```
+
+Run it:
+
+```bash
+docker run -d \
+  --name docker-exercise \
+  -p 8080:8080 \
+  docker-exercise:production
+```
+
+Inspect health:
+
+```bash
+docker inspect \
+  --format='{{.State.Health.Status}}' \
+  docker-exercise
+```
+
+Expected output after the healthcheck succeeds:
+
+```text
+healthy
+```
+
+### Solution 3: Containerize a configurable Go API
+
+**File: main.go**
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+func main() {
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+
+	environment := os.Getenv("APP_ENV")
+	if environment == "" {
+		environment = "development"
+	}
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(
+		"/health",
+		func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte("OK"))
+		},
+	)
+
+	mux.HandleFunc(
+		"/api/info",
+		func(w http.ResponseWriter, r *http.Request) {
+			response := map[string]string{
+				"service": "go-api",
+				"status":  "running",
+			}
+
+			w.Header().Set(
+				"Content-Type",
+				"application/json",
+			)
+
+			json.NewEncoder(w).Encode(response)
+		},
+	)
+
+	mux.HandleFunc(
+		"/api/environment",
+		func(w http.ResponseWriter, r *http.Request) {
+			response := map[string]string{
+				"environment": environment,
+			}
+
+			w.Header().Set(
+				"Content-Type",
+				"application/json",
+			)
+
+			json.NewEncoder(w).Encode(response)
+		},
+	)
+
+	server := &http.Server{
+		Addr:              ":" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	go func() {
+		log.Printf("Listening on :%s", port)
+
+		if err := server.ListenAndServe(); err != nil &&
+			!errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	<-ctx.Done()
+
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		10*time.Second,
+	)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Println("Shutdown error:", err)
+	}
+}
+```
+
+**File: Dockerfile**
+
+```dockerfile
+FROM golang:1.22 AS builder
+
+WORKDIR /app
+
+COPY go.mod ./
+
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath \
+    -ldflags="-s -w" \
+    -o server .
+
+FROM alpine:3.21
+
+RUN apk add --no-cache ca-certificates \
+    && addgroup -S appgroup \
+    && adduser -S appuser -G appgroup
+
+WORKDIR /app
+
+COPY --from=builder --chown=appuser:appgroup \
+    /app/server ./server
+
+USER appuser
+
+ENV PORT=8080
+ENV APP_ENV=production
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=30s \
+    --timeout=5s \
+    --start-period=10s \
+    --retries=3 \
+    CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+
+CMD ["./server"]
+```
+
+Build a versioned image:
+
+```bash
+docker build -t configurable-go-api:1.0.0 .
+```
+
+Run with custom configuration:
+
+```bash
+docker run -d \
+  --name configurable-go-api \
+  -p 8080:8080 \
+  -e PORT=8080 \
+  -e APP_ENV=production \
+  configurable-go-api:1.0.0
+```
+
+Test the endpoints:
+
+```bash
+curl http://localhost:8080/health
+curl http://localhost:8080/api/info
+curl http://localhost:8080/api/environment
+```
+
+Expected output:
+
+```text
+OK
+```
+
+```json
+{
+  "service": "go-api",
+  "status": "running"
+}
+```
+
+```json
+{
+  "environment": "production"
+}
+```
+
+The same image can run in another environment with a different APP_ENV value.
+
+---
+
+## Summary
+
+- Docker containers package applications and their runtime requirements into consistent deployment units.
+- A Dockerfile defines how an image is built using instructions such as FROM, WORKDIR, COPY, RUN, EXPOSE, and CMD.
+- Docker images are packaged templates, while containers are running instances created from those images.
+- The build context determines which files Docker can access during an image build.
+- .dockerignore excludes unnecessary or sensitive files from the build context.
+- Multi-stage builds separate compilation from execution and help create smaller runtime images.
+- CGO_ENABLED=0 can produce standalone Go executables when the application and its dependencies support pure Go compilation.
+- scratch provides an empty base, distroless provides a minimal runtime, and Alpine provides a small Linux environment with common utilities.
+- Minimal images may need additional files such as trusted TLS certificates and time zone data.
+- Running containers as non-root users reduces unnecessary privileges.
+- Docker healthchecks help identify containers whose application is not responding as expected.
+- docker build, docker run, docker tag, docker push, and docker pull support the image build and distribution workflow.
+- Production Go containers should use secure configuration, graceful shutdown, updated base images, appropriate resource limits, and predictable version tags.

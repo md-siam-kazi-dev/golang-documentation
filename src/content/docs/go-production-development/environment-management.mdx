@@ -1,25 +1,178 @@
 ---
 title: "Environment Management"
-description: "Learn about environment management in Go."
 order: 1
 section: "Go - Production Development"
-slug: "environment-management"
+description: "Learn how to manage development, staging, and production environments in Go applications using environment variables, secure configuration, and environment-specific settings."
 ---
 
-Environment Management is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are building a house. You first create a small model to test your design, then build a real version for inspection, and finally construct the actual house where people will live.
 
-## Overview
+Software development works similarly. You do not want to experiment with unfinished features, test credentials, or temporary database settings in the same environment that serves real users.
 
-Environment Management fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A Go application needs different configurations depending on where it runs. During development, you might use a local PostgreSQL database. During staging, you might connect to a separate testing database. In production, you need real infrastructure, secure credentials, and carefully controlled settings.
 
-## Key Concepts
+This is called **environment management**.
 
-- Understand the core idea behind environment management.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+In this lesson, you will learn how to separate environments, manage configuration safely, use environment variables, load local `.env` files, and build a small Go application that selects configuration based on its running environment.
 
-## Example
+---
+
+## 1. What Is Environment Management?
+
+Environment management is the practice of organizing application settings and infrastructure for different stages of the software lifecycle.
+
+An environment determines how an application connects to external services, handles requests, enables features, and behaves during execution.
+
+For example, the same Go application might run with different settings:
+
+- Development uses a local database and detailed debugging.
+- Staging uses a separate database and production-like infrastructure.
+- Production uses real databases, secure credentials, and controlled logging.
+
+The application code should remain mostly identical across these environments. Only its configuration should change.
+
+### Why Is Environment Management Important?
+
+Without proper environment management, developers can accidentally connect to production databases, expose credentials, or test unfinished features with real users.
+
+A properly managed environment provides several benefits:
+
+- **Safety:** Prevents accidental changes to production resources.
+- **Consistency:** Keeps application behavior predictable.
+- **Security:** Separates credentials and access permissions.
+- **Testing:** Allows developers to verify changes before deployment.
+- **Maintainability:** Makes configuration easier to understand and update.
+- **Scalability:** Supports multiple deployments without changing application code.
+
+The main principle is simple: keep configuration outside your application code whenever possible.
+
+---
+
+## 2. Understanding Development, Staging, and Production
+
+Most applications use three primary environments: development, staging, and production.
+
+Each environment has a different responsibility.
+
+### 2.1 Development Environment
+
+Development is where developers write code, experiment, debug problems, and test new features.
+
+It usually runs on a developer's local computer.
+
+Typical characteristics:
+
+- Local database or isolated development database.
+- Debug-level logging.
+- Detailed error messages.
+- Frequently changing configuration.
+- Test accounts and sample data.
+- Development-only tools.
+- Relaxed restrictions for debugging.
+
+For example, your Go application might use:
+
+```env
+APP_ENV=development
+PORT=8080
+DATABASE_URL=postgres://localhost:5432/myapp_dev
+LOG_LEVEL=debug
+```
+
+These values are suitable for local development, not production.
+
+### 2.2 Staging Environment
+
+Staging is a testing environment that resembles production as closely as practical.
+
+It allows developers and testers to verify an application before releasing it to real users.
+
+Typical characteristics:
+
+- Separate staging database.
+- Production-like infrastructure.
+- Realistic application configuration.
+- Restricted access.
+- Integration and acceptance testing.
+- Release candidate deployments.
+
+For example:
+
+```env
+APP_ENV=staging
+PORT=8080
+DATABASE_URL=postgres://staging-host:5432/myapp_staging
+LOG_LEVEL=info
+```
+
+Staging helps identify problems that might not appear on a developer's computer.
+
+For example, your application might work locally but fail when deployed because of a missing environment variable or incorrect database permission.
+
+### 2.3 Production Environment
+
+Production is where your application serves actual users.
+
+Its configuration must prioritize security, reliability, performance, and availability.
+
+Typical characteristics:
+
+- Production database.
+- Restricted database permissions.
+- Secure credentials.
+- Controlled logging.
+- Monitoring and alerting.
+- Carefully managed feature releases.
+- Backups and recovery procedures.
+
+Example configuration:
+
+```env
+APP_ENV=production
+PORT=8080
+DATABASE_URL=postgres://production-host:5432/myapp
+LOG_LEVEL=warn
+```
+
+Never place real production credentials in source code or commit them to Git.
+
+### 2.4 Comparing the Three Environments
+
+| Configuration | Development | Staging | Production |
+|---|---|---|---|
+| Database | Local | Staging | Production |
+| Logging | Debug | Info | Info or Warn |
+| Error details | Detailed | Controlled | Generic |
+| Credentials | Development | Staging | Production |
+| Test data | Sample | Synthetic | Real user data |
+| Access | Developers | Restricted | Authorized operators |
+| Features | Experimental | Release testing | Controlled release |
+
+The exact configuration depends on your application, but the separation should always remain clear.
+
+---
+
+## 3. The Twelve-Factor Approach to Configuration
+
+The Twelve-Factor App methodology describes principles for building applications that are portable, maintainable, and suitable for deployment.
+
+One important principle is **config**.
+
+Configuration contains information that changes between deployments, such as:
+
+- Database connection strings.
+- API keys.
+- Authentication secrets.
+- SMTP credentials.
+- Service endpoints.
+- Application ports.
+- Logging levels.
+
+The Twelve-Factor approach recommends storing deployment-specific configuration in environment variables rather than hardcoding it in application source code.
+
+### 3.1 Why Keep Configuration Outside Code?
+
+Consider this example:
 
 ```go
 package main
@@ -27,12 +180,1715 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Environment Management")
+databaseURL := "postgres://localhost:5432/myapp"
+apiSecret := "my-secret-key"
+
+fmt.Println("Connecting to:", databaseURL)
+fmt.Println("Application started")
+_ = apiSecret
 }
 ```
 
-## Next Steps
+This approach creates several problems.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying environment management to a small project.
+- Changing the database requires modifying source code.
+- Different environments require different code changes.
+- Secrets might accidentally enter Git history.
+- Deployments become harder to automate.
+- Configuration changes require rebuilding the application unnecessarily.
+
+A better approach is to read configuration at runtime.
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func main() {
+databaseURL := os.Getenv("DATABASE_URL")
+
+if databaseURL == "" {
+fmt.Println("DATABASE_URL is required")
+return
+}
+
+fmt.Println("Database configuration loaded")
+}
+```
+
+Now the same executable can run in multiple environments.
+
+### 3.2 Separate Application Code and Configuration
+
+A useful mental model is:
+
+- Application code describes what the application does.
+- Configuration describes how the application behaves in a particular environment.
+- Infrastructure provides the resources the application needs.
+
+You should be able to deploy the same application build to staging and production with different configuration values.
+
+This separation reduces accidental differences between deployments.
+
+---
+
+## 4. Understanding Environment Variables in Go
+
+Environment variables are key-value pairs provided to a running process by its operating environment.
+
+Go provides the standard library `os` package for accessing them.
+
+You do not need an external package to read environment variables.
+
+### 4.1 Reading an Environment Variable
+
+Use `os.Getenv` to retrieve a value.
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func main() {
+port := os.Getenv("PORT")
+
+if port == "" {
+port = "8080"
+}
+
+fmt.Println("Application port:", port)
+}
+```
+
+**File: main.go**
+
+Run:
+
+```bash
+PORT=3000 go run main.go
+```
+
+Expected output:
+
+```text
+Application port: 3000
+```
+
+Without setting `PORT`:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Application port: 8080
+```
+
+The application uses a default value when the environment variable is missing.
+
+### 4.2 Using os.LookupEnv
+
+`os.Getenv` returns an empty string when a variable does not exist.
+
+Sometimes you need to distinguish between a missing variable and an explicitly empty variable.
+
+Use `os.LookupEnv`.
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func main() {
+value, exists := os.LookupEnv("APP_ENV")
+
+if !exists {
+fmt.Println("APP_ENV is not configured")
+return
+}
+
+fmt.Println("APP_ENV:", value)
+}
+```
+
+**File: main.go**
+
+Run:
+
+```bash
+APP_ENV=development go run main.go
+```
+
+Expected output:
+
+```text
+APP_ENV: development
+```
+
+If the variable is missing:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+APP_ENV is not configured
+```
+
+Use `LookupEnv` when the difference between missing and empty configuration matters.
+
+### 4.3 Setting Environment Variables
+
+You can set environment variables in different ways.
+
+On Linux and macOS:
+
+```bash
+export APP_ENV=development
+export PORT=8080
+
+go run main.go
+```
+
+You can also define them for a single command:
+
+```bash
+APP_ENV=development PORT=8080 go run main.go
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:APP_ENV="development"
+$env:PORT="8080"
+
+go run main.go
+```
+
+Environment variables are inherited by child processes, so values exported in a terminal can be accessed by applications started from that terminal.
+
+### 4.4 Setting Variables from Go
+
+Go also provides `os.Setenv`.
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func main() {
+err := os.Setenv("APP_ENV", "development")
+if err != nil {
+panic(err)
+}
+
+fmt.Println(os.Getenv("APP_ENV"))
+}
+```
+
+**File: main.go**
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+development
+```
+
+Use `os.Setenv` mainly when a program needs to modify its own environment. Normally, deployment configuration should be provided before the application starts.
+
+---
+
+## 5. Environment Variables and Configuration Validation
+
+Reading configuration is only the first step. A production application must also validate important values.
+
+A missing database URL should not silently produce a broken application.
+
+Similarly, an invalid port should not cause confusing runtime errors later.
+
+### 5.1 Required Configuration
+
+A required configuration value must exist before the application can start.
+
+Create a helper function:
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func requiredEnv(key string) (string, error) {
+value := os.Getenv(key)
+
+if value == "" {
+return "", fmt.Errorf(
+"required environment variable %s is missing",
+key,
+)
+}
+
+return value, nil
+}
+
+func main() {
+databaseURL, err := requiredEnv("DATABASE_URL")
+if err != nil {
+fmt.Println("Configuration error:", err)
+return
+}
+
+fmt.Println("Database configuration loaded")
+_ = databaseURL
+}
+```
+
+**File: main.go**
+
+Run:
+
+```bash
+DATABASE_URL=postgres://localhost:5432/myapp go run main.go
+```
+
+Expected output:
+
+```text
+Database configuration loaded
+```
+
+Without the required variable:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Configuration error: required environment variable DATABASE_URL is missing
+```
+
+Notice that the program does not print the database connection string.
+
+This is important because connection strings can contain usernames and passwords.
+
+### 5.2 Optional Configuration with Defaults
+
+Some settings do not need to be provided explicitly.
+
+For example, a development application can use port `8080` by default.
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func envOrDefault(key, fallback string) string {
+value := os.Getenv(key)
+
+if value == "" {
+return fallback
+}
+
+return value
+}
+
+func main() {
+port := envOrDefault("PORT", "8080")
+logLevel := envOrDefault("LOG_LEVEL", "info")
+
+fmt.Println("Port:", port)
+fmt.Println("Log level:", logLevel)
+}
+```
+
+**File: main.go**
+
+Run:
+
+```bash
+PORT=3000 LOG_LEVEL=debug go run main.go
+```
+
+Expected output:
+
+```text
+Port: 3000
+Log level: debug
+```
+
+Run without custom values:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Port: 8080
+Log level: info
+```
+
+Defaults should be chosen carefully.
+
+A missing production database URL should not be replaced with a development database URL. Required infrastructure configuration should remain mandatory.
+
+---
+
+## 6. Managing Local Configuration with .env Files
+
+Environment variables are useful, but manually exporting many variables every time you start an application becomes inconvenient.
+
+A `.env` file provides a simple way to manage local development configuration.
+
+A `.env` file generally contains key-value pairs.
+
+Example:
+
+```env
+APP_ENV=development
+PORT=8080
+LOG_LEVEL=debug
+DATABASE_URL=postgres://localhost:5432/myapp_dev
+```
+
+However, Go does not include built-in `.env` file loading functionality in its standard library.
+
+You need an external package if you want automatic `.env` loading.
+
+### 6.1 Installing godotenv
+
+One popular package is `github.com/joho/godotenv`.
+
+Install it with:
+
+```bash
+go get github.com/joho/godotenv
+```
+
+This is an external package, not part of the Go standard library.
+
+### 6.2 Loading a .env File
+
+Create a project:
+
+```bash
+mkdir environment-demo
+cd environment-demo
+
+go mod init environment-demo
+go get github.com/joho/godotenv
+```
+
+Create the following structure:
+
+```text
+environment-demo/
+├── .env
+├── .gitignore
+├── go.mod
+├── go.sum
+└── main.go
+```
+
+**File: .env**
+
+```env
+APP_ENV=development
+PORT=8080
+LOG_LEVEL=debug
+```
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"os"
+
+"github.com/joho/godotenv"
+)
+
+func main() {
+err := godotenv.Load()
+if err != nil {
+log.Println("No .env file found; using system environment")
+}
+
+appEnv := os.Getenv("APP_ENV")
+port := os.Getenv("PORT")
+logLevel := os.Getenv("LOG_LEVEL")
+
+fmt.Println("Environment:", appEnv)
+fmt.Println("Port:", port)
+fmt.Println("Log level:", logLevel)
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output when `.env` exists:
+
+```text
+Environment: development
+Port: 8080
+Log level: debug
+```
+
+The `godotenv.Load` function loads variables from the `.env` file into the process environment.
+
+An important detail is that existing environment variables take precedence over values loaded from `.env`.
+
+For example:
+
+```bash
+APP_ENV=staging go run .
+```
+
+The application will use `staging` instead of the development value in `.env`.
+
+### 6.3 Why .env Files Are for Local Development
+
+A `.env` file is convenient for local development, but it should not become your production secret-management system.
+
+Production environments should receive configuration from their deployment platform, container orchestrator, or secret manager.
+
+Examples include:
+
+- Docker environment configuration.
+- Kubernetes Secrets.
+- Cloud secret-management services.
+- CI/CD deployment variables.
+- Server-managed environment variables.
+
+Your application should read the values from the environment regardless of where those values originate.
+
+### 6.4 Protecting .env Files with Git
+
+Never commit files containing real credentials.
+
+Add the following rules to `.gitignore`.
+
+**File: .gitignore**
+
+```gitignore
+.env
+.env.*
+!.env.example
+
+```
+
+This ignores local environment files while allowing a safe example configuration to be committed.
+
+Create a template for other developers.
+
+**File: .env.example**
+
+```env
+APP_ENV=development
+PORT=8080
+LOG_LEVEL=debug
+DATABASE_URL=postgres://localhost:5432/myapp_dev
+```
+
+The example file should contain safe sample values, not actual credentials.
+
+If a secret has already been committed, deleting the file in a later commit is not enough. The secret may remain in Git history. Rotate the exposed credential and clean up repository history when appropriate.
+
+---
+
+## 7. Separate Credentials for Every Environment
+
+One of the most important security practices is using separate credentials for development, staging, and production.
+
+Imagine that your application uses one database password everywhere.
+
+A developer accidentally exposes that password in a public repository. An attacker could potentially access production infrastructure using the same credentials.
+
+This problem becomes much smaller when each environment has independent access.
+
+### 7.1 Separate Database Credentials
+
+A sensible arrangement looks like this:
+
+```text
+Development
+DATABASE_URL
+Local database account
+
+Staging
+DATABASE_URL
+Staging database account
+
+Production
+DATABASE_URL
+Production database account
+```
+
+The actual credentials should be stored in the appropriate environment's secret-management system.
+
+Never reuse a production database password for development or staging.
+
+### 7.2 Apply the Principle of Least Privilege
+
+Each application environment should receive only the permissions it needs.
+
+For example:
+
+- Development may have permission to create and delete local tables.
+- Staging may have permission to run migrations against its isolated database.
+- Production application accounts should have only the permissions required by the running application.
+
+Database administration and application runtime permissions should be separated where practical.
+
+### 7.3 Never Use Production Secrets in Development
+
+Avoid copying production environment files to a developer's computer.
+
+Also avoid putting secrets in:
+
+- Git repositories.
+- Public issue trackers.
+- Screenshots.
+- Documentation.
+- Frontend JavaScript bundles.
+- Application logs.
+- Shared chat messages.
+
+For local development, use dedicated development credentials.
+
+A frontend application must never receive backend-only secrets. Anything embedded in browser-delivered JavaScript should be treated as publicly accessible.
+
+---
+
+## 8. Never Use Production Data in Development
+
+Production databases can contain personal information, financial information, authentication records, and other sensitive user data.
+
+Copying that information into development environments creates unnecessary security and privacy risks.
+
+For example, a developer might accidentally:
+
+- Expose user email addresses.
+- Share personal information in a debugging screenshot.
+- Send real users test notifications.
+- Modify real customer records.
+- Store sensitive information on an unsecured laptop.
+
+### 8.1 Use Synthetic Data
+
+Synthetic data is artificially generated information that resembles real application data without exposing actual users.
+
+For example:
+
+```json
+{
+"id": 1,
+"name": "Test User",
+"email": "test@example.com",
+"role": "customer"
+}
+```
+
+Use clearly fictional accounts and records when testing application behavior.
+
+### 8.2 Use Anonymized Data When Necessary
+
+Sometimes realistic data is necessary to reproduce a production issue.
+
+In those situations, use an approved process to remove or transform sensitive information before it enters a non-production environment.
+
+Anonymization must be carefully designed. Simply removing names may not be sufficient if other fields can identify someone.
+
+The safest default is to use synthetic data.
+
+---
+
+## 9. Feature Flags
+
+A feature flag is a configuration value that controls whether a particular application feature is enabled.
+
+Feature flags allow developers to release code without immediately making the functionality available to everyone.
+
+For example, suppose you are developing a new payment system.
+
+You might deploy its code to production while keeping the feature disabled until it has been tested and approved.
+
+### 9.1 Simple Feature Flag with an Environment Variable
+
+Create a small example.
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func main() {
+newPaymentEnabled := os.Getenv("FEATURE_NEW_PAYMENT") == "true"
+
+if newPaymentEnabled {
+fmt.Println("New payment system is enabled")
+} else {
+fmt.Println("Using existing payment system")
+}
+}
+```
+
+Run with the feature disabled:
+
+```bash
+FEATURE_NEW_PAYMENT=false go run main.go
+```
+
+Expected output:
+
+```text
+Using existing payment system
+```
+
+Run with the feature enabled:
+
+```bash
+FEATURE_NEW_PAYMENT=true go run main.go
+```
+
+Expected output:
+
+```text
+New payment system is enabled
+```
+
+This is a basic feature flag implementation.
+
+### 9.2 When Should You Use Feature Flags?
+
+Feature flags are useful for:
+
+- Gradually releasing new functionality.
+- Enabling experimental features.
+- Disabling problematic features quickly.
+- Testing new functionality in staging.
+- Separating deployment from feature release.
+
+Environment variables work well for simple application-wide flags.
+
+For advanced use cases, such as enabling features for specific users or percentage-based rollouts, consider a dedicated feature-flag service.
+
+Remember that feature flags are not an authorization system. Sensitive operations must still have proper authentication and authorization checks.
+
+---
+
+## 10. Designing a Configuration Package in Go
+
+As your application grows, reading environment variables directly inside every handler and service becomes difficult to maintain.
+
+A better approach is to centralize configuration loading.
+
+You can create a dedicated `config` package that:
+
+1. Reads environment variables.
+2. Applies safe defaults.
+3. Validates required settings.
+4. Returns a structured configuration object.
+5. Makes configuration available to the rest of the application.
+
+### 10.1 Recommended Project Structure
+
+Consider this project:
+
+```text
+myapp/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ └── config/
+│ └── config.go
+├── .env
+├── .env.example
+├── .gitignore
+├── go.mod
+└── go.sum
+```
+
+The `cmd/api` directory contains the application entry point.
+
+The `internal/config` directory contains configuration-related functionality.
+
+This keeps configuration logic separate from business logic.
+
+### 10.2 Creating the Configuration Structure
+
+Start by defining the configuration fields.
+
+**File: internal/config/config.go**
+
+```go
+package config
+
+import (
+"fmt"
+"os"
+)
+
+type Config struct {
+Environment string
+Port string
+LogLevel string
+DatabaseURL string
+}
+
+func Load() (Config, error) {
+cfg := Config{
+Environment: getEnv("APP_ENV", "development"),
+Port: getEnv("PORT", "8080"),
+LogLevel: getEnv("LOG_LEVEL", "info"),
+DatabaseURL: os.Getenv("DATABASE_URL"),
+}
+
+if cfg.DatabaseURL == "" {
+return Config{}, fmt.Errorf("DATABASE_URL is required")
+}
+
+switch cfg.Environment {
+case "development", "staging", "production":
+default:
+return Config{}, fmt.Errorf(
+"invalid APP_ENV: %s",
+cfg.Environment,
+)
+}
+
+return cfg, nil
+}
+
+func getEnv(key, fallback string) string {
+value := os.Getenv(key)
+
+if value == "" {
+return fallback
+}
+
+return value
+}
+```
+
+This implementation uses only the Go standard library.
+
+The `Config` structure represents all settings required by the application.
+
+The `Load` function reads configuration, applies defaults, and validates the environment.
+
+The `getEnv` helper prevents repeated environment-variable handling logic.
+
+### 10.3 Using the Configuration Package
+
+Now connect the configuration package to the application entry point.
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+
+"myapp/internal/config"
+)
+
+func main() {
+cfg, err := config.Load()
+if err != nil {
+log.Fatal("Configuration error:", err)
+}
+
+fmt.Println("Application started")
+fmt.Println("Environment:", cfg.Environment)
+fmt.Println("Port:", cfg.Port)
+fmt.Println("Log level:", cfg.LogLevel)
+fmt.Println("Database configuration loaded")
+}
+```
+
+**File: go.mod**
+
+```go
+module myapp
+
+go 1.22
+```
+
+The module name must match the import path used in your project.
+
+**File: .env.example**
+
+```env
+APP_ENV=development
+PORT=8080
+LOG_LEVEL=debug
+DATABASE_URL=postgres://localhost:5432/myapp_dev
+```
+
+Run the application with environment variables:
+
+```bash
+APP_ENV=development \
+PORT=8080 \
+LOG_LEVEL=debug \
+DATABASE_URL=postgres://localhost:5432/myapp_dev \
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Application started
+Environment: development
+Port: 8080
+Log level: debug
+Database configuration loaded
+```
+
+The configuration package does not need to know whether the values came from a terminal, Docker, Kubernetes, or a cloud platform.
+
+It only needs to receive valid environment variables.
+
+---
+
+## 11. Complete Example: Loading Per-Environment Configuration
+
+Now build a more complete example that selects configuration based on the environment.
+
+The application will support:
+
+- Development.
+- Staging.
+- Production.
+
+Each environment will use different default logging behavior.
+
+The database URL will remain a required environment variable so that the application cannot accidentally start with an unintended database.
+
+### 11.1 Project Structure
+
+```text
+environment-management/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ └── config/
+│ └── config.go
+├── .env
+├── .env.example
+├── .gitignore
+└── go.mod
+```
+
+Initialize the project:
+
+```bash
+mkdir environment-management
+cd environment-management
+
+go mod init environment-management
+
+mkdir -p cmd/api internal/config
+```
+
+### 11.2 Configuration Implementation
+
+**File: internal/config/config.go**
+
+```go
+package config
+
+import (
+"fmt"
+"os"
+)
+
+type Config struct {
+Environment string
+Port string
+LogLevel string
+DatabaseURL string
+Debug bool
+}
+
+func Load() (Config, error) {
+environment := getEnv("APP_ENV", "development")
+
+cfg := Config{
+Environment: environment,
+Port: getEnv("PORT", "8080"),
+DatabaseURL: os.Getenv("DATABASE_URL"),
+}
+
+if cfg.DatabaseURL == "" {
+return Config{}, fmt.Errorf("DATABASE_URL is required")
+}
+
+switch environment {
+case "development":
+cfg.LogLevel = getEnv("LOG_LEVEL", "debug")
+cfg.Debug = true
+
+case "staging":
+cfg.LogLevel = getEnv("LOG_LEVEL", "info")
+cfg.Debug = false
+
+case "production":
+cfg.LogLevel = getEnv("LOG_LEVEL", "warn")
+cfg.Debug = false
+
+default:
+return Config{}, fmt.Errorf(
+"unsupported environment: %s",
+environment,
+)
+}
+
+return cfg, nil
+}
+
+func getEnv(key, fallback string) string {
+value := os.Getenv(key)
+
+if value == "" {
+return fallback
+}
+
+return value
+}
+```
+
+This implementation gives each environment its own default logging level and debug behavior.
+
+Notice that production does not automatically receive development settings.
+
+### 11.3 Application Entry Point
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+
+"environment-management/internal/config"
+)
+
+func main() {
+cfg, err := config.Load()
+if err != nil {
+log.Fatal("Failed to load configuration:", err)
+}
+
+fmt.Println("Application started successfully")
+fmt.Println("Environment:", cfg.Environment)
+fmt.Println("Port:", cfg.Port)
+fmt.Println("Log level:", cfg.LogLevel)
+fmt.Println("Debug mode:", cfg.Debug)
+fmt.Println("Database configuration loaded")
+}
+```
+
+### 11.4 Local Development Configuration
+
+**File: .env**
+
+```env
+APP_ENV=development
+PORT=8080
+DATABASE_URL=postgres://localhost:5432/myapp_dev
+```
+
+For automatic `.env` loading, install the previously discussed external `godotenv` package and call `godotenv.Load()` before `config.Load()`.
+
+The configuration package itself remains independent of `.env` files.
+
+### 11.5 Development Example
+
+Run:
+
+```bash
+APP_ENV=development \
+DATABASE_URL=postgres://localhost:5432/myapp_dev \
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Application started successfully
+Environment: development
+Port: 8080
+Log level: debug
+Debug mode: true
+Database configuration loaded
+```
+
+### 11.6 Staging Example
+
+Run:
+
+```bash
+APP_ENV=staging \
+PORT=8081 \
+DATABASE_URL=postgres://staging-host:5432/myapp_staging \
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Application started successfully
+Environment: staging
+Port: 8081
+Log level: info
+Debug mode: false
+Database configuration loaded
+```
+
+### 11.7 Production Example
+
+Run:
+
+```bash
+APP_ENV=production \
+PORT=8080 \
+DATABASE_URL=postgres://production-host:5432/myapp \
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Application started successfully
+Environment: production
+Port: 8080
+Log level: warn
+Debug mode: false
+Database configuration loaded
+```
+
+These commands demonstrate configuration selection. In a real deployment, production credentials should come from a secure deployment environment rather than being written directly into command history.
+
+### 11.8 What Happens If the Environment Is Invalid?
+
+Run:
+
+```bash
+APP_ENV=testing \
+DATABASE_URL=postgres://localhost:5432/myapp \
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Failed to load configuration: unsupported environment: testing
+exit status 1
+```
+
+Rejecting unknown environments prevents unexpected configuration from silently being used.
+
+### 11.9 What Did We Build?
+
+The example demonstrates several important design principles:
+
+- One application codebase supports multiple environments.
+- Configuration is centralized in a dedicated package.
+- Required values are validated before startup.
+- Environment-specific defaults are applied.
+- Debug behavior is disabled outside development.
+- Database credentials are provided externally.
+- The application does not depend on a particular deployment platform.
+
+One important production improvement is to validate every setting, not just the database URL and environment name.
+
+For example, you should validate the port format, accepted logging levels, database connection behavior, and other infrastructure requirements before accepting traffic.
+
+---
+
+## 12. Environment Management in Docker and Deployment
+
+Environment management becomes especially important when deploying Go applications.
+
+Your application should not depend on the developer's local terminal configuration.
+
+Instead, the deployment environment should provide the required settings.
+
+### 12.1 Docker Environment Variables
+
+Docker can pass environment variables to a container.
+
+Example:
+
+```bash
+docker run \
+-e APP_ENV=production \
+-e PORT=8080 \
+-e DATABASE_URL=postgres://db-host:5432/myapp \
+my-go-app
+```
+
+The Go application reads these values using `os.Getenv`.
+
+For local Docker development, you can also use an environment file:
+
+```bash
+docker run --env-file .env my-go-app
+```
+
+Do not use a development `.env` file containing production credentials.
+
+For production, use your platform's secure secret injection mechanism.
+
+### 12.2 Deployment Configuration
+
+Different deployment platforms provide different methods for setting environment variables.
+
+Common options include:
+
+- Environment-variable settings in cloud dashboards.
+- CI/CD pipeline variables.
+- Container orchestration configuration.
+- Secret-management integrations.
+- Server process managers.
+
+Regardless of the platform, your application should consume configuration through the same interface.
+
+### 12.3 Keep Configuration Consistent
+
+Your development, staging, and production environments should share the same configuration structure.
+
+For example, if your application requires:
+
+```text
+APP_ENV
+PORT
+DATABASE_URL
+LOG_LEVEL
+```
+
+All environments should provide the required values.
+
+The actual values can differ, but the application should not need different source code for each deployment.
+
+---
+
+## 13. Best Practices for Production Configuration
+
+Good environment management requires more than reading variables.
+
+You should also establish clear rules for how configuration is created, validated, secured, and changed.
+
+### 13.1 Centralize Configuration
+
+Avoid reading environment variables throughout your application.
+
+Load them once during startup and pass the configuration to the components that need it.
+
+This makes testing and dependency management easier.
+
+### 13.2 Fail Fast
+
+If an essential configuration value is missing or invalid, stop application startup with a clear error.
+
+Do not allow an application to start in a partially configured state.
+
+### 13.3 Never Log Secrets
+
+Avoid logging:
+
+- Database passwords.
+- API tokens.
+- Authentication secrets.
+- Private keys.
+- Session credentials.
+
+Log whether configuration was loaded, not its sensitive contents.
+
+### 13.4 Validate Configuration Types
+
+Environment variables are strings.
+
+If your application needs an integer, boolean, duration, or URL, convert and validate the value explicitly.
+
+For example, use `strconv.Atoi` to validate a port number rather than assuming every string is valid.
+
+### 13.5 Keep Configuration Documentation Updated
+
+Maintain a `.env.example` file containing every required development setting.
+
+Document which variables are required, which are optional, and which defaults are used.
+
+Do not put actual production credentials in documentation.
+
+### 13.6 Prefer Immutable Deployment Configuration
+
+Treat configuration as part of a deployment.
+
+Avoid manually changing random values on a running server without documenting the change.
+
+For settings that require a restart, deploy a new application instance with the updated configuration.
+
+### 13.7 Review Configuration Changes
+
+Changes to production environment variables can affect application availability and security.
+
+Use appropriate review and deployment processes for sensitive configuration changes.
+
+### 13.8 Avoid Environment-Specific Business Logic
+
+It is reasonable to change logging behavior between environments.
+
+However, avoid scattering conditions such as `if production` throughout business logic.
+
+Features that need different behavior should generally use explicit configuration, well-defined dependencies, or feature flags.
+
+---
+
+## 14. Common Mistakes
+
+Environment management problems often come from small decisions that become serious issues in production.
+
+Here are mistakes you should avoid.
+
+### Mistake 1: Hardcoding Secrets in Source Code
+
+Bad approach:
+
+```go
+databaseURL := "postgres://admin:password123@localhost/myapp"
+```
+
+This exposes credentials in source code and potentially in Git history.
+
+Better approach:
+
+```go
+databaseURL := os.Getenv("DATABASE_URL")
+```
+
+Read sensitive configuration from a secure environment or secret manager.
+
+### Mistake 2: Using One Database for Every Environment
+
+Using the same database for development, staging, and production can result in accidental data modification.
+
+Keep separate databases and credentials for each environment.
+
+### Mistake 3: Assuming .env Files Work Automatically
+
+Go does not automatically read `.env` files.
+
+You must explicitly load them using an external package or another configuration-loading mechanism.
+
+Do not assume that creating a `.env` file is sufficient.
+
+### Mistake 4: Committing .env Files to Git
+
+A `.env` file may contain passwords, API keys, and other sensitive information.
+
+Add local environment files to `.gitignore` and commit only safe templates.
+
+If a real secret is exposed, rotate it immediately.
+
+### Mistake 5: Using Production Data for Testing
+
+Real customer data should not be casually copied into development or staging.
+
+Use synthetic data or properly anonymized datasets.
+
+### Mistake 6: Providing Unsafe Defaults
+
+This is dangerous:
+
+```go
+databaseURL := os.Getenv("DATABASE_URL")
+
+if databaseURL == "" {
+databaseURL = "postgres://production-host/myapp"
+}
+```
+
+If the environment variable is missing, the application might connect to production unexpectedly.
+
+Require critical configuration instead of using unsafe defaults.
+
+### Mistake 7: Printing Sensitive Configuration
+
+Bad approach:
+
+```go
+fmt.Println("Database URL:", databaseURL)
+```
+
+A database URL may contain credentials.
+
+Log a safe confirmation instead:
+
+```go
+fmt.Println("Database configuration loaded")
+```
+
+### Mistake 8: Allowing Invalid Environment Names
+
+If your application accepts arbitrary environment names, it may behave unpredictably.
+
+Explicitly validate supported environments during startup.
+
+### Mistake 9: Scattering Environment Variable Reads Everywhere
+
+Reading environment variables inside handlers, services, and repositories makes the application harder to test.
+
+Centralize configuration loading and pass the resulting configuration through your application's dependency structure.
+
+---
+
+## 15. Practice Exercises
+
+Complete these exercises to strengthen your understanding of environment management in Go.
+
+### Exercise 1: Environment Detector
+
+Create a Go application that reads `APP_ENV` and prints a message depending on the environment.
+
+Requirements:
+
+- Support development, staging, and production.
+- Use `os.Getenv`.
+- Print a separate message for each environment.
+- Return an error or terminate if the environment is unknown.
+- Use development as the default environment.
+
+Example:
+
+```bash
+APP_ENV=staging go run main.go
+```
+
+Expected output:
+
+```text
+Running in staging environment
+```
+
+### Exercise 2: Configuration Loader
+
+Create a reusable configuration package.
+
+Your configuration should contain:
+
+- `Environment`
+- `Port`
+- `DatabaseURL`
+- `LogLevel`
+
+Requirements:
+
+- Use a `Config` struct.
+- Create a `Load` function.
+- Read values from environment variables.
+- Use `8080` as the default port.
+- Require `DATABASE_URL`.
+- Validate the environment.
+- Return errors instead of silently ignoring missing values.
+
+Your application should use the configuration package rather than reading environment variables directly.
+
+### Exercise 3: Feature Flag System
+
+Create a simple feature flag system using environment variables.
+
+Requirements:
+
+- Read `FEATURE_NEW_DASHBOARD`.
+- Enable the feature only when its value is `true`.
+- Keep the feature disabled by default.
+- Print whether the new dashboard is enabled.
+- Do not confuse feature flags with authorization.
+
+Example:
+
+```bash
+FEATURE_NEW_DASHBOARD=true go run main.go
+```
+
+Expected output:
+
+```text
+New dashboard is enabled
+```
+
+---
+
+### Solutions
+
+Try solving the exercises independently before looking at these implementations.
+
+### Solution 1: Environment Detector
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func main() {
+environment := os.Getenv("APP_ENV")
+
+if environment == "" {
+environment = "development"
+}
+
+switch environment {
+case "development":
+fmt.Println("Running in development environment")
+
+case "staging":
+fmt.Println("Running in staging environment")
+
+case "production":
+fmt.Println("Running in production environment")
+
+default:
+fmt.Println("Invalid environment:", environment)
+os.Exit(1)
+}
+}
+```
+
+Run:
+
+```bash
+APP_ENV=staging go run main.go
+```
+
+Expected output:
+
+```text
+Running in staging environment
+```
+
+This solution uses a `switch` statement to keep environment-specific behavior organized.
+
+### Solution 2: Configuration Loader
+
+**File: config.go**
+
+```go
+package config
+
+import (
+"fmt"
+"os"
+)
+
+type Config struct {
+Environment string
+Port string
+DatabaseURL string
+LogLevel string
+}
+
+func Load() (Config, error) {
+cfg := Config{
+Environment: getEnv("APP_ENV", "development"),
+Port: getEnv("PORT", "8080"),
+DatabaseURL: os.Getenv("DATABASE_URL"),
+LogLevel: getEnv("LOG_LEVEL", "info"),
+}
+
+if cfg.DatabaseURL == "" {
+return Config{}, fmt.Errorf("DATABASE_URL is required")
+}
+
+switch cfg.Environment {
+case "development", "staging", "production":
+default:
+return Config{}, fmt.Errorf("invalid environment")
+}
+
+return cfg, nil
+}
+
+func getEnv(key, fallback string) string {
+value := os.Getenv(key)
+
+if value == "" {
+return fallback
+}
+
+return value
+}
+```
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+
+"myapp/config"
+)
+
+func main() {
+cfg, err := config.Load()
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Environment:", cfg.Environment)
+fmt.Println("Port:", cfg.Port)
+fmt.Println("Log level:", cfg.LogLevel)
+fmt.Println("Database configuration loaded")
+}
+```
+
+Run:
+
+```bash
+APP_ENV=development \
+DATABASE_URL=postgres://localhost:5432/myapp_dev \
+go run .
+```
+
+Expected output:
+
+```text
+Environment: development
+Port: 8080
+Log level: info
+Database configuration loaded
+```
+
+The configuration is loaded once and then passed to the application.
+
+### Solution 3: Feature Flag System
+
+**File: main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func main() {
+enabled := os.Getenv("FEATURE_NEW_DASHBOARD") == "true"
+
+if enabled {
+fmt.Println("New dashboard is enabled")
+return
+}
+
+fmt.Println("New dashboard is disabled")
+}
+```
+
+Run:
+
+```bash
+FEATURE_NEW_DASHBOARD=true go run main.go
+```
+
+Expected output:
+
+```text
+New dashboard is enabled
+```
+
+Run without the variable:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+New dashboard is disabled
+```
+
+The feature remains disabled by default, which is a safer starting point for an unfinished feature.
+
+---
+
+## Summary
+
+Environment management is an essential part of building reliable and secure Go applications.
+
+In this lesson, you learned:
+
+- **Environment management:** Organizes application configuration across development, staging, and production.
+- **Development environment:** Provides a safe place to write code, debug, and experiment.
+- **Staging environment:** Allows production-like testing before releasing changes.
+- **Production environment:** Serves real users and requires strict security and reliability controls.
+- **Twelve-Factor configuration:** Recommends keeping deployment-specific configuration outside application code.
+- **Environment variables:** Allow Go applications to receive configuration through the `os` package.
+- **Configuration validation:** Ensures required settings exist and contain acceptable values before startup.
+- **.env files:** Simplify local development configuration but require an explicitly installed external loader such as `godotenv`.
+- **Credential separation:** Prevents development and staging environments from sharing production access credentials.
+- **Data safety:** Encourages synthetic or properly anonymized testing data instead of real production data.
+- **Feature flags:** Allow functionality to be enabled or disabled independently of deployment.
+- **Configuration packages:** Centralize environment loading, defaults, validation, and application settings.
+- **Deployment configuration:** Allows the same Go application to run across different infrastructure without changing its source code.
+
+The most important principle is to keep application code separate from environment-specific configuration, protect secrets, validate settings at startup, and never allow development activities to put production systems or user data at risk.

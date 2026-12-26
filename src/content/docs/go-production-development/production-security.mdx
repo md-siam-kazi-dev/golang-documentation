@@ -1,38 +1,2402 @@
 ---
 title: "Production Security"
-description: "Learn about production security in Go."
 order: 11
 section: "Go - Production Development"
-slug: "production-security"
+description: "Learn how to secure Go applications in production with HTTPS, security middleware, input validation, password hashing, rate limiting, and dependency management."
 ---
 
-Production Security is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine your Go API is a building that stores valuable information. You install strong doors, verify visitors, restrict access to sensitive rooms, and monitor suspicious activity.
 
-## Overview
+Production security works in the same way. You must protect communication, validate incoming data, authenticate users safely, restrict access, and keep dependencies updated.
 
-Production Security fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Security is not a single feature that you add before deployment. It is a continuous process involving application code, infrastructure, dependencies, configuration, and operational practices.
 
-## Key Concepts
+---
 
-- Understand the core idea behind production security.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Understanding Production Security
 
-## Example
+Production security means protecting an application, its users, and its data against unauthorized access, misuse, and attacks.
+
+A secure Go backend should protect several areas:
+
+- Communication between clients and servers.
+- User authentication and authorization.
+- Incoming request data.
+- Database queries and stored information.
+- Application secrets and credentials.
+- Network resources and application availability.
+- Dependencies and build infrastructure.
+
+### 1.1 Authentication vs Authorization
+
+Authentication answers the question: Who are you?
+
+Authorization answers the question: What are you allowed to do?
+
+For example, a user may successfully log in to an application. However, that does not automatically give the user permission to access another user's private profile or modify administrator settings.
+
+Both controls are necessary.
+
+### 1.2 Common Security Threats
+
+| Threat | Description |
+|---|---|
+| SQL injection | Malicious input changes a database query |
+| Cross-site scripting | Untrusted content executes as browser script |
+| Brute force | Repeated attempts to guess credentials |
+| Credential theft | Attackers obtain passwords or tokens |
+| Denial of service | Excessive requests consume resources |
+| Information leakage | Sensitive data appears in responses or logs |
+| Vulnerable dependencies | Third-party packages contain known security flaws |
+
+No single middleware can prevent every threat.
+
+A secure application uses multiple defensive layers so that one failure does not automatically compromise the entire system.
+
+---
+
+## 2. HTTPS Everywhere
+
+HTTPS protects communication between a client and a server using TLS.
+
+Without HTTPS, network traffic may be intercepted or modified by someone positioned between the client and the server.
+
+HTTPS provides three important protections:
+
+- **Confidentiality:** Network observers cannot normally read encrypted application traffic.
+- **Integrity:** Unauthorized modification of traffic can be detected.
+- **Authentication:** Clients can verify the server's identity through its certificate.
+
+### 2.1 HTTP vs HTTPS
+
+HTTP usually uses port 80, while HTTPS usually uses port 443.
+
+A production API should expose HTTPS to clients rather than sending passwords, access tokens, or personal information over unencrypted connections.
+
+Example:
+
+```text
+Unsafe:
+http://api.example.com/login
+
+Secure:
+https://api.example.com/login
+```
+
+HTTPS must be configured correctly. A valid certificate, trusted certificate authority, appropriate TLS configuration, and secure renewal process are all important.
+
+### 2.2 TLS at a Reverse Proxy
+
+A common production architecture terminates TLS at a reverse proxy.
+
+```text
+Client
+  |
+  | HTTPS
+  v
+Reverse Proxy
+  |
+  | Private HTTP or HTTPS
+  v
+Go API
+  |
+  v
+Database
+```
+
+A proxy such as Caddy or Nginx can manage public TLS certificates and forward requests to the Go application.
+
+If the proxy and application communicate over a private network, HTTP may be acceptable in some architectures. For communication across untrusted networks, use TLS between services too.
+
+### 2.3 Redirect HTTP to HTTPS
+
+If your infrastructure exposes both HTTP and HTTPS, redirect HTTP requests to HTTPS.
+
+When TLS terminates at a reverse proxy, configure the redirect at the proxy rather than relying only on the Go application.
+
+If the Go server itself handles public HTTP, a simple redirect handler can be used.
+
+**File: redirect.go**
 
 ```go
 package main
 
-import "fmt"
+import (
+    "net/http"
+)
 
-func main() {
-	fmt.Println("Hello from Production Security")
+func httpsRedirect(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        if r.TLS == nil {
+            target := "https://" + r.Host + r.URL.RequestURI()
+
+            http.Redirect(
+                w,
+                r,
+                target,
+                http.StatusPermanentRedirect,
+            )
+
+            return
+        }
+
+        next.ServeHTTP(w, r)
+    })
 }
 ```
 
-## Next Steps
+This example checks whether the request arrived directly over TLS.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying production security to a small project.
+Do not use this check blindly behind a reverse proxy. The Go application may receive internal HTTP even when the original client used HTTPS. In that architecture, trust forwarded protocol information only from a known proxy.
+
+### 2.4 Secure TLS Configuration
+
+Go's `net/http` package supports HTTPS directly.
+
+**File: main.go**
+
+```go
+package main
+
+import (
+    "log"
+    "net/http"
+)
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /health", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        w.Write([]byte("OK"))
+    })
+
+    server := &http.Server{
+        Addr:    ":8443",
+        Handler: mux,
+    }
+
+    log.Println("HTTPS server running")
+
+    log.Fatal(server.ListenAndServeTLS(
+        "server.crt",
+        "server.key",
+    ))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+HTTPS server running
+```
+
+The certificate and private key must exist at the configured paths.
+
+For production, use certificates issued by a trusted certificate authority and keep private keys protected. Do not commit private keys to Git.
+
+---
+
+## 3. Security Headers Middleware
+
+HTTP security headers tell browsers how to handle application content and certain browser features.
+
+They provide an additional layer of protection against common browser-based attacks.
+
+A Go middleware can set these headers on responses.
+
+### 3.1 Important Security Headers
+
+| Header | Purpose |
+|---|---|
+| Strict-Transport-Security | Tells browsers to use HTTPS |
+| X-Content-Type-Options | Prevents MIME type sniffing |
+| X-Frame-Options | Controls framing by other websites |
+| Content-Security-Policy | Restricts browser content sources |
+| Referrer-Policy | Controls referrer information |
+| Permissions-Policy | Restricts selected browser features |
+
+Not every header is appropriate for every application.
+
+For example, a strict Content Security Policy must account for the scripts, styles, images, and other resources your frontend actually uses.
+
+### 3.2 Create Security Headers Middleware
+
+**File: security_headers.go**
+
+```go
+package main
+
+import "net/http"
+
+func securityHeaders(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        headers := w.Header()
+
+        headers.Set(
+            "X-Content-Type-Options",
+            "nosniff",
+        )
+
+        headers.Set(
+            "X-Frame-Options",
+            "DENY",
+        )
+
+        headers.Set(
+            "Referrer-Policy",
+            "strict-origin-when-cross-origin",
+        )
+
+        headers.Set(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=()",
+        )
+
+        headers.Set(
+            "Strict-Transport-Security",
+            "max-age=31536000",
+        )
+
+        next.ServeHTTP(w, r)
+    })
+}
+```
+
+The middleware adds headers before passing the request to the next handler.
+
+The HSTS header should only be sent when the application is accessed through HTTPS. If TLS terminates at a trusted reverse proxy, configure HSTS there or ensure the application uses reliable proxy-aware HTTPS configuration.
+
+### 3.3 Add Content Security Policy
+
+Content Security Policy, or CSP, controls which content sources a browser is allowed to load.
+
+For an API that does not serve HTML, CSP may have limited value. It becomes especially useful when your backend also serves a frontend.
+
+An example policy is:
+
+```text
+default-src 'self'; object-src 'none'; frame-ancestors 'none'
+```
+
+This policy restricts content to the same origin by default, disables embedded objects, and prevents other sites from framing the page.
+
+A production CSP should be tested against the actual frontend. An overly strict policy can break legitimate application functionality.
+
+### 3.4 Test Security Headers
+
+Create a simple test.
+
+**File: security_headers_test.go**
+
+```go
+package main
+
+import (
+    "net/http"
+    "net/http/httptest"
+    "testing"
+)
+
+func TestSecurityHeaders(t *testing.T) {
+    handler := securityHeaders(
+        http.HandlerFunc(func(
+            w http.ResponseWriter,
+            r *http.Request,
+        ) {
+            w.WriteHeader(http.StatusOK)
+        }),
+    )
+
+    request := httptest.NewRequest(
+        http.MethodGet,
+        "/",
+        nil,
+    )
+
+    response := httptest.NewRecorder()
+
+    handler.ServeHTTP(response, request)
+
+    if response.Code != http.StatusOK {
+        t.Fatalf(
+            "expected 200, got %d",
+            response.Code,
+        )
+    }
+
+    if response.Header().Get(
+        "X-Content-Type-Options",
+    ) != "nosniff" {
+        t.Fatal("missing nosniff header")
+    }
+
+    if response.Header().Get(
+        "X-Frame-Options",
+    ) != "DENY" {
+        t.Fatal("missing frame protection")
+    }
+}
+```
+
+Run:
+
+```bash
+go test ./...
+```
+
+Expected output:
+
+```text
+ok      example.com/security
+```
+
+The exact package name depends on your module.
+
+---
+
+## 4. Input Validation
+
+Input validation ensures that incoming data follows the application's expected format and business rules.
+
+Never assume that data from a browser, mobile application, or another API is trustworthy.
+
+Attackers can bypass frontend validation and send requests directly to your backend.
+
+### 4.1 Validate Every Input Boundary
+
+Consider a registration endpoint that accepts:
+
+```json
+{
+  "name": "Siam",
+  "email": "siam@example.com",
+  "age": 21
+}
+```
+
+The backend should verify:
+
+- Required fields are present.
+- Strings are within allowed lengths.
+- Email addresses follow an acceptable format.
+- Numeric values fall within valid ranges.
+- Unknown or unexpected fields are handled deliberately.
+- Business rules are satisfied.
+
+Validation should happen before data reaches business logic or a database.
+
+### 4.2 Limit Request Body Size
+
+An attacker may send an extremely large request body to consume memory or processing resources.
+
+Go provides `http.MaxBytesReader` to limit request body size.
+
+**File: validation.go**
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "errors"
+    "io"
+    "net/http"
+    "strings"
+)
+
+type RegisterRequest struct {
+    Name  string `json:"name"`
+    Email string `json:"email"`
+    Age   int    `json:"age"`
+}
+
+func registerHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    r.Body = http.MaxBytesReader(
+        w,
+        r.Body,
+        1<<20,
+    )
+
+    decoder := json.NewDecoder(r.Body)
+    decoder.DisallowUnknownFields()
+
+    var input RegisterRequest
+
+    if err := decoder.Decode(&input); err != nil {
+        http.Error(
+            w,
+            "Invalid request body",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    if err := decoder.Decode(&struct{}{}); !errors.Is(
+        err,
+        io.EOF,
+    ) {
+        http.Error(
+            w,
+            "Request must contain one JSON value",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    input.Name = strings.TrimSpace(input.Name)
+    input.Email = strings.TrimSpace(input.Email)
+
+    if input.Name == "" || len(input.Name) > 100 {
+        http.Error(
+            w,
+            "Invalid name",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    if !strings.Contains(input.Email, "@") ||
+        len(input.Email) > 254 {
+        http.Error(
+            w,
+            "Invalid email",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    if input.Age < 18 || input.Age > 120 {
+        http.Error(
+            w,
+            "Invalid age",
+            http.StatusBadRequest,
+        )
+        return
+    }
+
+    w.WriteHeader(http.StatusCreated)
+    w.Write([]byte("Registration accepted"))
+}
+```
+
+The email check here is intentionally basic. Real applications should use a well-tested email validation approach and still verify ownership through an email confirmation process.
+
+### 4.3 Run the Validation Example
+
+**File: main.go**
+
+```go
+package main
+
+import "net/http"
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc(
+        "POST /register",
+        registerHandler,
+    )
+
+    http.ListenAndServe(":8080", mux)
+}
+```
+
+Start the application:
+
+```bash
+go run .
+```
+
+Send a valid request:
+
+```bash
+curl -i \
+  -X POST \
+  http://localhost:8080/register \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Siam","email":"siam@example.com","age":21}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 201 Created
+
+Registration accepted
+```
+
+Send invalid data:
+
+```bash
+curl -i \
+  -X POST \
+  http://localhost:8080/register \
+  -H "Content-Type: application/json" \
+  -d '{"name":"","email":"bad","age":10}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+
+Invalid name
+```
+
+### 4.4 Validate Business Rules Too
+
+Format validation is not enough.
+
+For example, an order API should verify that:
+
+- The requested product exists.
+- The product is available.
+- The requested quantity is positive.
+- The user is allowed to purchase the product.
+- The price comes from trusted server-side data.
+
+Never trust a price or role sent by the client simply because it has the correct JSON type.
+
+---
+
+## 5. SQL Injection Prevention
+
+SQL injection occurs when untrusted input changes the structure of a database query.
+
+It commonly happens when an application constructs SQL by concatenating user input into query strings.
+
+### 5.1 An Unsafe SQL Query
+
+Consider a login query:
+
+```go
+query := "SELECT id FROM users WHERE email = '" +
+    email + "'"
+```
+
+If the input contains SQL syntax, the resulting query may behave differently from what the developer intended.
+
+The database cannot reliably distinguish user data from SQL instructions when they are mixed into a query string.
+
+### 5.2 Use Parameterized Queries
+
+Use placeholders and pass values separately.
+
+**File: user_repository.go**
+
+```go
+package main
+
+import (
+    "context"
+    "database/sql"
+    "errors"
+)
+
+type User struct {
+    ID    int64
+    Email string
+}
+
+func FindUserByEmail(
+    ctx context.Context,
+    db *sql.DB,
+    email string,
+) (User, error) {
+    var user User
+
+    query := `
+        SELECT id, email
+        FROM users
+        WHERE email = $1
+    `
+
+    err := db.QueryRowContext(
+        ctx,
+        query,
+        email,
+    ).Scan(
+        &user.ID,
+        &user.Email,
+    )
+
+    if errors.Is(err, sql.ErrNoRows) {
+        return User{}, errors.New("user not found")
+    }
+
+    if err != nil {
+        return User{}, err
+    }
+
+    return user, nil
+}
+```
+
+The `$1` placeholder is used by PostgreSQL.
+
+Other database drivers may use different placeholder syntax, such as `?`.
+
+### 5.3 Why Parameterized Queries Work
+
+Parameterized queries separate SQL instructions from user-supplied values.
+
+The database driver sends the values as parameters rather than treating them as part of the SQL command.
+
+Use parameters for:
+
+- Login queries.
+- Search endpoints.
+- Filtering.
+- Pagination values.
+- User profile lookups.
+- Database updates.
+
+### 5.4 Dynamic SQL Requires Care
+
+Placeholders generally cannot represent table names, column names, or SQL keywords.
+
+If users can choose a sorting field, use a fixed allowlist.
+
+For example:
+
+```go
+sortColumns := map[string]string{
+    "name":       "name",
+    "created_at": "created_at",
+    "email":      "email",
+}
+
+column, ok := sortColumns[userSort]
+
+if !ok {
+    column = "created_at"
+}
+
+query := "SELECT id, email FROM users ORDER BY " +
+    column
+```
+
+The selected SQL fragment comes from trusted application code, not directly from user input.
+
+---
+
+## 6. Cross-Site Scripting Prevention
+
+Cross-Site Scripting, commonly called XSS, happens when untrusted content is interpreted as executable browser content.
+
+For example, a user may submit text containing HTML or JavaScript. If an application inserts that content into a webpage without appropriate handling, another visitor's browser may execute it.
+
+### 6.1 Common XSS Types
+
+**Stored XSS**
+
+Malicious content is saved in a database and later displayed to other users.
+
+**Reflected XSS**
+
+Malicious input is included in a server response, often through a URL or request parameter.
+
+**DOM-based XSS**
+
+Frontend JavaScript uses untrusted data in an unsafe DOM operation.
+
+### 6.2 Escape Untrusted HTML
+
+Go's `html/template` package automatically escapes data in many HTML contexts.
+
+**File: xss.go**
+
+```go
+package main
+
+import (
+    "html/template"
+    "net/http"
+)
+
+var page = template.Must(
+    template.New("page").Parse(`
+        <!doctype html>
+        <html>
+        <body>
+            <h1>Welcome</h1>
+            <p>{{.Message}}</p>
+        </body>
+        </html>
+    `),
+)
+
+func pageHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    message := r.URL.Query().Get("message")
+
+    err := page.Execute(w, struct {
+        Message string
+    }{
+        Message: message,
+    })
+
+    if err != nil {
+        http.Error(
+            w,
+            "Unable to render page",
+            http.StatusInternalServerError,
+        )
+    }
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Request:
+
+```bash
+curl "http://localhost:8080/?message=%3Cscript%3Ealert(1)%3C%2Fscript%3E"
+```
+
+The response contains escaped markup instead of an executable script element.
+
+### 6.3 Avoid Unsafe Template Functions
+
+Do not use `template.HTML` to mark untrusted input as trusted HTML.
+
+For example:
+
+```go
+trusted := template.HTML(userInput)
+```
+
+This disables normal escaping for that value and can create an XSS vulnerability.
+
+Only use trusted HTML types for content that has been safely constructed or sanitized for its intended context.
+
+### 6.4 Frontend Considerations
+
+A Go backend cannot prevent every frontend XSS vulnerability.
+
+Frontend applications should:
+
+- Prefer safe text rendering.
+- Avoid inserting untrusted values through unsafe HTML APIs.
+- Sanitize user-generated rich HTML when HTML rendering is required.
+- Use an appropriate Content Security Policy.
+- Avoid trusting data merely because it came from your own database.
+
+Stored data can still be malicious.
+
+---
+
+## 7. Password Hashing with bcrypt
+
+Passwords should never be stored as plain text.
+
+If an attacker obtains a database backup containing plain-text passwords, every affected account becomes immediately exposed.
+
+Instead, store a password hash created with a password-hashing algorithm.
+
+### 7.1 Hashing vs Encryption
+
+Encryption is designed to be reversible with the correct key.
+
+Password hashing is designed to be one-way.
+
+When a user logs in, the application hashes or verifies the submitted password against the stored password hash.
+
+It does not need to decrypt the original password.
+
+### 7.2 Why bcrypt?
+
+bcrypt is an established password-hashing algorithm designed to make password guessing expensive.
+
+It uses a configurable cost factor to control the computational effort required.
+
+bcrypt is an external package, not part of the Go standard library.
+
+Install it:
+
+```bash
+go get golang.org/x/crypto/bcrypt
+```
+
+### 7.3 Hash a Password
+
+**External package:** `golang.org/x/crypto/bcrypt`
+
+**File: password.go**
+
+```go
+package main
+
+import (
+    "golang.org/x/crypto/bcrypt"
+)
+
+func HashPassword(password string) (string, error) {
+    hash, err := bcrypt.GenerateFromPassword(
+        []byte(password),
+        bcrypt.DefaultCost,
+    )
+
+    if err != nil {
+        return "", err
+    }
+
+    return string(hash), nil
+}
+```
+
+The generated hash includes the information bcrypt needs for verification, including its cost and salt.
+
+Store the resulting hash in the database, not the original password.
+
+### 7.4 Verify a Password
+
+Add a verification function:
+
+```go
+func VerifyPassword(
+    password string,
+    storedHash string,
+) bool {
+    err := bcrypt.CompareHashAndPassword(
+        []byte(storedHash),
+        []byte(password),
+    )
+
+    return err == nil
+}
+```
+
+Example:
+
+**File: main.go**
+
+```go
+package main
+
+import (
+    "fmt"
+    "log"
+)
+
+func main() {
+    password := "strong-example-password"
+
+    hash, err := HashPassword(password)
+    if err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println("Password hashed")
+
+    valid := VerifyPassword(password, hash)
+
+    fmt.Println("Password valid:", valid)
+
+    invalid := VerifyPassword(
+        "incorrect-password",
+        hash,
+    )
+
+    fmt.Println("Wrong password valid:", invalid)
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Password hashed
+Password valid: true
+Wrong password valid: false
+```
+
+The actual hash is intentionally not printed.
+
+### 7.5 Password Storage Rules
+
+Follow these practices:
+
+- Never store plain-text passwords.
+- Never log passwords.
+- Use a password-hashing algorithm designed for this purpose.
+- Use a suitable cost factor and benchmark it on production hardware.
+- Enforce reasonable password length limits.
+- Require secure password reset procedures.
+- Protect password reset tokens.
+- Consider multi-factor authentication for sensitive accounts.
+
+bcrypt has a maximum input length of 72 bytes. Applications using bcrypt should enforce an appropriate byte-length policy rather than silently assuming longer passwords are fully protected.
+
+For new systems, Argon2id is also a strong password-hashing option. Select a maintained implementation and appropriate parameters.
+
+---
+
+## 8. Rate Limiting
+
+Rate limiting controls how frequently a client can make requests.
+
+Without rate limiting, an attacker may repeatedly submit login attempts, consume application resources, or overload expensive endpoints.
+
+### 8.1 Why Rate Limiting Matters
+
+Consider a login endpoint.
+
+An attacker may attempt thousands of password combinations against the same account.
+
+Rate limiting can reduce the number of attempts allowed within a time window.
+
+It is also useful for:
+
+- Password reset endpoints.
+- Registration.
+- Search APIs.
+- Expensive report generation.
+- Public APIs with usage quotas.
+
+### 8.2 Token Bucket Concept
+
+A token bucket is a common rate-limiting algorithm.
+
+Imagine a bucket that holds a limited number of tokens.
+
+Each request consumes one token. Tokens are added back gradually at a configured rate.
+
+If the bucket has no tokens, additional requests are rejected until tokens become available.
+
+### 8.3 Implement a Simple Rate Limiter
+
+The following example uses the standard library.
+
+It is intentionally a small in-memory implementation for learning and single-process applications.
+
+**File: rate_limit.go**
+
+```go
+package main
+
+import (
+    "net"
+    "net/http"
+    "sync"
+    "time"
+)
+
+type visitor struct {
+    tokens     float64
+    lastUpdate time.Time
+}
+
+type RateLimiter struct {
+    mu       sync.Mutex
+    visitors map[string]*visitor
+    capacity float64
+    rate     float64
+}
+
+func NewRateLimiter(
+    capacity float64,
+    rate float64,
+) *RateLimiter {
+    return &RateLimiter{
+        visitors: make(map[string]*visitor),
+        capacity: capacity,
+        rate:     rate,
+    }
+}
+
+func (l *RateLimiter) Allow(key string) bool {
+    l.mu.Lock()
+    defer l.mu.Unlock()
+
+    now := time.Now()
+
+    v, exists := l.visitors[key]
+
+    if !exists {
+        v = &visitor{
+            tokens:     l.capacity,
+            lastUpdate: now,
+        }
+
+        l.visitors[key] = v
+    }
+
+    elapsed := now.Sub(v.lastUpdate).Seconds()
+
+    v.tokens += elapsed * l.rate
+
+    if v.tokens > l.capacity {
+        v.tokens = l.capacity
+    }
+
+    v.lastUpdate = now
+
+    if v.tokens < 1 {
+        return false
+    }
+
+    v.tokens--
+
+    return true
+}
+
+func clientIP(r *http.Request) string {
+    host, _, err := net.SplitHostPort(r.RemoteAddr)
+
+    if err != nil {
+        return r.RemoteAddr
+    }
+
+    return host
+}
+
+func rateLimitMiddleware(
+    limiter *RateLimiter,
+    next http.Handler,
+) http.Handler {
+    return http.HandlerFunc(func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        if !limiter.Allow(clientIP(r)) {
+            w.Header().Set("Retry-After", "1")
+
+            http.Error(
+                w,
+                "Too many requests",
+                http.StatusTooManyRequests,
+            )
+
+            return
+        }
+
+        next.ServeHTTP(w, r)
+    })
+}
+```
+
+This example identifies clients through the direct connection address.
+
+Behind a reverse proxy, `RemoteAddr` may identify the proxy rather than the original client. If you need client-based limits, use forwarded information only after configuring trusted proxies correctly.
+
+### 8.4 Apply Rate Limiting
+
+**File: main.go**
+
+```go
+package main
+
+import (
+    "log"
+    "net/http"
+)
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        w.Write([]byte("API is running"))
+    })
+
+    limiter := NewRateLimiter(5, 1)
+
+    handler := rateLimitMiddleware(
+        limiter,
+        mux,
+    )
+
+    log.Println("Server running on :8080")
+
+    log.Fatal(http.ListenAndServe(
+        ":8080",
+        handler,
+    ))
+}
+```
+
+Start the server:
+
+```bash
+go run .
+```
+
+Send requests:
+
+```bash
+curl -i http://localhost:8080/
+```
+
+Expected response for an allowed request:
+
+```text
+HTTP/1.1 200 OK
+
+API is running
+```
+
+After the available tokens are consumed, additional requests receive:
+
+```text
+HTTP/1.1 429 Too Many Requests
+
+Too many requests
+```
+
+### 8.5 Limitations of In-Memory Rate Limiting
+
+This implementation is not sufficient for many production deployments.
+
+Its limitations include:
+
+- Every process maintains separate counters.
+- Restarting the application clears the counters.
+- The visitor map can grow without cleanup.
+- IP-based limits can affect multiple users behind one network.
+- Attackers may distribute requests across multiple addresses.
+
+For a multi-instance application, use a shared rate-limiting store or enforce limits at an API gateway or reverse proxy.
+
+Also consider account-based limits for login attempts and password resets.
+
+---
+
+## 9. Secrets Management
+
+Secrets are sensitive values that should not be exposed to unauthorized users or systems.
+
+Common examples include:
+
+- Database passwords.
+- JWT signing keys.
+- Private API tokens.
+- Cloud credentials.
+- Encryption keys.
+- SMTP passwords.
+
+### 9.1 Never Hardcode Secrets
+
+This is unsafe:
+
+```go
+const databasePassword = "my-production-password"
+```
+
+A secret stored in source code may appear in Git history, logs, compiled artifacts, or shared repositories.
+
+Removing it from the latest commit does not guarantee that it has disappeared from previous history.
+
+If a secret is exposed, revoke or rotate it.
+
+### 9.2 Read Secrets from Environment Variables
+
+Go provides `os.Getenv` and `os.LookupEnv`.
+
+**File: secrets.go**
+
+```go
+package main
+
+import (
+    "errors"
+    "os"
+)
+
+func loadJWTSecret() ([]byte, error) {
+    secret, ok := os.LookupEnv("JWT_SECRET")
+
+    if !ok || secret == "" {
+        return nil, errors.New(
+            "JWT_SECRET is required",
+        )
+    }
+
+    if len(secret) < 32 {
+        return nil, errors.New(
+            "JWT_SECRET is too short",
+        )
+    }
+
+    return []byte(secret), nil
+}
+```
+
+The length check is a basic configuration safeguard. For cryptographic keys, use the requirements of the specific algorithm rather than assuming every key should have the same format.
+
+Run locally:
+
+```bash
+export JWT_SECRET="a-long-random-secret-value-for-testing"
+go run .
+```
+
+Expected behavior:
+
+```text
+JWT secret loaded successfully.
+```
+
+### 9.3 Generate Random Secrets
+
+Use cryptographically secure randomness when generating application secrets.
+
+Go provides `crypto/rand`.
+
+**File: generate_secret.go**
+
+```go
+package main
+
+import (
+    "crypto/rand"
+    "encoding/hex"
+    "fmt"
+    "log"
+)
+
+func main() {
+    secret := make([]byte, 32)
+
+    if _, err := rand.Read(secret); err != nil {
+        log.Fatal(err)
+    }
+
+    fmt.Println(hex.EncodeToString(secret))
+}
+```
+
+Run:
+
+```bash
+go run generate_secret.go
+```
+
+Expected output:
+
+```text
+A random hexadecimal secret containing 64 characters
+```
+
+The actual value will be different every time.
+
+Do not regenerate signing keys on every application startup. Generate them securely, store them in an appropriate secrets system, and load the same configured key when the application starts.
+
+### 9.4 Production Secret Storage
+
+Possible secret storage approaches include:
+
+- Protected environment files.
+- Cloud secrets managers.
+- Dedicated secret-management services.
+- Container orchestration secret facilities.
+- Restricted deployment environment variables.
+
+The correct choice depends on your infrastructure.
+
+A production secrets system should support access control, rotation, auditing, and secure delivery to applications.
+
+### 9.5 Secret Rotation
+
+Secrets should be replaceable without unnecessarily disrupting the application.
+
+A rotation process generally involves:
+
+1. Generate a new secret.
+2. Update the secret store.
+3. Deploy or reload applications using it.
+4. Verify that new credentials work.
+5. Revoke the old secret when safe.
+
+For signing keys, rotation may require a period where the application accepts both old and new keys so existing tokens can be handled safely.
+
+---
+
+## 10. Dependency Updates and govulncheck
+
+A Go application depends on packages maintained by the Go project or external developers.
+
+A dependency may introduce a vulnerability even if your own code is correct.
+
+Keeping dependencies updated and checking known vulnerabilities are important parts of production security.
+
+### 10.1 Inspect Dependencies
+
+List your module dependencies:
+
+```bash
+go list -m all
+```
+
+View why a dependency is included:
+
+```bash
+go mod why example.com/some-package
+```
+
+Inspect dependency information before upgrading packages.
+
+Do not blindly update every dependency in a production release without testing compatibility.
+
+### 10.2 Update Dependencies
+
+Check which dependencies have newer versions:
+
+```bash
+go list -m -u all
+```
+
+Update dependencies deliberately:
+
+```bash
+go get -u ./...
+```
+
+Then clean and verify module files:
+
+```bash
+go mod tidy
+```
+
+Run your tests:
+
+```bash
+go test ./...
+```
+
+Review the resulting changes to `go.mod` and `go.sum` before committing them.
+
+### 10.3 What Is govulncheck?
+
+`govulncheck` is an external Go security tool that checks Go code and dependencies against known vulnerability information.
+
+It uses vulnerability database information and analyzes which vulnerable functions are actually reachable from your application.
+
+This can help distinguish a dependency that merely contains a vulnerable function from one that your application actually calls.
+
+However, a clean result does not prove that your application has no security vulnerabilities.
+
+### 10.4 Install govulncheck
+
+Install the tool:
+
+```bash
+go install golang.org/x/vuln/cmd/govulncheck@latest
+```
+
+Make sure your Go binary directory is included in `PATH`.
+
+Run:
+
+```bash
+govulncheck ./...
+```
+
+The tool analyzes your packages and dependencies.
+
+Possible results include:
+
+- No vulnerabilities found.
+- Vulnerable dependency detected.
+- Vulnerable symbol reachable from application code.
+- A finding requiring review or an update.
+
+### 10.5 Add Vulnerability Checks to CI
+
+A CI workflow can run:
+
+```yaml
+- name: Install govulncheck
+  run: go install golang.org/x/vuln/cmd/govulncheck@latest
+
+- name: Check vulnerabilities
+  run: govulncheck ./...
+```
+
+For a tightly controlled production pipeline, pin and manage the tool version rather than automatically installing an unreviewed latest version every time.
+
+Review findings, update affected dependencies, and run tests before releasing.
+
+---
+
+## 11. Least Privilege
+
+Least privilege means giving users, services, and application components only the permissions they need.
+
+If one component is compromised, limited permissions reduce the potential damage.
+
+### 11.1 Database Permissions
+
+A Go API should not normally connect to PostgreSQL using the database superuser.
+
+Instead, create an application-specific database account.
+
+For example:
+
+```sql
+CREATE ROLE app_user
+WITH LOGIN PASSWORD 'use-a-secure-generated-password';
+
+GRANT CONNECT ON DATABASE appdb TO app_user;
+```
+
+After connecting to the application database, grant only the required schema and table permissions.
+
+For example:
+
+```sql
+GRANT USAGE ON SCHEMA public TO app_user;
+
+GRANT SELECT, INSERT, UPDATE, DELETE
+ON TABLE users
+TO app_user;
+```
+
+A production application may need additional permissions for sequences, migrations, or other tables.
+
+Migration credentials should be separated from ordinary application credentials when practical.
+
+### 11.2 Linux User Permissions
+
+Run your Go application using a dedicated account instead of root.
+
+For example:
+
+```ini
+[Service]
+User=goapi
+Group=goapi
+ExecStart=/opt/go-api/current/api
+```
+
+This limits access to files and system resources that the application does not need.
+
+### 11.3 File Permissions
+
+Protect configuration and private files.
+
+Examples:
+
+```bash
+sudo chmod 640 /etc/go-api/app.env
+sudo chmod 750 /opt/go-api
+sudo chmod 750 /opt/go-api/current
+```
+
+The exact ownership and permissions must allow the application to read its configuration and executable while preventing unnecessary access.
+
+### 11.4 Network Permissions
+
+Do not expose every application service to the public internet.
+
+A typical setup might allow:
+
+- HTTPS traffic to the reverse proxy.
+- SSH from authorized administrative networks.
+- Private application communication between trusted services.
+- Database connections only from approved application hosts.
+
+Restricting network access reduces the number of reachable attack surfaces.
+
+---
+
+## 12. Complete Example: Go Security Middleware
+
+Now combine security headers, request size limits, rate limiting, and basic request validation into one small Go API.
+
+The example uses only the Go standard library.
+
+The API will expose:
+
+- `GET /health` for health checks.
+- `POST /register` for accepting registration data.
+
+It will apply security middleware to incoming requests.
+
+### 12.1 Project Structure
+
+```text
+secure-api/
+├── go.mod
+├── main.go
+├── middleware.go
+└── handler.go
+```
+
+Initialize the module:
+
+```bash
+go mod init example.com/secure-api
+```
+
+### 12.2 Create Security Middleware
+
+**File: middleware.go**
+
+```go
+package main
+
+import (
+    "net"
+    "net/http"
+    "sync"
+    "time"
+)
+
+func securityHeaders(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        h := w.Header()
+
+        h.Set("X-Content-Type-Options", "nosniff")
+        h.Set("X-Frame-Options", "DENY")
+
+        h.Set(
+            "Referrer-Policy",
+            "strict-origin-when-cross-origin",
+        )
+
+        h.Set(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=()",
+        )
+
+        next.ServeHTTP(w, r)
+    })
+}
+
+type visitor struct {
+    tokens     float64
+    lastUpdate time.Time
+}
+
+type RateLimiter struct {
+    mu       sync.Mutex
+    visitors map[string]*visitor
+    capacity float64
+    rate     float64
+}
+
+func NewRateLimiter(
+    capacity float64,
+    rate float64,
+) *RateLimiter {
+    return &RateLimiter{
+        visitors: make(map[string]*visitor),
+        capacity: capacity,
+        rate:     rate,
+    }
+}
+
+func (l *RateLimiter) Allow(key string) bool {
+    l.mu.Lock()
+    defer l.mu.Unlock()
+
+    now := time.Now()
+
+    v, exists := l.visitors[key]
+
+    if !exists {
+        v = &visitor{
+            tokens:     l.capacity,
+            lastUpdate: now,
+        }
+
+        l.visitors[key] = v
+    }
+
+    elapsed := now.Sub(v.lastUpdate).Seconds()
+
+    v.tokens += elapsed * l.rate
+
+    if v.tokens > l.capacity {
+        v.tokens = l.capacity
+    }
+
+    v.lastUpdate = now
+
+    if v.tokens < 1 {
+        return false
+    }
+
+    v.tokens--
+
+    return true
+}
+
+func requestIP(r *http.Request) string {
+    host, _, err := net.SplitHostPort(r.RemoteAddr)
+
+    if err != nil {
+        return r.RemoteAddr
+    }
+
+    return host
+}
+
+func rateLimit(
+    limiter *RateLimiter,
+    next http.Handler,
+) http.Handler {
+    return http.HandlerFunc(func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        if !limiter.Allow(requestIP(r)) {
+            w.Header().Set("Retry-After", "1")
+
+            http.Error(
+                w,
+                "Too many requests",
+                http.StatusTooManyRequests,
+            )
+
+            return
+        }
+
+        next.ServeHTTP(w, r)
+    })
+}
+
+func maxBodySize(
+    limit int64,
+    next http.Handler,
+) http.Handler {
+    return http.HandlerFunc(func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        r.Body = http.MaxBytesReader(
+            w,
+            r.Body,
+            limit,
+        )
+
+        next.ServeHTTP(w, r)
+    })
+}
+```
+
+The rate limiter uses a mutex to protect shared state.
+
+It is suitable as a learning example, not as a complete distributed production rate limiter. A real system should also control visitor-map growth and share limits across instances where required.
+
+### 12.3 Create the Registration Handler
+
+**File: handler.go**
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "errors"
+    "io"
+    "net/http"
+    "strings"
+)
+
+type RegisterRequest struct {
+    Name  string `json:"name"`
+    Email string `json:"email"`
+    Age   int    `json:"age"`
+}
+
+func healthHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    w.Header().Set(
+        "Content-Type",
+        "text/plain; charset=utf-8",
+    )
+
+    w.Write([]byte("OK"))
+}
+
+func registerHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    if r.Header.Get("Content-Type") != "application/json" {
+        http.Error(
+            w,
+            "Content-Type must be application/json",
+            http.StatusUnsupportedMediaType,
+        )
+
+        return
+    }
+
+    decoder := json.NewDecoder(r.Body)
+    decoder.DisallowUnknownFields()
+
+    var input RegisterRequest
+
+    if err := decoder.Decode(&input); err != nil {
+        http.Error(
+            w,
+            "Invalid JSON",
+            http.StatusBadRequest,
+        )
+
+        return
+    }
+
+    if err := decoder.Decode(&struct{}{}); !errors.Is(
+        err,
+        io.EOF,
+    ) {
+        http.Error(
+            w,
+            "Only one JSON value is allowed",
+            http.StatusBadRequest,
+        )
+
+        return
+    }
+
+    input.Name = strings.TrimSpace(input.Name)
+    input.Email = strings.TrimSpace(input.Email)
+
+    if input.Name == "" || len(input.Name) > 100 {
+        http.Error(
+            w,
+            "Invalid name",
+            http.StatusBadRequest,
+        )
+
+        return
+    }
+
+    if input.Email == "" ||
+        len(input.Email) > 254 ||
+        !strings.Contains(input.Email, "@") {
+        http.Error(
+            w,
+            "Invalid email",
+            http.StatusBadRequest,
+        )
+
+        return
+    }
+
+    if input.Age < 18 || input.Age > 120 {
+        http.Error(
+            w,
+            "Invalid age",
+            http.StatusBadRequest,
+        )
+
+        return
+    }
+
+    w.Header().Set(
+        "Content-Type",
+        "application/json",
+    )
+
+    w.WriteHeader(http.StatusCreated)
+
+    json.NewEncoder(w).Encode(map[string]string{
+        "message": "Registration accepted",
+    })
+}
+```
+
+The example performs basic validation and returns a response. A real registration service must also verify email ownership, hash passwords when accepting them, enforce uniqueness, and persist data safely.
+
+### 12.4 Create the Main Application
+
+**File: main.go**
+
+```go
+package main
+
+import (
+    "log"
+    "net/http"
+)
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc(
+        "GET /health",
+        healthHandler,
+    )
+
+    mux.HandleFunc(
+        "POST /register",
+        registerHandler,
+    )
+
+    limiter := NewRateLimiter(20, 2)
+
+    var handler http.Handler = mux
+
+    handler = maxBodySize(
+        1<<20,
+        handler,
+    )
+
+    handler = rateLimit(
+        limiter,
+        handler,
+    )
+
+    handler = securityHeaders(handler)
+
+    server := &http.Server{
+        Addr:    ":8080",
+        Handler: handler,
+    }
+
+    log.Println("Secure API running on :8080")
+
+    log.Fatal(server.ListenAndServe())
+}
+```
+
+Middleware is wrapped around the router.
+
+The outer middleware executes first for incoming requests. The inner handler executes after the request passes through each layer.
+
+### 12.5 Run the Application
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Secure API running on :8080
+```
+
+Check the health endpoint:
+
+```bash
+curl -i http://localhost:8080/health
+```
+
+Expected response:
+
+```text
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Referrer-Policy: strict-origin-when-cross-origin
+
+OK
+```
+
+### 12.6 Test Registration
+
+Send valid registration data:
+
+```bash
+curl -i \
+  -X POST \
+  http://localhost:8080/register \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Siam","email":"siam@example.com","age":21}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 201 Created
+Content-Type: application/json
+
+{"message":"Registration accepted"}
+```
+
+Send invalid registration data:
+
+```bash
+curl -i \
+  -X POST \
+  http://localhost:8080/register \
+  -H "Content-Type: application/json" \
+  -d '{"name":"","email":"invalid","age":10}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+
+Invalid name
+```
+
+### 12.7 Test Rate Limiting
+
+Send repeated requests:
+
+```bash
+for i in $(seq 1 25); do
+    curl -s -o /dev/null \
+      -w "%{http_code}\n" \
+      http://localhost:8080/health
+done
+```
+
+With a bucket capacity of 20 and no replenishment during a rapid request sequence, some requests should receive HTTP 429.
+
+The exact number of accepted requests depends on execution timing and token replenishment.
+
+### 12.8 Production Improvements
+
+The complete example demonstrates middleware composition, but it is not a complete production security system.
+
+Before using this architecture in production:
+
+- Add HTTPS at the reverse proxy.
+- Configure HSTS only for HTTPS traffic.
+- Use a trusted proxy configuration.
+- Replace in-memory rate limiting when running multiple instances.
+- Add authentication and authorization.
+- Store passwords using a password-hashing algorithm.
+- Use parameterized SQL queries.
+- Add structured logging without sensitive values.
+- Configure request timeouts.
+- Add tests for security behavior.
+- Run dependency vulnerability checks.
+
+Security controls should be tested and monitored after deployment.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Trusting Frontend Validation
+
+A frontend may prevent users from submitting invalid forms, but attackers can send requests directly to the API.
+
+**Better approach:** Validate every untrusted value on the backend, including data received from internal services.
+
+### 2. Building SQL with String Concatenation
+
+Combining user input directly with SQL statements can allow attackers to change query behavior.
+
+**Better approach:** Use parameterized queries and allowlists for dynamic SQL identifiers.
+
+### 3. Storing Plain-Text Passwords
+
+A database leak can expose every user's password immediately.
+
+**Better approach:** Use bcrypt or another appropriate password-hashing algorithm and store only the resulting hash.
+
+### 4. Using HTTPS Without Secure Configuration
+
+HTTPS does not automatically protect an application from every security problem. Incorrect certificate handling, insecure internal communication, and exposed HTTP endpoints can weaken protection.
+
+**Better approach:** Use valid TLS certificates, redirect public HTTP traffic, and protect internal service communication according to the network threat model.
+
+### 5. Trusting Forwarded Headers from Anyone
+
+Attackers may send fake forwarded IP or protocol headers if the application accepts them without checking the sender.
+
+**Better approach:** Trust forwarded headers only from explicitly configured reverse proxies.
+
+### 6. Using In-Memory Rate Limiting Across Multiple Servers
+
+Each application process has its own counters, so an attacker can make requests across multiple instances.
+
+**Better approach:** Use shared rate-limiting storage or enforce limits at a centralized gateway.
+
+### 7. Logging Secrets
+
+Logging a database connection string, password, or access token can expose credentials to anyone with log access.
+
+**Better approach:** Log safe operational details and redact sensitive fields.
+
+### 8. Ignoring Dependency Vulnerabilities
+
+A Go application may contain vulnerable third-party dependencies even when its own code is carefully written.
+
+**Better approach:** Run `govulncheck`, review dependency updates, and test security patches before release.
+
+### 9. Running Applications with Excessive Permissions
+
+A compromised application running as root or using a database superuser can cause unnecessary damage.
+
+**Better approach:** Use dedicated Linux users, restricted database accounts, and least-privilege permissions.
+
+### 10. Assuming Security Headers Fix XSS
+
+Security headers provide defense in depth, but they do not make unsafe HTML rendering safe.
+
+**Better approach:** Escape untrusted content, sanitize rich HTML when necessary, and use a suitable Content Security Policy.
+
+---
+
+## 14. Practice Exercises
+
+### Exercise 1: Build Security Headers Middleware
+
+Create middleware that sets:
+
+- X-Content-Type-Options.
+- X-Frame-Options.
+- Referrer-Policy.
+- Content-Security-Policy.
+
+Write tests that verify the headers are present.
+
+Use a policy suitable for a simple page that loads no external resources.
+
+**Expected result:** Every response from your application contains the configured security headers, and your tests verify their values.
+
+### Exercise 2: Secure a Registration Endpoint
+
+Build a registration endpoint that:
+
+- Accepts JSON.
+- Limits request body size.
+- Rejects unknown JSON fields.
+- Validates name and email.
+- Enforces a password length policy.
+- Hashes passwords using bcrypt.
+- Never returns or logs the original password.
+
+Use bcrypt as the clearly identified external dependency.
+
+**Expected result:** Valid registrations produce a stored password hash, while malformed or invalid requests receive HTTP 400 responses.
+
+### Exercise 3: Add Production Security Checks
+
+Update your Go API project to:
+
+- Use parameterized SQL queries.
+- Add rate limiting to login and registration endpoints.
+- Load secrets from environment variables.
+- Run `govulncheck ./...`.
+- Use a non-root Linux service account.
+- Serve public traffic through an HTTPS reverse proxy.
+
+**Expected result:** Your application has multiple security layers, and its deployment configuration follows least-privilege principles.
+
+---
+
+### Solutions
+
+### Solution 1: Security Headers Middleware
+
+Create:
+
+**File: security.go**
+
+```go
+package main
+
+import "net/http"
+
+func securityHeaders(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        h := w.Header()
+
+        h.Set("X-Content-Type-Options", "nosniff")
+        h.Set("X-Frame-Options", "DENY")
+
+        h.Set(
+            "Referrer-Policy",
+            "strict-origin-when-cross-origin",
+        )
+
+        h.Set(
+            "Content-Security-Policy",
+            "default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+        )
+
+        next.ServeHTTP(w, r)
+    })
+}
+```
+
+Create a test:
+
+**File: security_test.go**
+
+```go
+package main
+
+import (
+    "net/http"
+    "net/http/httptest"
+    "testing"
+)
+
+func TestSecurityHeaders(t *testing.T) {
+    handler := securityHeaders(
+        http.HandlerFunc(func(
+            w http.ResponseWriter,
+            r *http.Request,
+        ) {
+            w.WriteHeader(http.StatusOK)
+        }),
+    )
+
+    request := httptest.NewRequest(
+        http.MethodGet,
+        "/",
+        nil,
+    )
+
+    response := httptest.NewRecorder()
+
+    handler.ServeHTTP(response, request)
+
+    if response.Header().Get(
+        "X-Content-Type-Options",
+    ) != "nosniff" {
+        t.Fatal("missing content type protection")
+    }
+
+    if response.Header().Get(
+        "X-Frame-Options",
+    ) != "DENY" {
+        t.Fatal("missing frame protection")
+    }
+
+    if response.Header().Get(
+        "Content-Security-Policy",
+    ) == "" {
+        t.Fatal("missing content security policy")
+    }
+}
+```
+
+Run:
+
+```bash
+go test ./...
+```
+
+Expected output:
+
+```text
+ok      example.com/security
+```
+
+### Solution 2: Secure Registration
+
+Install bcrypt:
+
+```bash
+go get golang.org/x/crypto/bcrypt
+```
+
+Create:
+
+**File: registration.go**
+
+```go
+package main
+
+import (
+    "encoding/json"
+    "net/http"
+    "strings"
+
+    "golang.org/x/crypto/bcrypt"
+)
+
+type Registration struct {
+    Name     string `json:"name"`
+    Email    string `json:"email"`
+    Password string `json:"password"`
+}
+
+func registrationHandler(
+    w http.ResponseWriter,
+    r *http.Request,
+) {
+    r.Body = http.MaxBytesReader(
+        w,
+        r.Body,
+        1<<20,
+    )
+
+    decoder := json.NewDecoder(r.Body)
+    decoder.DisallowUnknownFields()
+
+    var input Registration
+
+    if err := decoder.Decode(&input); err != nil {
+        http.Error(
+            w,
+            "Invalid JSON",
+            http.StatusBadRequest,
+        )
+
+        return
+    }
+
+    input.Name = strings.TrimSpace(input.Name)
+    input.Email = strings.TrimSpace(input.Email)
+
+    if input.Name == "" ||
+        len(input.Name) > 100 {
+        http.Error(
+            w,
+            "Invalid name",
+            http.StatusBadRequest,
+        )
+
+        return
+    }
+
+    if input.Email == "" ||
+        len(input.Email) > 254 ||
+        !strings.Contains(input.Email, "@") {
+        http.Error(
+            w,
+            "Invalid email",
+            http.StatusBadRequest,
+        )
+
+        return
+    }
+
+    if len(input.Password) < 12 ||
+        len(input.Password) > 72 {
+        http.Error(
+            w,
+            "Password must contain 12 to 72 bytes",
+            http.StatusBadRequest,
+        )
+
+        return
+    }
+
+    hash, err := bcrypt.GenerateFromPassword(
+        []byte(input.Password),
+        bcrypt.DefaultCost,
+    )
+
+    if err != nil {
+        http.Error(
+            w,
+            "Unable to process registration",
+            http.StatusInternalServerError,
+        )
+
+        return
+    }
+
+    // Save input.Name, input.Email, and string(hash)
+    // through a repository using parameterized SQL.
+
+    _ = hash
+
+    w.WriteHeader(http.StatusCreated)
+    w.Write([]byte("Registration accepted"))
+}
+```
+
+This example demonstrates validation and hashing. A complete implementation must also reject duplicate accounts, verify email ownership, and persist the hash using a parameterized database query.
+
+### Solution 3: Production Security Checks
+
+Add the vulnerability scanner:
+
+```bash
+go install golang.org/x/vuln/cmd/govulncheck@latest
+```
+
+Run:
+
+```bash
+govulncheck ./...
+```
+
+Use parameterized queries:
+
+```go
+query := `
+    SELECT id, email
+    FROM users
+    WHERE email = $1
+`
+
+err := db.QueryRowContext(
+    ctx,
+    query,
+    email,
+).Scan(
+    &user.ID,
+    &user.Email,
+)
+```
+
+Load secrets through environment variables:
+
+```go
+secret, ok := os.LookupEnv("JWT_SECRET")
+
+if !ok || secret == "" {
+    return errors.New("JWT_SECRET is required")
+}
+```
+
+Apply rate limiting to sensitive endpoints, such as login and password reset, and use shared storage when running multiple instances.
+
+Finally, run the application under a dedicated Linux account and place a reverse proxy with valid TLS certificates in front of the API.
+
+---
+
+## Summary
+
+- Production security protects application data, users, infrastructure, and availability through multiple defensive layers.
+- HTTPS and TLS protect communication, while reverse proxies can manage public certificates and traffic.
+- Security headers add browser-side protections against certain attacks.
+- Backend input validation must check request formats, sizes, lengths, and business rules.
+- Parameterized SQL queries prevent user input from changing SQL command structure.
+- Go's `html/template` escapes untrusted content in HTML templates and helps prevent XSS.
+- Passwords should be stored using bcrypt or another suitable password-hashing algorithm, never as plain text.
+- Rate limiting helps protect login, registration, and expensive endpoints from excessive requests.
+- Secrets should be generated securely, stored outside source code, restricted, and rotated when necessary.
+- `govulncheck` helps identify known vulnerabilities in Go dependencies and reachable application code.
+- Least privilege limits the permissions available to application processes, database accounts, and infrastructure services.
+- A secure production Go API combines middleware, validation, safe database access, protected credentials, dependency checks, and secure deployment practices.

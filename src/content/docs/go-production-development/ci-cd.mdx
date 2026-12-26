@@ -1,25 +1,196 @@
 ---
 title: "CI/CD"
-description: "Learn about ci/cd in Go."
 order: 9
 section: "Go - Production Development"
-slug: "ci-cd"
+description: "Learn how to build reliable CI/CD pipelines for Go applications using automated checks, tests, builds, container images, and GitHub Actions."
 ---
 
-CI/CD is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are preparing to release a new version of your Go API. Before sending it to production, you need to check formatting, catch possible bugs, run tests, build the application, and package it for deployment.
 
-## Overview
+Doing these tasks manually every time is slow and easy to forget. CI/CD automates this process so every code change can pass through the same reliable checks before it reaches users.
 
-CI/CD fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Think of a CI/CD pipeline as an automated quality-control department. It checks your code, verifies that the application works, prepares release artifacts, and optionally delivers the result to your production environment.
 
-## Key Concepts
+---
 
-- Understand the core idea behind ci/cd.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is CI/CD?
 
-## Example
+CI/CD describes practices that automate how software changes are checked, prepared, and delivered.
+
+Instead of depending on someone to remember every release step, a pipeline executes predefined tasks whenever an event occurs, such as pushing code or opening a pull request.
+
+### 1.1 Continuous Integration
+
+Continuous Integration, or CI, means frequently integrating code changes into a shared repository and automatically validating them.
+
+When a developer pushes code or creates a pull request, the CI pipeline can:
+
+- Check Go formatting.
+- Run static analysis.
+- Execute unit tests.
+- Detect data races.
+- Compile the application.
+- Build a Docker image.
+
+The goal is to discover problems early, before changes are merged into the main branch.
+
+For example, imagine two developers working on the same Go API. One changes authentication while another updates database handling. CI helps identify whether their combined changes introduce compilation errors or failing tests.
+
+### 1.2 Continuous Delivery
+
+Continuous Delivery extends CI by automatically preparing software for release.
+
+After code passes the pipeline, it can be packaged and stored as a deployable artifact. The application is ready for production, but a person may still need to approve the release.
+
+For example:
+
+1. A developer pushes code.
+2. CI checks and tests it.
+3. The pipeline builds a Docker image.
+4. The image is pushed to a container registry.
+5. The release becomes available for deployment.
+6. An authorized person approves production deployment.
+
+### 1.3 Continuous Deployment
+
+Continuous Deployment takes automation one step further.
+
+Every change that passes the required checks is automatically deployed to production without a separate manual release approval.
+
+This approach requires reliable tests, monitoring, rollback procedures, and deployment safeguards.
+
+A failing pipeline should stop the release rather than allowing unverified code into production.
+
+### 1.4 CI vs CD vs Continuous Deployment
+
+| Practice | Main responsibility |
+|---|---|
+| Continuous Integration | Automatically validate code changes |
+| Continuous Delivery | Prepare verified changes for release |
+| Continuous Deployment | Automatically release verified changes to production |
+
+The term CD is sometimes used for both Continuous Delivery and Continuous Deployment. Always check which meaning a particular team or tool uses.
+
+---
+
+## 2. Understanding a CI/CD Pipeline
+
+A pipeline is a sequence of automated jobs that process your code.
+
+Each job performs a specific task. If a required job fails, later jobs can be stopped to prevent an invalid release.
+
+A typical Go API pipeline looks like this:
+
+```text
+Developer pushes code
+        |
+        v
+Checkout repository
+        |
+        v
+Install Go
+        |
+        v
+Format check
+        |
+        v
+Static analysis
+        |
+        v
+Unit tests
+        |
+        v
+Race detection
+        |
+        v
+Build application
+        |
+        v
+Build Docker image
+        |
+        v
+Publish image
+        |
+        v
+Deploy application
+```
+
+Not every pipeline needs every stage. A small library may only require formatting, static analysis, tests, and compilation.
+
+A production API may also need container scanning, integration tests, deployment approval, and post-deployment health checks.
+
+### 2.1 Pipeline Triggers
+
+A trigger determines when a workflow starts.
+
+Common triggers include:
+
+- **Push:** Start a workflow after code is pushed.
+- **Pull request:** Validate changes before merging.
+- **Release:** Build and publish a versioned release.
+- **Schedule:** Run checks at a specified time.
+- **Manual dispatch:** Allow an authorized person to start a workflow.
+
+For example, you may run tests on every pull request but publish Docker images only after changes reach the main branch.
+
+### 2.2 Jobs and Steps
+
+A workflow contains jobs, and each job contains steps.
+
+A step can execute a shell command or use a reusable action provided by the CI platform.
+
+Jobs may run independently or depend on other jobs.
+
+For example, a formatting job and a test job can run in parallel. An image-publishing job should wait until the required validation jobs succeed.
+
+### 2.3 Pipeline Failure
+
+A pipeline should fail when a required check fails.
+
+Examples include:
+
+- Incorrect Go formatting.
+- A failed unit test.
+- A static analysis error.
+- A race detector finding.
+- A compilation failure.
+- An unsuccessful Docker build.
+
+The failure should be visible in the pull request or workflow interface so developers can fix the issue before merging.
+
+---
+
+## 3. Formatting and Static Analysis
+
+Formatting and static analysis are inexpensive checks that should run early in the pipeline.
+
+They catch simple problems before more expensive operations begin.
+
+### 3.1 Check Go Formatting
+
+Go provides `gofmt` to format source code consistently.
+
+Run the following command from your project root:
+
+```bash
+gofmt -w .
+```
+
+This formats Go files in the current project.
+
+However, CI should usually check formatting without modifying the repository. You can use:
+
+```bash
+gofmt -l .
+```
+
+The command prints files that are not properly formatted.
+
+A pipeline can fail if the command returns any filenames.
+
+For example, create this file:
+
+**File: main.go**
 
 ```go
 package main
@@ -27,12 +198,1785 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from CI/CD")
+fmt.Println("Hello, CI/CD!")
 }
 ```
 
-## Next Steps
+Check its formatting:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying ci/cd to a small project.
+```bash
+gofmt -l .
+```
+
+Expected output:
+
+```text
+main.go
+```
+
+Format the file:
+
+```bash
+gofmt -w .
+```
+
+Run the check again:
+
+```bash
+gofmt -l .
+```
+
+Expected output:
+
+```text
+
+```
+
+No output means all checked Go files are formatted.
+
+### 3.2 Run go vet
+
+`go vet` examines Go code for suspicious constructs that may indicate bugs.
+
+It can detect problems such as:
+
+- Incorrect formatting arguments.
+- Suspicious unreachable code.
+- Incorrect use of certain standard library functions.
+- Mistakes involving method signatures.
+
+Run:
+
+```bash
+go vet ./...
+```
+
+The `./...` pattern checks packages throughout the module.
+
+If no problems are found, the command normally produces no output.
+
+### 3.3 Use Both Checks in CI
+
+A simple validation sequence is:
+
+```bash
+gofmt -l .
+go vet ./...
+```
+
+However, printing unformatted files does not automatically make the formatting check fail.
+
+Use a shell condition:
+
+```bash
+test -z "$(gofmt -l .)"
+```
+
+This succeeds only when `gofmt` reports no files requiring formatting.
+
+A complete local quality check can be:
+
+```bash
+test -z "$(gofmt -l .)" &&
+go vet ./...
+```
+
+The pipeline stops if either command fails.
+
+---
+
+## 4. Running Tests in CI
+
+Tests verify that application behavior matches expectations.
+
+A Go project can use the standard `testing` package without installing an external testing framework.
+
+### 4.1 Basic Go Test
+
+Create a simple function and test it.
+
+**File: calculator.go**
+
+```go
+package main
+
+func Add(a, b int) int {
+    return a + b
+}
+```
+
+**File: calculator_test.go**
+
+```go
+package main
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+    result := Add(10, 20)
+
+    if result != 30 {
+        t.Errorf(
+            "expected 30, got %d",
+            result,
+        )
+    }
+}
+```
+
+Run:
+
+```bash
+go test ./...
+```
+
+Expected output:
+
+```text
+ok      example.com/calculator
+```
+
+The exact package path and execution time depend on your Go module.
+
+### 4.2 Verbose Test Output
+
+Use the `-v` flag to see individual test results.
+
+```bash
+go test -v ./...
+```
+
+Expected output:
+
+```text
+=== RUN   TestAdd
+--- PASS: TestAdd (0.00s)
+PASS
+ok      example.com/calculator
+```
+
+This is useful when debugging a failing test in a CI environment.
+
+### 4.3 Test Multiple Packages
+
+A Go backend usually contains multiple packages.
+
+For example:
+
+```text
+go-api/
+├── cmd/
+│   └── api/
+│       └── main.go
+├── internal/
+│   ├── handler/
+│   ├── service/
+│   └── repository/
+├── go.mod
+└── go.sum
+```
+
+Run tests across all packages:
+
+```bash
+go test ./...
+```
+
+Go discovers packages and executes their tests.
+
+A successful test command should be required before merging changes into the main branch.
+
+### 4.4 Test Coverage
+
+Coverage measures how much of your code is executed during tests.
+
+Generate a coverage summary:
+
+```bash
+go test -cover ./...
+```
+
+Generate a detailed coverage profile:
+
+```bash
+go test -coverprofile=coverage.out ./...
+```
+
+View the profile in your terminal:
+
+```bash
+go tool cover -func=coverage.out
+```
+
+Generate an HTML report:
+
+```bash
+go tool cover -html=coverage.out
+```
+
+Coverage is useful for identifying untested code, but high coverage does not guarantee good tests.
+
+A test can execute a function without checking whether its behavior is correct.
+
+---
+
+## 5. Race Detection
+
+Concurrent Go applications can accidentally access shared memory from multiple goroutines without proper synchronization.
+
+These problems are called data races.
+
+The Go race detector can identify many of them while tests execute.
+
+### 5.1 Example of a Data Race
+
+Consider a counter shared between multiple goroutines.
+
+**File: race_example.go**
+
+```go
+package main
+
+import (
+    "sync"
+    "testing"
+)
+
+func TestCounter(t *testing.T) {
+    counter := 0
+
+    var wg sync.WaitGroup
+
+    for i := 0; i < 100; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+            counter++
+        }()
+    }
+
+    wg.Wait()
+
+    if counter != 100 {
+        t.Fatalf(
+            "expected 100, got %d",
+            counter,
+        )
+    }
+}
+```
+
+Run the test normally:
+
+```bash
+go test
+```
+
+It may pass or fail depending on how the goroutines execute. Passing does not prove that the code is safe.
+
+Run it with the race detector:
+
+```bash
+go test -race ./...
+```
+
+The race detector can report conflicting memory accesses.
+
+### 5.2 Fix the Race with a Mutex
+
+A mutex protects shared data by allowing only one goroutine at a time to access a protected section.
+
+**File: race_fixed_test.go**
+
+```go
+package main
+
+import (
+    "sync"
+    "testing"
+)
+
+func TestSafeCounter(t *testing.T) {
+    counter := 0
+
+    var mu sync.Mutex
+    var wg sync.WaitGroup
+
+    for i := 0; i < 100; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            mu.Lock()
+            counter++
+            mu.Unlock()
+        }()
+    }
+
+    wg.Wait()
+
+    if counter != 100 {
+        t.Fatalf(
+            "expected 100, got %d",
+            counter,
+        )
+    }
+}
+```
+
+Run:
+
+```bash
+go test -race ./...
+```
+
+Expected output:
+
+```text
+ok      example.com/project
+```
+
+The race detector adds execution overhead, so it is not normally enabled for every production execution.
+
+It is valuable in CI because it catches concurrency issues before deployment.
+
+---
+
+## 6. Building Go Applications
+
+After formatting, analysis, and tests pass, the pipeline should verify that the application compiles.
+
+Use:
+
+```bash
+go build ./...
+```
+
+This checks whether all packages can be compiled.
+
+For a single executable, specify the package:
+
+```bash
+go build -o api ./cmd/api
+```
+
+Run it:
+
+```bash
+./api
+```
+
+The output depends on your application's behavior.
+
+### 6.1 Build for a Target Platform
+
+Go supports cross-compilation through environment variables.
+
+For example, build a Linux AMD64 executable:
+
+```bash
+GOOS=linux GOARCH=amd64 go build -o api-linux ./cmd/api
+```
+
+Build for Linux ARM64:
+
+```bash
+GOOS=linux GOARCH=arm64 go build -o api-arm64 ./cmd/api
+```
+
+This is useful when your development machine and deployment server use different architectures.
+
+### 6.2 Reproducible Build Inputs
+
+A reliable pipeline should use a predictable Go version and dependency configuration.
+
+Important files include:
+
+- `go.mod`: Defines the module and dependencies.
+- `go.sum`: Records dependency checksums.
+
+Commit both files to version control.
+
+Use a consistent Go toolchain in local development and CI to reduce differences between environments.
+
+---
+
+## 7. GitHub Actions
+
+GitHub Actions is an external CI/CD service provided by GitHub.
+
+It allows developers to automate workflows directly inside GitHub repositories.
+
+A workflow is defined using YAML files stored in:
+
+```text
+.github/
+└── workflows/
+    └── ci.yml
+```
+
+When a configured event occurs, GitHub Actions starts the workflow using a hosted or self-hosted runner.
+
+A runner is the machine that executes workflow jobs.
+
+### 7.1 Basic Workflow Structure
+
+A workflow commonly contains:
+
+- `name`: Workflow name.
+- `on`: Events that trigger the workflow.
+- `permissions`: Access granted to the workflow token.
+- `jobs`: Tasks that execute.
+- `runs-on`: Runner environment.
+- `steps`: Commands and actions.
+
+Example:
+
+**File: .github/workflows/hello.yml**
+
+```yaml
+name: Hello CI
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  hello:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Print message
+        run: echo "Hello from GitHub Actions"
+```
+
+After pushing this file to the main branch, GitHub Actions executes the workflow.
+
+Expected workflow output:
+
+```text
+Hello from GitHub Actions
+```
+
+### 7.2 Checkout the Repository
+
+A hosted runner starts with its own working environment.
+
+It does not automatically contain your repository's source code.
+
+Use the external GitHub-maintained action `actions/checkout` to retrieve it.
+
+```yaml
+steps:
+  - name: Checkout repository
+    uses: actions/checkout@v4
+```
+
+After checkout, later steps can access your Go source files.
+
+For production workflows, review action versions and pin third-party actions to full commit SHAs when stronger supply-chain control is required.
+
+### 7.3 Install Go
+
+Use the external GitHub-maintained action `actions/setup-go` to install a Go toolchain.
+
+```yaml
+steps:
+  - name: Set up Go
+    uses: actions/setup-go@v5
+    with:
+      go-version: "1.22"
+```
+
+The version should match the toolchain supported by your project.
+
+For example, if your `go.mod` requires a newer Go version, update the workflow accordingly.
+
+### 7.4 Run Pipeline Commands
+
+After installing Go, run your normal project checks.
+
+```yaml
+steps:
+  - name: Check formatting
+    run: test -z "$(gofmt -l .)"
+
+  - name: Run vet
+    run: go vet ./...
+
+  - name: Run tests
+    run: go test -v ./...
+
+  - name: Run race detector
+    run: go test -race ./...
+
+  - name: Build
+    run: go build ./...
+```
+
+If any command returns a non-zero exit code, the step fails.
+
+GitHub Actions normally marks the job as failed and skips later dependent steps.
+
+---
+
+## 8. Caching Go Modules
+
+Installing dependencies repeatedly can make CI pipelines slower.
+
+Go stores downloaded modules in a module cache. Reusing this cache can reduce dependency download time.
+
+GitHub Actions' `actions/setup-go` supports caching.
+
+### 8.1 Enable Automatic Caching
+
+Add the following configuration:
+
+```yaml
+- name: Set up Go
+  uses: actions/setup-go@v5
+  with:
+    go-version: "1.22"
+    cache: true
+    cache-dependency-path: go.sum
+```
+
+The action uses dependency information to determine whether an existing cache can be reused.
+
+When dependencies change, the cache may be refreshed.
+
+### 8.2 Why Cache Keys Matter
+
+A cache key identifies which stored cache should be reused.
+
+A good key should account for important inputs, such as:
+
+- Operating system.
+- Go version.
+- Dependency lock information.
+
+If dependencies change, the pipeline should avoid incorrectly reusing an incompatible cache.
+
+For ordinary Go projects, the `setup-go` action is usually enough. You do not need to implement custom module caching unless your pipeline has a specific requirement.
+
+### 8.3 Caching Is an Optimization
+
+A pipeline must work even when no cache exists.
+
+Never depend on cached files for correctness. The workflow should still be able to download dependencies and build the project from a clean environment.
+
+---
+
+## 9. Secrets in CI/CD Pipelines
+
+Production applications often need credentials to access external services.
+
+Examples include:
+
+- Database connection strings.
+- Container registry credentials.
+- Cloud provider credentials.
+- Deployment tokens.
+- Third-party API keys.
+
+These values are called secrets.
+
+Never commit production secrets directly into your repository.
+
+### 9.1 Store Secrets in GitHub
+
+GitHub provides repository, environment, and organization secrets.
+
+For a repository secret:
+
+1. Open your GitHub repository.
+2. Open Settings.
+3. Navigate to Secrets and variables.
+4. Open Actions.
+5. Create a new repository secret.
+6. Give it a name and securely provide its value.
+
+For example, create a secret named:
+
+```text
+DATABASE_URL
+```
+
+### 9.2 Access Secrets in a Workflow
+
+Use the GitHub Actions secrets context.
+
+```yaml
+steps:
+  - name: Run integration tests
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+    run: go test ./...
+```
+
+The environment variable becomes available to the process executing the test command.
+
+Your Go application can read it using the standard library.
+
+**File: config.go**
+
+```go
+package main
+
+import (
+    "errors"
+    "os"
+)
+
+func databaseURL() (string, error) {
+    value := os.Getenv("DATABASE_URL")
+
+    if value == "" {
+        return "", errors.New(
+            "DATABASE_URL is required",
+        )
+    }
+
+    return value, nil
+}
+```
+
+Run locally:
+
+```bash
+export DATABASE_URL="postgres://localhost/app"
+go run .
+```
+
+Expected behavior:
+
+```text
+The application can read DATABASE_URL.
+```
+
+The example demonstrates environment access; a complete database connection also requires a database driver.
+
+### 9.3 Secret Safety Rules
+
+Follow these practices:
+
+- Never print secret values in workflow logs.
+- Never store credentials in source files.
+- Avoid passing secrets as command-line arguments.
+- Use restricted credentials with only necessary permissions.
+- Rotate credentials when exposure is suspected.
+- Use environment protection for production deployment secrets.
+- Avoid exposing secrets to untrusted pull request code.
+
+GitHub attempts to mask registered secrets in logs, but masking is not a replacement for careful handling.
+
+### 9.4 Workflow Permissions
+
+GitHub Actions workflows receive a token that can access repository resources according to its permissions.
+
+Grant only the permissions the workflow needs.
+
+For example:
+
+```yaml
+permissions:
+  contents: read
+```
+
+A workflow that publishes packages may require additional permissions, such as package write access.
+
+Do not grant broad write permissions to every workflow by default.
+
+---
+
+## 10. Building Docker Images in CI
+
+A Go application can be compiled and packaged into a Docker image automatically.
+
+This gives your deployment environment a consistent application artifact.
+
+A typical image pipeline performs these operations:
+
+1. Validate Go source code.
+2. Build and test the application.
+3. Build a Docker image.
+4. Tag the image.
+5. Push the image to a registry.
+
+### 10.1 Build a Docker Image
+
+Assume your project already has a production-ready Dockerfile.
+
+Build an image locally:
+
+```bash
+docker build -t go-api:latest .
+```
+
+Run it:
+
+```bash
+docker run --rm -p 8080:8080 go-api:latest
+```
+
+Your API should now be available on port 8080 if the application listens on that port.
+
+### 10.2 Image Tags
+
+A Docker tag identifies a particular image version.
+
+Common tagging strategies include:
+
+- `latest`: A convenient moving tag.
+- `v1.0.0`: A release version.
+- `main`: A branch-related tag.
+- Git commit SHA: Identifies a specific source revision.
+
+For production deployment, immutable version identifiers are safer than relying only on `latest`.
+
+For example:
+
+```bash
+docker build \
+  -t my-registry/go-api:abc1234 \
+  .
+```
+
+Here, `abc1234` represents a shortened commit identifier.
+
+A real pipeline should use enough characters to avoid ambiguous tags.
+
+### 10.3 Push an Image to a Registry
+
+A container registry stores Docker images so deployment environments can retrieve them.
+
+Common registries include:
+
+- GitHub Container Registry.
+- Docker Hub.
+- Amazon Elastic Container Registry.
+- Google Artifact Registry.
+- Azure Container Registry.
+
+The registry and authentication method depend on your deployment environment.
+
+### 10.4 Publish Only After Validation
+
+Do not publish a production image before required tests pass.
+
+A publishing job should depend on the validation job.
+
+In GitHub Actions:
+
+```yaml
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Run tests
+        run: go test ./...
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Build image
+        run: docker build -t go-api:test .
+```
+
+The `needs` property makes the image job wait for the test job.
+
+This example only builds an image. A real publishing job also needs registry authentication and a push command.
+
+---
+
+## 11. Artifacts and Build Outputs
+
+An artifact is a file or collection of files produced by a pipeline.
+
+Examples include:
+
+- Compiled Go executables.
+- Test coverage reports.
+- Docker image archives.
+- Release archives.
+- Build metadata.
+
+Artifacts allow later workflow jobs or developers to access outputs created by earlier steps.
+
+### 11.1 Upload a Build Artifact
+
+GitHub Actions provides the external action `actions/upload-artifact`.
+
+Example:
+
+**File: .github/workflows/artifact.yml**
+
+```yaml
+name: Go Build Artifact
+
+on:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Build
+        run: go build -o api ./cmd/api
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-api
+          path: api
+          retention-days: 7
+```
+
+After a successful workflow, the binary is available in the workflow run's artifact section.
+
+The artifact is useful for downloading or passing the build output to another job.
+
+### 11.2 Download an Artifact
+
+A later job can download an artifact using `actions/download-artifact`.
+
+```yaml
+- name: Download binary
+  uses: actions/download-artifact@v4
+  with:
+    name: go-api
+    path: ./downloaded
+```
+
+The downloaded file will be placed inside the specified directory.
+
+### 11.3 Artifacts vs Container Images
+
+Artifacts and container images serve related but different purposes.
+
+A compiled executable is a build artifact. A Docker image packages the executable with its runtime environment and other required files.
+
+Use the format that matches your deployment process.
+
+Do not assume that uploading a binary automatically makes it available in a container registry.
+
+---
+
+## 12. Branch Protection and Pull Requests
+
+A CI pipeline is most valuable when its results are enforced.
+
+Branch protection rules prevent unsafe changes from being merged into important branches.
+
+For example, your main branch can require:
+
+- Pull requests instead of direct pushes.
+- At least one approving review.
+- Successful CI checks.
+- Resolved review conversations.
+- Restricted force pushes.
+- Restricted branch deletion.
+
+### 12.1 Require Status Checks
+
+A status check is a result reported by an automated workflow.
+
+For example:
+
+```text
+CI / validate       Passed
+CI / test           Passed
+CI / build          Passed
+```
+
+Configure GitHub branch protection or repository rulesets to require the relevant checks before merging.
+
+A failed required check blocks the merge.
+
+### 12.2 Protect the Main Branch
+
+A practical team workflow looks like this:
+
+```text
+Create feature branch
+        |
+        v
+Write code and tests
+        |
+        v
+Push feature branch
+        |
+        v
+Open pull request
+        |
+        v
+CI pipeline runs
+        |
+        v
+Review and approval
+        |
+        v
+Merge into main
+```
+
+Developers can continue working independently while the pipeline verifies every proposed change.
+
+### 12.3 Why Direct Pushes Are Risky
+
+Allowing unrestricted direct pushes makes it easier to bypass review and automated checks.
+
+For important branches, require pull requests and successful status checks.
+
+A small personal project may use simpler rules, but production repositories benefit from consistent enforcement.
+
+---
+
+## 13. Complete GitHub Actions Workflow for a Go API
+
+Now combine the previous concepts into one practical workflow.
+
+The example assumes this project structure:
+
+```text
+go-api/
+├── .github/
+│   └── workflows/
+│       └── ci.yml
+├── cmd/
+│   └── api/
+│       └── main.go
+├── internal/
+│   └── handler/
+│       └── health.go
+├── go.mod
+├── go.sum
+├── Dockerfile
+└── .dockerignore
+```
+
+The workflow will:
+
+- Start on pushes and pull requests.
+- Check out the repository.
+- Install Go.
+- Cache dependencies.
+- Check formatting.
+- Run `go vet`.
+- Run unit tests.
+- Run race detection.
+- Build the executable.
+- Build a Docker image on pushes to main.
+
+### 13.1 Example Go API
+
+**File: go.mod**
+
+```go
+module example.com/go-api
+
+go 1.22
+```
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+    "log"
+    "net/http"
+)
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /health", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        w.WriteHeader(http.StatusOK)
+        w.Write([]byte("OK"))
+    })
+
+    mux.HandleFunc("GET /", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        w.Write([]byte("Go API is running"))
+    })
+
+    server := &http.Server{
+        Addr:    ":8080",
+        Handler: mux,
+    }
+
+    log.Println("Server running on :8080")
+
+    if err := server.ListenAndServe(); err != nil &&
+        err != http.ErrServerClosed {
+        log.Fatal(err)
+    }
+}
+```
+
+The API provides a root endpoint and a health endpoint.
+
+Run locally:
+
+```bash
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Server running on :8080
+```
+
+Test the API from another terminal:
+
+```bash
+curl http://localhost:8080/
+```
+
+Expected output:
+
+```text
+Go API is running
+```
+
+Check its health:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```text
+OK
+```
+
+### 13.2 Add a Unit Test
+
+**File: cmd/api/main_test.go**
+
+```go
+package main
+
+import (
+    "net/http"
+    "net/http/httptest"
+    "testing"
+)
+
+func TestHealthEndpoint(t *testing.T) {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("GET /health", func(
+        w http.ResponseWriter,
+        r *http.Request,
+    ) {
+        w.WriteHeader(http.StatusOK)
+        w.Write([]byte("OK"))
+    })
+
+    request := httptest.NewRequest(
+        http.MethodGet,
+        "/health",
+        nil,
+    )
+
+    response := httptest.NewRecorder()
+
+    mux.ServeHTTP(response, request)
+
+    if response.Code != http.StatusOK {
+        t.Fatalf(
+            "expected status %d, got %d",
+            http.StatusOK,
+            response.Code,
+        )
+    }
+
+    if response.Body.String() != "OK" {
+        t.Fatalf(
+            "expected OK, got %q",
+            response.Body.String(),
+        )
+    }
+}
+```
+
+Run:
+
+```bash
+go test ./...
+```
+
+Expected output:
+
+```text
+ok      example.com/go-api/cmd/api
+```
+
+### 13.3 Add a Dockerfile
+
+**File: Dockerfile**
+
+```dockerfile
+FROM golang:1.22 AS builder
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux \
+    go build -o /api ./cmd/api
+
+FROM scratch
+
+COPY --from=builder /api /api
+
+EXPOSE 8080
+
+ENTRYPOINT ["/api"]
+```
+
+This uses a multi-stage build.
+
+The first stage compiles the Go application. The final stage contains only the executable, producing a small image.
+
+The example uses `scratch`, which has no shell or standard operating system utilities. This is suitable for a compatible statically linked application, but production applications may need additional certificates, timezone data, or other runtime files.
+
+### 13.4 Add a Docker Ignore File
+
+**File: .dockerignore**
+
+```text
+.git
+.github
+.vscode
+.idea
+
+.env
+.env.*
+*.log
+
+coverage.out
+api
+
+tmp/
+vendor/
+```
+
+This prevents unnecessary files and local secrets from being included in the Docker build context.
+
+### 13.5 Create the Complete Workflow
+
+**File: .github/workflows/ci.yml**
+
+```yaml
+name: Go API CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+
+  pull_request:
+    branches:
+      - main
+      - develop
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate Go API
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: Check formatting
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then
+            echo "Go files need formatting:"
+            gofmt -l .
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run unit tests
+        run: go test -v ./...
+
+      - name: Run race detector
+        run: go test -race ./...
+
+      - name: Build Go API
+        run: go build -o api ./cmd/api
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-api
+          path: api
+          retention-days: 7
+
+  docker:
+    name: Build Docker Image
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            -t go-api:${GITHUB_SHA} \
+            .
+```
+
+This workflow runs validation for both pushes and pull requests. The Docker image is built only after successful validation and only for pushes to the main branch.
+
+The image is built locally on the runner. It is not pushed to a registry because registry authentication and publishing are separate release responsibilities.
+
+The workflow uses Go 1.22 to match the example module. For a new production project, select a currently supported Go version and keep the workflow and module configuration aligned.
+
+### 13.6 Run the Workflow
+
+Create the required directories:
+
+```bash
+mkdir -p .github/workflows
+```
+
+Save the workflow as:
+
+```text
+.github/workflows/ci.yml
+```
+
+Commit and push your changes:
+
+```bash
+git add .
+git commit -m "Add Go CI workflow"
+git push origin main
+```
+
+Open your GitHub repository and navigate to the Actions tab.
+
+You should see the workflow start automatically.
+
+A successful run should show:
+
+```text
+Checkout repository       Passed
+Set up Go                 Passed
+Check formatting          Passed
+Run go vet                Passed
+Run unit tests            Passed
+Run race detector         Passed
+Build Go API              Passed
+Upload binary             Passed
+Build Docker Image        Passed
+```
+
+The Docker job runs only for a push to main. A pull request can pass validation without publishing or building the release image.
+
+---
+
+## 14. Continuous Delivery and Deployment
+
+The workflow above validates code and builds an image. A complete release process can continue by publishing that image and deploying it.
+
+These steps should be added carefully because they interact with production infrastructure.
+
+### 14.1 Publishing to a Container Registry
+
+For GitHub Container Registry, the image name commonly follows this pattern:
+
+```text
+ghcr.io/OWNER/IMAGE:TAG
+```
+
+A publishing job needs:
+
+- Registry authentication.
+- Permission to publish packages.
+- A unique image tag.
+- A successful validation result.
+
+For GitHub Container Registry, a workflow can use the automatically provided `GITHUB_TOKEN` when the workflow has appropriate package permissions.
+
+The relevant permission is:
+
+```yaml
+permissions:
+  contents: read
+  packages: write
+```
+
+A publishing step can authenticate and push an image:
+
+```yaml
+- name: Log in to GHCR
+  run: |
+    echo "${{ secrets.GITHUB_TOKEN }}" | \
+      docker login ghcr.io \
+      -u "${{ github.actor }}" \
+      --password-stdin
+
+- name: Build and push image
+  run: |
+    IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+
+    docker build \
+      -t "$IMAGE:${GITHUB_SHA}" \
+      .
+
+    docker push "$IMAGE:${GITHUB_SHA}"
+```
+
+The example uses the GitHub-provided token rather than a manually created registry password.
+
+In a real workflow, set the package permission at the workflow or job level and ensure the repository has access to publish to the intended package.
+
+### 14.2 Deploying to Production
+
+Deployment means making a verified application version available in the production environment.
+
+The exact process depends on where the application runs.
+
+Examples include:
+
+- Pulling an image on a virtual private server.
+- Updating a container service.
+- Deploying to Kubernetes.
+- Updating a cloud application platform.
+
+A production deployment job should depend on successful validation and image publishing.
+
+For sensitive environments, require manual approval before deployment.
+
+### 14.3 Deployment Environments
+
+GitHub environments allow workflows to use environment-specific configuration and protection rules.
+
+For example, you can create:
+
+```text
+staging
+production
+```
+
+The staging environment can deploy automatically after successful checks. The production environment can require approval from an authorized reviewer.
+
+Environment-specific secrets also help keep development, staging, and production credentials separate.
+
+### 14.4 Rollbacks
+
+A deployment can introduce problems even when all tests pass.
+
+A rollback restores a previously working application version.
+
+For container-based deployment, immutable image tags make rollback easier because a known image can be deployed again.
+
+For example:
+
+```text
+go-api:commit-a1b2c3
+go-api:commit-d4e5f6
+```
+
+Keep release metadata so the team can identify which image is currently deployed and which previous image is safe to restore.
+
+A rollback plan should also consider database migrations and external side effects. Reverting application code does not automatically reverse database changes.
+
+---
+
+## 15. CI/CD Security and Reliability
+
+A pipeline has access to source code, credentials, build systems, and sometimes production infrastructure.
+
+It must be treated as part of your application's security boundary.
+
+### 15.1 Protect Workflow Permissions
+
+Use the minimum permissions necessary for each job.
+
+A test workflow usually needs read-only repository access. A publishing job may need package write permission.
+
+Avoid giving every job production deployment credentials.
+
+### 15.2 Protect Against Untrusted Pull Requests
+
+Pull requests from forks may contain code that behaves unexpectedly.
+
+Do not expose sensitive secrets to workflows that execute untrusted contributions.
+
+Use trusted events, restricted permissions, and environment protection rules for sensitive operations.
+
+### 15.3 Pin Dependencies and Actions
+
+Your pipeline depends on more than your Go modules.
+
+It may also depend on:
+
+- GitHub Actions.
+- Docker base images.
+- External build tools.
+- Container registries.
+
+Keep dependencies updated and review changes carefully.
+
+For high-security environments, pin external actions to verified full commit SHAs and use trusted, controlled image versions.
+
+### 15.4 Monitor Pipeline Failures
+
+A pipeline should provide enough information to understand failures.
+
+Useful information includes:
+
+- Which job failed.
+- Which command failed.
+- Relevant error output.
+- Commit or pull request identifier.
+- Build and test results.
+
+Avoid hiding failures with shell commands that always return success.
+
+A pipeline that appears green despite failed checks creates a false sense of security.
+
+### 15.5 Keep Pipelines Efficient
+
+A good pipeline provides useful feedback quickly.
+
+Practical improvements include:
+
+- Running inexpensive checks before expensive jobs.
+- Caching Go modules.
+- Running independent jobs in parallel.
+- Avoiding unnecessary repeated builds.
+- Using appropriate test scopes.
+- Keeping build dependencies minimal.
+
+Do not sacrifice important validation just to reduce execution time.
+
+---
+
+## 16. Common Mistakes
+
+### 1. Running Tests Only on a Developer's Machine
+
+Local tests are useful, but they do not guarantee that the same code works in a clean environment.
+
+**Better approach:** Run tests automatically on every pull request and important branch push.
+
+### 2. Forgetting the Formatting Check
+
+Go code can compile even when it does not follow the expected formatting.
+
+**Better approach:** Add `test -z "$(gofmt -l .)"` to CI so unformatted files fail the pipeline.
+
+### 3. Skipping Race Detection
+
+Concurrent code can pass normal tests while still containing data races.
+
+**Better approach:** Run `go test -race ./...` in CI, especially for services that use goroutines and shared state.
+
+### 4. Committing Secrets to Git
+
+Putting database passwords or API keys directly in workflow files exposes credentials to anyone with repository access.
+
+**Better approach:** Store sensitive values in protected repository or environment secrets.
+
+### 5. Publishing Images Before Tests Pass
+
+A failed test should prevent the release image from being published.
+
+**Better approach:** Use job dependencies so publishing waits for successful validation.
+
+### 6. Using Only the Latest Image Tag
+
+The `latest` tag can point to different images over time, making deployments difficult to reproduce.
+
+**Better approach:** Use immutable tags such as commit SHAs or release versions.
+
+### 7. Depending on a Cache for Correctness
+
+A pipeline may fail when a cache is unavailable if it depends on cached files that should have been generated.
+
+**Better approach:** Treat caches only as performance optimizations and make sure a clean build succeeds.
+
+### 8. Giving Every Job Full Permissions
+
+A test job usually does not need permission to publish packages or deploy to production.
+
+**Better approach:** Grant permissions at the narrowest practical workflow or job level.
+
+### 9. Ignoring Failed Pipeline Steps
+
+Commands that hide errors or force a successful exit status can make an unsafe release appear valid.
+
+**Better approach:** Allow required commands to fail the workflow and investigate their output.
+
+### 10. Deploying Without a Rollback Plan
+
+A successful deployment process does not guarantee that the new version will behave correctly in production.
+
+**Better approach:** Keep previous image versions, monitor deployment health, and document rollback procedures.
+
+---
+
+## 17. Practice Exercises
+
+### Exercise 1: Create a Basic Go CI Workflow
+
+Create a small Go project with a `main.go` file and a test file.
+
+Create a GitHub Actions workflow that:
+
+- Runs on pushes to main.
+- Checks out the repository.
+- Installs Go.
+- Checks formatting.
+- Runs `go vet`.
+- Runs all tests.
+- Builds the application.
+
+**Expected result:** A push to main automatically starts the workflow and reports whether the project passes all required checks.
+
+### Exercise 2: Add Race Detection and Caching
+
+Update your workflow to:
+
+- Enable Go module caching.
+- Run tests with `go test -race ./...`.
+- Upload a coverage report as an artifact.
+- Keep the artifact for a limited retention period.
+
+Use the following commands:
+
+```bash
+go test -race ./...
+go test -coverprofile=coverage.out ./...
+go tool cover -func=coverage.out
+```
+
+**Expected result:** Your pipeline checks concurrent code, generates coverage information, and stores the report as a downloadable artifact.
+
+### Exercise 3: Build and Publish a Docker Image
+
+Create a Dockerfile for a small Go HTTP API.
+
+Update your workflow to:
+
+- Build the Docker image after validation.
+- Tag it using the Git commit SHA.
+- Authenticate with a container registry.
+- Push the image only from the main branch.
+- Use restricted package permissions.
+
+**Expected result:** Every valid pull request runs checks, while successful pushes to main can produce a uniquely tagged container image.
+
+---
+
+### Solutions
+
+### Solution 1: Basic Go CI Workflow
+
+Create `.github/workflows/ci.yml`:
+
+```yaml
+name: Basic Go CI
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)"
+
+      - name: Run vet
+        run: go vet ./...
+
+      - name: Run tests
+        run: go test ./...
+
+      - name: Build
+        run: go build ./...
+```
+
+Push the file to GitHub and check the Actions tab.
+
+### Solution 2: Race Detection and Coverage
+
+Add the following steps to the validation job:
+
+```yaml
+- name: Set up Go
+  uses: actions/setup-go@v5
+  with:
+    go-version: "1.22"
+    cache: true
+    cache-dependency-path: go.sum
+
+- name: Run race detector
+  run: go test -race ./...
+
+- name: Generate coverage
+  run: go test -coverprofile=coverage.out ./...
+
+- name: Display coverage
+  run: go tool cover -func=coverage.out
+
+- name: Upload coverage
+  uses: actions/upload-artifact@v4
+  with:
+    name: coverage-report
+    path: coverage.out
+    retention-days: 7
+```
+
+The coverage report becomes available from the workflow run.
+
+### Solution 3: Docker Image Publishing
+
+The following example assumes the repository is configured to publish to GitHub Container Registry.
+
+```yaml
+name: Publish Go API
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build
+        run: go build ./...
+
+  publish:
+    needs: validate
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Log in to GHCR
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | \
+            docker login ghcr.io \
+            -u "${{ github.actor }}" \
+            --password-stdin
+
+      - name: Build image
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+
+          docker build \
+            -t "$IMAGE:${GITHUB_SHA}" \
+            .
+
+      - name: Push image
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+
+          docker push "$IMAGE:${GITHUB_SHA}"
+```
+
+The publish job waits for validation. The image receives a commit-specific tag, making the published version identifiable and reproducible.
+
+---
+
+## Summary
+
+- CI/CD automates code validation, release preparation, and software deployment.
+- Continuous Integration checks changes frequently, Continuous Delivery prepares releases, and Continuous Deployment automatically releases verified changes.
+- A Go pipeline should include formatting, `go vet`, unit tests, race detection, and compilation.
+- `gofmt -l .` checks formatting, while `go test -race ./...` detects many concurrency problems.
+- GitHub Actions is an external service that runs automated workflows defined in YAML files.
+- `actions/checkout` retrieves repository code, and `actions/setup-go` installs Go and supports dependency caching.
+- Store credentials in protected secrets instead of committing them to source code or workflow files.
+- Use restricted workflow permissions and protect sensitive credentials from untrusted pull requests.
+- Build artifacts can store compiled binaries, coverage reports, and other pipeline outputs.
+- Docker images should be tagged with identifiable versions, such as Git commit SHAs.
+- Branch protection rules help enforce successful CI checks and code reviews before merging.
+- A reliable release process should include image publishing, deployment safeguards, monitoring, and rollback procedures.

@@ -1,36 +1,2111 @@
 ---
 title: "Deployment"
-description: "Learn about deployment in Go."
 order: 10
 section: "Go - Production Development"
-slug: "deployment"
+description: "Learn how to deploy Go applications to production using Linux services, reverse proxies, TLS, deployment strategies, and reliable release procedures."
 ---
 
-## Overview
+Imagine you have finished building a Go API, tested it, and packaged it into a working executable. Your application works on your development machine, but users cannot access it until you run it on a production server.
 
-Deployment fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Deployment is the process of moving your application into an environment where real users can access it. Think of it like opening a restaurant: you need a building, electricity, security, staff, and a process for handling problems without closing the restaurant every time you make an improvement.
 
-## Key Concepts
+A production deployment needs more than copying a binary to a server. You must manage processes, configuration, secrets, database changes, network traffic, TLS certificates, and recovery procedures.
 
-- Understand the core idea behind deployment.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Understanding Production Deployment
+
+Deployment means making a specific application version available in a target environment.
+
+For a Go backend, the target environment may be:
+
+- A Linux virtual private server.
+- A cloud virtual machine.
+- A container platform.
+- A Kubernetes cluster.
+- A managed application hosting platform.
+
+The deployment approach depends on the application's size, availability requirements, infrastructure, and operational budget.
+
+### 1.1 Development vs Production
+
+Development and production environments have different responsibilities.
+
+| Development | Production |
+|---|---|
+| Used while writing code | Used by real users |
+| Debugging output is useful | Logs must be controlled |
+| Local configuration is common | Secure environment configuration |
+| Restarts are acceptable | Downtime should be minimized |
+| Test databases may be used | Real persistent data is stored |
+| Manual execution is common | Process supervision is required |
+
+Never assume that because an application works locally, it is ready for production.
+
+Production requires additional attention to security, reliability, monitoring, and recovery.
+
+### 1.2 Typical Deployment Architecture
+
+A simple Go API deployment may look like this:
+
+```text
+                 Internet
+                    |
+                    v
+             Domain Name
+                    |
+                    v
+             TLS Certificate
+                    |
+                    v
+              Reverse Proxy
+               Nginx / Caddy
+                    |
+                    v
+                Go API
+              Port 8080
+                    |
+             +------+------+
+             |             |
+             v             v
+          Database       Cache
+         PostgreSQL      Redis
+```
+
+The reverse proxy receives public traffic and forwards requests to the Go application.
+
+The Go application handles business logic and communicates with databases or other services.
+
+The database should generally not be exposed directly to the public internet.
+
+### 1.3 Deployment Responsibilities
+
+A production deployment process should answer these questions:
+
+- Which application version is running?
+- How is the application started?
+- How does it restart after a crash?
+- Where does configuration come from?
+- How are secrets protected?
+- How does public traffic reach the application?
+- How are database changes applied?
+- How can the previous version be restored?
+
+These responsibilities become increasingly important as an application gains users.
+
+---
+
+## 2. Deployment Strategies
+
+A deployment strategy defines how a new application version replaces the currently running version.
+
+The main goal is to release changes safely while controlling downtime and deployment risk.
+
+### 2.1 Rolling Deployment
+
+A rolling deployment gradually replaces old application instances with new ones.
+
+Imagine your API runs on four servers. Instead of stopping all four servers, you update one or a few instances at a time.
+
+```text
+Before deployment:
+
+Server 1: Version A
+Server 2: Version A
+Server 3: Version A
+Server 4: Version A
+
+During deployment:
+
+Server 1: Version B
+Server 2: Version A
+Server 3: Version A
+Server 4: Version A
+
+After deployment:
+
+Server 1: Version B
+Server 2: Version B
+Server 3: Version B
+Server 4: Version B
+```
+
+A load balancer distributes traffic among healthy instances while replacements happen.
+
+Advantages:
+
+- Gradual replacement.
+- No need to stop every instance simultaneously.
+- Can reduce deployment downtime.
+- Uses existing infrastructure efficiently.
+
+Disadvantages:
+
+- Old and new versions run simultaneously.
+- Both versions must be compatible with shared data and APIs.
+- Deployment orchestration is more complex than a single-server restart.
+
+Rolling deployments are common in container orchestration platforms.
+
+### 2.2 Blue-Green Deployment
+
+Blue-green deployment maintains two separate application environments.
+
+One environment serves production traffic while the other receives the new release.
+
+For example:
+
+```text
+                 Load Balancer
+                       |
+                 Production Traffic
+                       |
+                +------+------+
+                |             |
+                v             v
+             Blue           Green
+           Version A      Version B
+            Active         Standby
+```
+
+Initially, Blue serves users and Green is prepared with the new version.
+
+After testing Green, the load balancer switches traffic to it.
+
+If problems occur, traffic can be switched back to Blue, provided the old environment remains compatible with the current database state.
+
+Advantages:
+
+- Fast traffic switching.
+- Easy application-level rollback.
+- New versions can be tested before receiving traffic.
+- Both environments remain isolated.
+
+Disadvantages:
+
+- Requires resources for two environments.
+- Database compatibility still matters.
+- Shared external services can complicate rollback.
+
+Blue-green deployment is useful when predictable switching and fast recovery are important.
+
+### 2.3 Canary Deployment
+
+A canary deployment sends a small portion of production traffic to a new version before increasing its exposure.
+
+For example:
+
+```text
+             Incoming Traffic
+                    |
+               Load Balancer
+                    |
+          +---------+---------+
+          |                   |
+          v                   v
+      Version A           Version B
+       95% traffic          5% traffic
+```
+
+The team monitors the new version for errors, latency, and unexpected behavior.
+
+If the new version behaves correctly, the traffic percentage can gradually increase.
+
+A possible rollout looks like this:
+
+1. Send 5% of traffic to the new version.
+2. Check application health and error rates.
+3. Increase traffic to 25%.
+4. Continue monitoring.
+5. Increase to 50%.
+6. Send all traffic to the new version.
+
+The percentages are illustrative, not universal deployment requirements.
+
+Advantages:
+
+- Limits exposure to a new release.
+- Helps detect production-only problems.
+- Allows gradual rollout.
+- Can reduce the impact of a defective release.
+
+Disadvantages:
+
+- Requires traffic routing and monitoring.
+- Both versions must coexist.
+- More operational complexity.
+- Database changes must support both versions.
+
+### 2.4 Comparing Deployment Strategies
+
+| Strategy | Main idea | Infrastructure | Rollback |
+|---|---|---|---|
+| Rolling | Replace instances gradually | Multiple instances | Restore old instances |
+| Blue-green | Switch between two environments | Two environments | Switch traffic back |
+| Canary | Gradually increase new-version traffic | Multiple versions | Reduce or remove new traffic |
+
+A single VPS running one Go binary usually starts with a simpler deployment approach. More advanced strategies become useful when the application needs higher availability or has multiple instances.
+
+---
+
+## 3. Preparing a Linux Server
+
+A Linux server needs a predictable directory structure, restricted permissions, and a dedicated application user.
+
+For this lesson, assume you have a Linux VPS running a supported Ubuntu Server release.
+
+### 3.1 Create an Application User
+
+Avoid running your Go API as the root user.
+
+Create a dedicated system account:
+
+```bash
+sudo useradd \
+  --system \
+  --no-create-home \
+  --shell /usr/sbin/nologin \
+  goapi
+```
+
+This account is intended for running the application rather than interactive login.
+
+Create the application directories:
+
+```bash
+sudo mkdir -p /opt/go-api/releases
+sudo mkdir -p /etc/go-api
+sudo mkdir -p /var/log/go-api
+```
+
+Set ownership:
+
+```bash
+sudo chown -R goapi:goapi /opt/go-api
+sudo chown -R goapi:goapi /var/log/go-api
+```
+
+Configuration files should be owned by root and readable only by authorized users and the application group.
+
+### 3.2 Understand the Directory Structure
+
+A simple deployment layout can be:
+
+```text
+/opt/go-api/
+├── current -> releases/20261226-120000
+└── releases/
+    ├── 20261220-090000/
+    │   └── api
+    └── 20261226-120000/
+        └── api
+
+/etc/go-api/
+└── app.env
+
+/var/log/go-api/
+```
+
+The `current` symbolic link points to the release currently selected for execution.
+
+Each release gets its own directory. This makes it easier to switch between application versions without overwriting the running binary.
+
+### 3.3 Set Permissions
+
+Set appropriate permissions:
+
+```bash
+sudo chown -R goapi:goapi /opt/go-api
+sudo chmod 750 /opt/go-api
+sudo chmod 750 /opt/go-api/releases
+```
+
+Protect the environment configuration:
+
+```bash
+sudo chown root:goapi /etc/go-api/app.env
+sudo chmod 640 /etc/go-api/app.env
+```
+
+The application account can read the configuration, but ordinary users cannot.
+
+Never use world-readable permissions for production secrets.
+
+---
+
+## 4. Building and Transferring a Go Binary
+
+Go applications can often be deployed as a single executable.
+
+This makes deployment relatively simple because the server does not need the Go compiler to run the application.
+
+### 4.1 Build a Linux Binary
+
+From your development machine, run:
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath -ldflags="-s -w" \
+  -o api ./cmd/api
+```
+
+Important options:
+
+- `CGO_ENABLED=0` disables CGO for a compatible pure-Go build.
+- `GOOS=linux` targets Linux.
+- `GOARCH=amd64` targets 64-bit x86 Linux.
+- `-trimpath` removes local filesystem paths from build information.
+- `-s -w` removes symbol and debug information to reduce binary size.
+
+Do not disable CGO blindly if your application depends on CGO-based libraries or runtime behavior.
+
+The target architecture must match the production server.
+
+Check the resulting file:
+
+```bash
+file api
+```
+
+Expected output will identify an ELF executable for the target architecture.
+
+### 4.2 Test the Binary Locally
+
+Make it executable:
+
+```bash
+chmod +x api
+```
+
+Run it:
+
+```bash
+./api
+```
+
+Expected output depends on your application's logging.
+
+For example:
+
+```text
+Server running on :8080
+```
+
+Test the endpoint from another terminal:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```text
+OK
+```
+
+Testing the compiled executable is important because a successful development run does not guarantee that the production build is correct.
+
+### 4.3 Transfer the Binary to the Server
+
+Use SSH and SCP to transfer the executable.
+
+For example:
+
+```bash
+scp api deploy@YOUR_SERVER:/tmp/api
+```
+
+Here, `deploy` represents an SSH account with permission to upload the file.
+
+The server address and account must match your actual infrastructure.
+
+Create a release directory on the server:
+
+```bash
+sudo mkdir -p /opt/go-api/releases/20261226-120000
+```
+
+Move the executable into the release directory:
+
+```bash
+sudo install \
+  -o goapi \
+  -g goapi \
+  -m 750 \
+  /tmp/api \
+  /opt/go-api/releases/20261226-120000/api
+```
+
+The `install` command copies the file and applies the specified owner, group, and permissions.
+
+---
+
+## 5. Running a Go Application with systemd
+
+A production application should not depend on someone keeping a terminal open.
+
+Linux systems commonly use systemd to manage long-running services.
+
+It can start applications during boot, restart failed processes, manage service permissions, and collect service logs.
+
+### 5.1 What Is systemd?
+
+systemd is a Linux service manager.
+
+It manages units that describe system resources and services.
+
+A systemd service unit defines how an application should start and stop.
+
+For example, it can tell Linux:
+
+- Which executable to run.
+- Which user should run it.
+- Where its working directory is.
+- Which environment file to load.
+- How to restart it.
+- Which signals to send during shutdown.
+
+### 5.2 Create a Service Unit
+
+Create this file:
+
+**File: /etc/systemd/system/go-api.service**
+
+```ini
+[Unit]
+Description=Go API Service
+After=network.target
+
+[Service]
+Type=simple
+
+User=goapi
+Group=goapi
+
+WorkingDirectory=/opt/go-api/current
+
+EnvironmentFile=/etc/go-api/app.env
+
+ExecStart=/opt/go-api/current/api
+
+Restart=on-failure
+RestartSec=5
+
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Important settings:
+
+| Setting | Purpose |
+|---|---|
+| Description | Describes the service |
+| After | Controls startup ordering |
+| User | Runs the application as a specific user |
+| WorkingDirectory | Sets the application's working directory |
+| EnvironmentFile | Loads environment variables |
+| ExecStart | Defines the executable |
+| Restart | Controls automatic restarts |
+| RestartSec | Waits before restarting |
+| KillSignal | Sends a graceful termination signal |
+| TimeoutStopSec | Maximum time allowed for stopping |
+
+`After=network.target` controls ordering, but does not guarantee that a remote database is ready. Your application should handle temporary dependency failures itself.
+
+### 5.3 Reload systemd Configuration
+
+After creating or changing a service file, reload systemd:
+
+```bash
+sudo systemctl daemon-reload
+```
+
+This tells systemd to read the updated unit configuration.
+
+### 5.4 Start the Service
+
+Enable the service so it starts during boot:
+
+```bash
+sudo systemctl enable go-api
+```
+
+Start it:
+
+```bash
+sudo systemctl start go-api
+```
+
+Check its status:
+
+```bash
+sudo systemctl status go-api
+```
+
+Expected status includes:
+
+```text
+Active: active (running)
+```
+
+The exact output depends on the system.
+
+### 5.5 Restart and Stop the Service
+
+Restart the application:
+
+```bash
+sudo systemctl restart go-api
+```
+
+Stop it:
+
+```bash
+sudo systemctl stop go-api
+```
+
+Start it again:
+
+```bash
+sudo systemctl start go-api
+```
+
+Use restart when a new executable or configuration needs to be loaded.
+
+### 5.6 View Service Logs
+
+systemd collects service output through the journal.
+
+View recent logs:
+
+```bash
+sudo journalctl -u go-api -n 50
+```
+
+Follow logs continuously:
+
+```bash
+sudo journalctl -u go-api -f
+```
+
+View logs from the current boot:
+
+```bash
+sudo journalctl -u go-api -b
+```
+
+Application logs should include enough context to diagnose failures without exposing passwords, tokens, or other secrets.
+
+---
+
+## 6. Environment Configuration and Secrets
+
+Applications need configuration that changes between environments.
+
+For example, a development database and a production database should not use the same connection settings.
+
+The application should read configuration at runtime rather than embedding production credentials into the binary.
+
+### 6.1 Environment Variables
+
+Go provides the standard library package `os` for reading environment variables.
+
+**File: config.go**
 
 ```go
 package main
 
-import "fmt"
+import (
+	"errors"
+	"os"
+)
 
-func main() {
-	fmt.Println("Hello from Deployment")
+type Config struct {
+	Port        string
+	DatabaseURL string
+}
+
+func LoadConfig() (Config, error) {
+	cfg := Config{
+		Port:        os.Getenv("PORT"),
+		DatabaseURL: os.Getenv("DATABASE_URL"),
+	}
+
+	if cfg.Port == "" {
+		cfg.Port = "8080"
+	}
+
+	if cfg.DatabaseURL == "" {
+		return Config{}, errors.New(
+			"DATABASE_URL is required",
+		)
+	}
+
+	return cfg, nil
 }
 ```
 
-## Next Steps
+This example uses a default port but requires a database connection string.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying deployment to a small project.
+Run locally:
+
+```bash
+export PORT=8080
+export DATABASE_URL="postgres://localhost/app"
+go run .
+```
+
+Expected behavior:
+
+```text
+Configuration loaded successfully.
+```
+
+The actual output depends on how your application reports configuration.
+
+### 6.2 Create an Environment File
+
+A systemd service can load variables from an environment file.
+
+**File: /etc/go-api/app.env**
+
+```text
+PORT=8080
+DATABASE_URL=postgres://app_user:secure_password@127.0.0.1:5432/appdb
+APP_ENV=production
+```
+
+Protect the file:
+
+```bash
+sudo chown root:goapi /etc/go-api/app.env
+sudo chmod 640 /etc/go-api/app.env
+```
+
+Do not commit this file to Git.
+
+The example connection string is illustrative. Use a properly generated password and a database account with only the permissions the application needs.
+
+### 6.3 Separate Configuration from Secrets
+
+Not every environment variable is a secret.
+
+Examples of ordinary configuration:
+
+- Application port.
+- Environment name.
+- Log level.
+- Public API URL.
+
+Examples of secrets:
+
+- Database passwords.
+- Signing keys.
+- Private API tokens.
+- Cloud credentials.
+
+Keep secrets in a protected configuration source.
+
+For larger systems, consider a dedicated secrets manager rather than maintaining long-lived credentials in a manually edited environment file.
+
+### 6.4 Avoid Logging Secret Values
+
+Never log the full environment configuration.
+
+For example, this is dangerous:
+
+```go
+log.Printf("Database URL: %s", cfg.DatabaseURL)
+```
+
+A connection string may contain a username and password.
+
+Instead, log safe operational information:
+
+```go
+log.Println("Database configuration loaded")
+```
+
+The goal is to make failures diagnosable without exposing sensitive data.
+
+---
+
+## 7. Graceful Shutdown and Zero-Downtime Basics
+
+A deployment often requires stopping the old application version before starting the new one.
+
+If the process terminates immediately, users may experience interrupted requests.
+
+Graceful shutdown allows an application to stop accepting new requests and finish ongoing work before exiting.
+
+### 7.1 Why Graceful Shutdown Matters
+
+Imagine a user is submitting an order while you restart the API.
+
+If the application exits immediately, the request may fail halfway through.
+
+A graceful shutdown gives active handlers time to finish.
+
+The application should:
+
+1. Receive a termination signal.
+2. Stop accepting new connections.
+3. Allow active requests to finish.
+4. Close resources.
+5. Exit within a configured timeout.
+
+### 7.2 Implement Graceful Shutdown
+
+Go provides `signal.NotifyContext` and `http.Server.Shutdown` in the standard library.
+
+**File: main.go**
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /health", func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+	})
+
+	server := &http.Server{
+		Addr:    ":8080",
+		Handler: mux,
+	}
+
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	serverErrors := make(chan error, 1)
+
+	go func() {
+		log.Println("Server running on :8080")
+
+		err := server.ListenAndServe()
+
+		if err != nil && !errors.Is(
+			err,
+			http.ErrServerClosed,
+		) {
+			serverErrors <- err
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		log.Println("Shutdown signal received")
+
+	case err := <-serverErrors:
+		log.Fatalf("Server failed: %v", err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		15*time.Second,
+	)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Graceful shutdown failed: %v", err)
+
+		if closeErr := server.Close(); closeErr != nil {
+			log.Printf("Forced close failed: %v", closeErr)
+		}
+	}
+
+	log.Println("Server stopped")
+}
+```
+
+Run the application:
+
+```bash
+go run .
+```
+
+Expected initial output:
+
+```text
+Server running on :8080
+```
+
+Stop it with Ctrl+C.
+
+Expected output:
+
+```text
+Shutdown signal received
+Server stopped
+```
+
+The application also handles SIGTERM, which is commonly used by systemd when stopping a service.
+
+### 7.3 Test systemd Shutdown
+
+Start the service:
+
+```bash
+sudo systemctl start go-api
+```
+
+Stop it:
+
+```bash
+sudo systemctl stop go-api
+```
+
+Check the logs:
+
+```bash
+sudo journalctl -u go-api -n 30
+```
+
+You should see the shutdown messages if your deployed binary uses the graceful shutdown implementation.
+
+### 7.4 Graceful Shutdown Is Not Full Zero Downtime
+
+Graceful shutdown protects active requests, but it does not guarantee that no requests will fail during a deployment.
+
+A single-instance service may briefly have no process listening while its binary is replaced or restarted.
+
+True zero-downtime deployment generally requires multiple healthy instances, traffic routing, and a strategy that keeps capacity available while one instance is updated.
+
+For a single VPS, graceful shutdown still provides a safer and more predictable restart.
+
+---
+
+## 8. Reverse Proxy Basics
+
+A reverse proxy receives requests from clients and forwards them to an application server.
+
+It acts as an entry point between the public internet and your Go API.
+
+Common reverse proxies include:
+
+- Nginx.
+- Caddy.
+- HAProxy.
+- Traefik.
+
+A Go API can listen on a private interface while the reverse proxy handles public traffic.
+
+### 8.1 Why Use a Reverse Proxy?
+
+A reverse proxy can provide:
+
+- HTTPS termination.
+- Domain-based routing.
+- Request forwarding.
+- Compression.
+- Access logging.
+- Request size limits.
+- Rate limiting.
+- Load balancing.
+
+It also allows your Go application to focus on application logic rather than handling every public-facing infrastructure responsibility.
+
+### 8.2 Request Flow
+
+Consider a user opening:
+
+```text
+https://api.example.com/users
+```
+
+The request follows this path:
+
+```text
+Browser
+   |
+   v
+HTTPS :443
+   |
+   v
+Reverse Proxy
+   |
+   v
+HTTP 127.0.0.1:8080
+   |
+   v
+Go API
+```
+
+The reverse proxy decrypts the HTTPS request and forwards it to the Go application.
+
+For a single-server deployment, the internal connection can use loopback networking.
+
+Do not expose the Go application's internal port publicly unless there is a specific reason.
+
+### 8.3 Bind Go to a Private Interface
+
+For a reverse-proxy deployment, your Go application can listen on:
+
+```go
+server := &http.Server{
+	Addr:    "127.0.0.1:8080",
+	Handler: mux,
+}
+```
+
+This makes the API reachable from the local machine but not directly from external network interfaces.
+
+The reverse proxy on the same server can connect to it.
+
+If the reverse proxy runs on another machine or container, use an appropriately restricted private network address instead.
+
+---
+
+## 9. TLS and HTTPS with a Reverse Proxy
+
+TLS protects communication between clients and your public application endpoint.
+
+Without HTTPS, sensitive information may be exposed while traveling across untrusted networks.
+
+TLS provides:
+
+- Encryption.
+- Server authentication through certificates.
+- Protection against certain forms of traffic interception and modification.
+
+A reverse proxy commonly manages TLS certificates and handles HTTPS connections.
+
+### 9.1 HTTP vs HTTPS
+
+HTTP normally uses port 80.
+
+HTTPS normally uses port 443.
+
+A production website should serve HTTPS and redirect ordinary HTTP requests to HTTPS.
+
+For example:
+
+```text
+http://api.example.com
+          |
+          v
+Redirect to HTTPS
+          |
+          v
+https://api.example.com
+          |
+          v
+Reverse Proxy
+          |
+          v
+Go API
+```
+
+### 9.2 TLS with Caddy
+
+Caddy is an external reverse proxy that can automatically obtain and renew TLS certificates when the domain and server are correctly configured.
+
+A simple Caddy configuration can look like this:
+
+**File: /etc/caddy/Caddyfile**
+
+```text
+api.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Replace the example domain with your actual domain.
+
+For automatic certificate management, the domain must resolve to the server, and the required public network access must be available.
+
+Caddy handles HTTPS certificate management and forwards requests to the Go application.
+
+### 9.3 TLS with Nginx
+
+Nginx is another common reverse proxy.
+
+A basic HTTP reverse proxy configuration looks like this:
+
+**File: /etc/nginx/sites-available/go-api**
+
+```nginx
+server {
+    listen 80;
+    server_name api.example.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+
+        proxy_set_header X-Forwarded-For
+            $proxy_add_x_forwarded_for;
+
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+This configuration forwards HTTP requests to the Go API.
+
+It does not configure HTTPS by itself.
+
+For production, configure a valid TLS certificate and redirect HTTP requests to HTTPS. Certificate automation can be handled through an appropriate certificate management tool.
+
+### 9.4 Trust Forwarded Headers Carefully
+
+Reverse proxies often attach headers such as:
+
+- `X-Forwarded-For`
+- `X-Forwarded-Proto`
+- `X-Real-IP`
+
+These communicate information about the original client request.
+
+Do not blindly trust these headers when clients can connect directly to the Go application.
+
+Only trust forwarded information from known proxy infrastructure.
+
+Incorrect trust configuration can cause problems with IP-based access control, logging, rate limiting, and secure cookie handling.
+
+---
+
+## 10. Database Migrations During Deployment
+
+Applications evolve, and database schemas change along with them.
+
+A migration is a controlled change to a database structure or data.
+
+Examples include:
+
+- Creating a table.
+- Adding a column.
+- Creating an index.
+- Changing a constraint.
+- Moving or transforming data.
+
+Database migrations must be coordinated with application releases.
+
+### 10.1 Why Migration Order Matters
+
+Imagine a new application version expects a `phone_number` column.
+
+If you deploy the application before creating that column, database queries may fail.
+
+A simple deployment sequence might be:
+
+```text
+Backup database
+       |
+       v
+Apply compatible migration
+       |
+       v
+Deploy new application
+       |
+       v
+Verify application health
+       |
+       v
+Complete release
+```
+
+The correct sequence depends on whether the migration is backward-compatible.
+
+### 10.2 Use Expand-and-Contract Migrations
+
+A safer approach is to split risky schema changes into multiple releases.
+
+Suppose you want to rename a database column.
+
+Instead of immediately removing the old column, use an expand-and-contract process.
+
+Expand phase:
+
+1. Add the new column.
+2. Update the application to support both columns.
+3. Begin writing data to both columns if necessary.
+4. Backfill existing data.
+
+Transition phase:
+
+1. Deploy an application that reads the new column.
+2. Verify the new column contains correct data.
+3. Stop depending on the old column.
+
+Contract phase:
+
+1. Remove the old column in a later migration.
+2. Remove obsolete application code.
+
+This avoids forcing old and new application versions to use incompatible database schemas during deployment.
+
+### 10.3 Run Migrations as a Separate Step
+
+Do not make every application instance independently run the same migration during startup unless your migration system explicitly supports safe coordination.
+
+In a multi-instance deployment, several processes might attempt to change the schema simultaneously.
+
+Instead, use a controlled migration step before deploying the new application version.
+
+A migration tool may provide:
+
+- Version tracking.
+- Ordered migration files.
+- Transaction support where available.
+- Migration locking.
+- Rollback or repair operations.
+
+These tools are external packages or services, not part of the Go standard library.
+
+### 10.4 Example SQL Migration
+
+A simple PostgreSQL migration might look like this:
+
+**File: migrations/001_create_users.sql**
+
+```sql
+CREATE TABLE users (
+    id BIGSERIAL PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
+Apply it through your selected migration tool or controlled database administration process.
+
+Do not assume every database supports transactional execution for every migration operation.
+
+### 10.5 Back Up Before Risky Changes
+
+Before applying high-impact migrations, ensure that backups are available and restorable.
+
+A backup that has never been tested may not be useful during an emergency.
+
+For important production databases, define:
+
+- Backup frequency.
+- Retention period.
+- Restore procedure.
+- Recovery objectives.
+- Migration ownership.
+
+Application rollback alone does not reverse database changes.
+
+---
+
+## 11. Rollback and Recovery
+
+A deployment is not complete simply because the new binary starts successfully.
+
+The application must also behave correctly under real traffic.
+
+A rollback restores a previously working application version when the new release causes problems.
+
+### 11.1 Keep Previous Releases
+
+Do not overwrite the only copy of your production executable.
+
+Use separate release directories:
+
+```text
+/opt/go-api/
+├── current -> releases/v2
+└── releases/
+    ├── v1/
+    │   └── api
+    └── v2/
+        └── api
+```
+
+The `current` symbolic link selects the active release.
+
+If version v2 fails, the link can be switched back to v1.
+
+### 11.2 Switch the Active Release
+
+For example:
+
+```bash
+sudo ln -sfn \
+  /opt/go-api/releases/v1 \
+  /opt/go-api/current
+```
+
+Restart the service:
+
+```bash
+sudo systemctl restart go-api
+```
+
+Check its status:
+
+```bash
+sudo systemctl status go-api
+```
+
+This is a simple single-server rollback.
+
+It restarts the service, so it may cause a short interruption. A multi-instance deployment can switch traffic more smoothly.
+
+### 11.3 What Should Trigger a Rollback?
+
+Possible rollback signals include:
+
+- Increased HTTP 5xx errors.
+- Failed health checks.
+- Unexpected latency.
+- Application crashes.
+- Database connection failures.
+- Critical business operations failing.
+
+Define rollback criteria before deployment instead of deciding under pressure.
+
+### 11.4 Database Rollback Is Different
+
+Restoring an old binary does not necessarily restore the previous database state.
+
+A new release may have inserted data, changed records, or applied schema migrations.
+
+Database recovery may require:
+
+- A backward-compatible migration.
+- A corrective migration.
+- Data restoration.
+- A carefully planned manual repair.
+
+Never assume that reversing application code is enough to reverse every production change.
+
+---
+
+## 12. Complete Example: systemd Unit and Deploy Script
+
+Now combine the concepts into a small deployment process.
+
+The example uses:
+
+- A Go API compiled on a development machine or CI runner.
+- A Linux VPS.
+- A dedicated `goapi` system user.
+- systemd for process management.
+- A release directory for each deployment.
+- A symbolic link for selecting the active release.
+- A shell script for deployment and rollback.
+
+The script assumes the binary has already been built and transferred to the server.
+
+### 12.1 Project Structure
+
+Your local project may look like this:
+
+```text
+go-api/
+├── cmd/
+│   └── api/
+│       └── main.go
+├── internal/
+│   └── handler/
+├── go.mod
+└── go.sum
+```
+
+The server will use this layout:
+
+```text
+/opt/go-api/
+├── current -> releases/RELEASE_ID
+└── releases/
+    └── RELEASE_ID/
+        └── api
+
+/etc/go-api/
+└── app.env
+
+/etc/systemd/system/
+└── go-api.service
+```
+
+The `RELEASE_ID` is a unique release identifier, such as a Git commit SHA.
+
+### 12.2 Create the Go API
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /", func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		w.Write([]byte("Go API is running"))
+	})
+
+	mux.HandleFunc("GET /health", func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte("OK"))
+	})
+
+	server := &http.Server{
+		Addr:    "127.0.0.1:8080",
+		Handler: mux,
+	}
+
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	serverErrors := make(chan error, 1)
+
+	go func() {
+		log.Println("API listening on 127.0.0.1:8080")
+
+		err := server.ListenAndServe()
+
+		if err != nil && !errors.Is(
+			err,
+			http.ErrServerClosed,
+		) {
+			serverErrors <- err
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		log.Println("Shutdown requested")
+
+	case err := <-serverErrors:
+		log.Fatalf("HTTP server failed: %v", err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(
+		context.Background(),
+		15*time.Second,
+	)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Shutdown error: %v", err)
+	}
+
+	log.Println("API stopped")
+}
+```
+
+Build the executable for Linux AMD64:
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -trimpath \
+  -o api ./cmd/api
+```
+
+Run it locally if your machine supports the target architecture:
+
+```bash
+./api
+```
+
+Expected output:
+
+```text
+API listening on 127.0.0.1:8080
+```
+
+Test the health endpoint:
+
+```bash
+curl http://127.0.0.1:8080/health
+```
+
+Expected output:
+
+```text
+OK
+```
+
+### 12.3 Create the systemd Unit
+
+**File: /etc/systemd/system/go-api.service**
+
+```ini
+[Unit]
+Description=Go API Production Service
+After=network.target
+
+[Service]
+Type=simple
+
+User=goapi
+Group=goapi
+
+WorkingDirectory=/opt/go-api/current
+
+EnvironmentFile=/etc/go-api/app.env
+
+ExecStart=/opt/go-api/current/api
+
+Restart=on-failure
+RestartSec=5
+
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Reload systemd:
+
+```bash
+sudo systemctl daemon-reload
+```
+
+Enable the service:
+
+```bash
+sudo systemctl enable go-api
+```
+
+The service will start automatically after a successful deployment starts it for the first time.
+
+### 12.4 Create the Environment File
+
+**File: /etc/go-api/app.env**
+
+```text
+APP_ENV=production
+PORT=8080
+```
+
+Set permissions:
+
+```bash
+sudo chown root:goapi /etc/go-api/app.env
+sudo chmod 640 /etc/go-api/app.env
+```
+
+This example does not require a database connection, but a real API should load its database configuration and secrets from a protected source.
+
+### 12.5 Create the Deployment Script
+
+The deployment script receives two arguments:
+
+1. The local path of the uploaded binary.
+2. A unique release identifier.
+
+It creates a new release directory, installs the binary, switches the active symbolic link, and restarts the service.
+
+**File: deploy.sh**
+
+```bash
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+APP_NAME="go-api"
+APP_DIR="/opt/go-api"
+RELEASES_DIR="$APP_DIR/releases"
+CURRENT_LINK="$APP_DIR/current"
+SERVICE_NAME="go-api"
+
+BINARY_PATH="${1:?Binary path is required}"
+RELEASE_ID="${2:?Release ID is required}"
+
+NEW_RELEASE="$RELEASES_DIR/$RELEASE_ID"
+TEMP_LINK="$APP_DIR/current-new"
+
+if [[ ! -f "$BINARY_PATH" ]]; then
+    echo "Binary not found: $BINARY_PATH"
+    exit 1
+fi
+
+if [[ ! "$RELEASE_ID" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+    echo "Invalid release ID"
+    exit 1
+fi
+
+echo "Preparing release: $RELEASE_ID"
+
+sudo mkdir -p "$NEW_RELEASE"
+
+sudo install \
+    -o goapi \
+    -g goapi \
+    -m 750 \
+    "$BINARY_PATH" \
+    "$NEW_RELEASE/api"
+
+PREVIOUS_RELEASE=""
+
+if [[ -L "$CURRENT_LINK" ]]; then
+    PREVIOUS_RELEASE="$(readlink -f "$CURRENT_LINK")"
+fi
+
+cleanup() {
+    sudo rm -f "$TEMP_LINK"
+}
+
+rollback() {
+    echo "Deployment failed. Restoring previous release."
+
+    if [[ -n "$PREVIOUS_RELEASE" ]]; then
+        sudo ln -sfn "$PREVIOUS_RELEASE" "$TEMP_LINK"
+        sudo mv -Tf "$TEMP_LINK" "$CURRENT_LINK"
+
+        sudo systemctl restart "$SERVICE_NAME" || true
+    else
+        sudo systemctl stop "$SERVICE_NAME" || true
+    fi
+}
+
+trap cleanup EXIT
+
+sudo ln -sfn "$NEW_RELEASE" "$TEMP_LINK"
+sudo mv -Tf "$TEMP_LINK" "$CURRENT_LINK"
+
+echo "Restarting service"
+
+if ! sudo systemctl restart "$SERVICE_NAME"; then
+    rollback
+    exit 1
+fi
+
+echo "Checking service status"
+
+if ! sudo systemctl is-active --quiet "$SERVICE_NAME"; then
+    rollback
+    exit 1
+fi
+
+echo "Checking application health"
+
+if ! curl \
+    --fail \
+    --silent \
+    --show-error \
+    http://127.0.0.1:8080/health; then
+
+    rollback
+    exit 1
+fi
+
+echo
+echo "Deployment successful: $RELEASE_ID"
+```
+
+The script uses `set -Eeuo pipefail` to catch many shell errors and invalid command results.
+
+The temporary symbolic link is created before replacing the active link. The rename operation makes the switch atomic on the same filesystem.
+
+The script checks service status and the health endpoint after restarting. If either check fails, it attempts to restore the previous release.
+
+This is a useful single-server deployment example, but production systems may need additional checks, deployment locking, database migration handling, and a more comprehensive readiness test.
+
+### 12.6 Make the Script Executable
+
+On your local machine:
+
+```bash
+chmod +x deploy.sh
+```
+
+Transfer the binary:
+
+```bash
+scp api deploy@YOUR_SERVER:/tmp/api
+```
+
+Transfer the deployment script:
+
+```bash
+scp deploy.sh deploy@YOUR_SERVER:/tmp/deploy.sh
+```
+
+The SSH account must have permission to execute the required privileged commands. Prefer narrowly configured sudo permissions rather than granting unrestricted access where practical.
+
+### 12.7 Run the Deployment
+
+Connect to the server:
+
+```bash
+ssh deploy@YOUR_SERVER
+```
+
+Run the script:
+
+```bash
+sudo bash /tmp/deploy.sh \
+  /tmp/api \
+  v1
+```
+
+Expected output:
+
+```text
+Preparing release: v1
+Restarting service
+Checking service status
+Checking application health
+OK
+Deployment successful: v1
+```
+
+The exact output depends on the script and application.
+
+Check the service:
+
+```bash
+sudo systemctl status go-api
+```
+
+Test the API:
+
+```bash
+curl http://127.0.0.1:8080/
+```
+
+Expected output:
+
+```text
+Go API is running
+```
+
+### 12.8 Deploy a New Version
+
+Build a new binary and transfer it to the server.
+
+Use a different release identifier:
+
+```bash
+sudo bash /tmp/deploy.sh \
+  /tmp/api \
+  v2
+```
+
+The `current` link now points to the new release.
+
+The old release remains available in the `releases` directory.
+
+### 12.9 Roll Back Manually
+
+If the new release causes problems, switch back to the previous version.
+
+For example:
+
+```bash
+sudo ln -sfn \
+  /opt/go-api/releases/v1 \
+  /opt/go-api/current
+
+sudo systemctl restart go-api
+```
+
+Check the service:
+
+```bash
+sudo systemctl status go-api
+```
+
+Test the health endpoint:
+
+```bash
+curl http://127.0.0.1:8080/health
+```
+
+Expected output:
+
+```text
+OK
+```
+
+This rollback restores the application binary, not the database state. Database changes must be managed separately.
+
+---
+
+## 13. Production Deployment Checklist
+
+Before releasing a Go application, review the following areas.
+
+### Application
+
+- Application builds for the target operating system and architecture.
+- Unit tests pass.
+- Static analysis passes.
+- Graceful shutdown is implemented.
+- Health endpoints are available.
+- Application logs do not expose secrets.
+
+### Server
+
+- Application runs under a dedicated non-root user.
+- Application directories have restricted permissions.
+- systemd manages the process.
+- Automatic restart behavior is configured.
+- Logs can be inspected through systemd.
+
+### Networking and Security
+
+- A reverse proxy handles public requests.
+- HTTPS is configured with a valid certificate.
+- Internal application ports are not unnecessarily exposed.
+- Forwarded headers are trusted only from known proxies.
+- Production secrets are stored securely.
+- Firewall rules restrict unnecessary access.
+
+### Database
+
+- Migrations are version-controlled.
+- Migration order is compatible with application releases.
+- Database backups are available.
+- Restore procedures have been tested.
+- Database credentials use least-privilege access.
+
+### Release and Recovery
+
+- Each release has a unique identifier.
+- Previous application versions are retained.
+- Deployment health checks are performed.
+- Rollback procedures are documented.
+- Application and database rollback limitations are understood.
+
+---
+
+## 14. Common Mistakes
+
+### 1. Running the Application as Root
+
+Running an API with root privileges increases the damage an attacker could cause if the application is compromised.
+
+**Better approach:** Create a dedicated system user and run the service with only the permissions it needs.
+
+### 2. Replacing the Only Production Binary
+
+Overwriting the current executable makes it harder to restore a previous version.
+
+**Better approach:** Keep versioned release directories and use a symbolic link to select the active release.
+
+### 3. Exposing the Go Port Publicly
+
+A public Go application port can bypass reverse-proxy protections and expose internal services.
+
+**Better approach:** Bind the API to loopback or a restricted private network and allow public traffic through the reverse proxy.
+
+### 4. Storing Secrets in Source Code
+
+Credentials committed to Git can remain exposed in repository history even after the file is changed.
+
+**Better approach:** Load secrets from protected environment configuration or a dedicated secrets manager.
+
+### 5. Restarting Without Graceful Shutdown
+
+Immediate termination can interrupt requests and background work.
+
+**Better approach:** Handle SIGTERM and SIGINT, stop accepting new requests, and allow active requests to finish within a timeout.
+
+### 6. Deploying Incompatible Database Changes
+
+A new application may fail if its required schema changes have not been applied.
+
+**Better approach:** Use backward-compatible migrations and coordinate schema changes with application releases.
+
+### 7. Assuming a Successful Restart Means a Healthy Release
+
+A process can be running while its database connection or critical functionality is broken.
+
+**Better approach:** Check service status and application readiness after deployment.
+
+### 8. Deleting Previous Releases Too Early
+
+Removing old binaries immediately after deployment makes recovery more difficult.
+
+**Better approach:** Keep a controlled number of previous releases and remove older versions only after successful verification.
+
+### 9. Confusing Graceful Shutdown with Zero Downtime
+
+Graceful shutdown helps active requests complete, but a single-instance restart can still interrupt new requests.
+
+**Better approach:** Use multiple healthy instances behind a load balancer when true zero-downtime deployment is required.
+
+### 10. Rolling Back Only the Application
+
+An old binary may not work with a database schema changed by the new release.
+
+**Better approach:** Design backward-compatible migrations and document database recovery separately from application rollback.
+
+---
+
+## 15. Practice Exercises
+
+### Exercise 1: Deploy a Go API with systemd
+
+Create a small Go HTTP API with a root endpoint and a health endpoint.
+
+Deploy it to a Linux server using:
+
+- A dedicated non-root system user.
+- A release directory.
+- A systemd service unit.
+- A protected environment file.
+- Automatic restart configuration.
+
+Verify that the service starts after a server reboot.
+
+**Expected result:** Your Go API runs as a managed Linux service without requiring an open terminal.
+
+### Exercise 2: Configure a Reverse Proxy and HTTPS
+
+Configure a reverse proxy in front of your Go API.
+
+Your setup should:
+
+- Route a domain to the Go application.
+- Keep the Go application on a private interface.
+- Serve HTTPS using a valid certificate.
+- Redirect HTTP requests to HTTPS.
+- Forward the original host and client information correctly.
+
+**Expected result:** Users can access your API through a domain using HTTPS, while the internal Go port remains private.
+
+### Exercise 3: Build a Versioned Deployment and Rollback Process
+
+Create a deployment script that:
+
+- Accepts a binary path and release identifier.
+- Creates a new release directory.
+- Installs the binary with restricted permissions.
+- Updates the active release link.
+- Restarts the systemd service.
+- Checks application health.
+- Restores the previous release if deployment fails.
+
+Test it by deploying two versions of your application.
+
+**Expected result:** You can deploy a new version and restore the previous working binary without manually copying files into the active release directory.
+
+---
+
+### Solutions
+
+### Solution 1: systemd Deployment
+
+Create the application account:
+
+```bash
+sudo useradd \
+  --system \
+  --no-create-home \
+  --shell /usr/sbin/nologin \
+  goapi
+```
+
+Create application directories:
+
+```bash
+sudo mkdir -p /opt/go-api/releases
+sudo mkdir -p /etc/go-api
+```
+
+Build the binary:
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+  go build -o api ./cmd/api
+```
+
+Install it:
+
+```bash
+sudo mkdir -p /opt/go-api/releases/v1
+
+sudo install \
+  -o goapi \
+  -g goapi \
+  -m 750 \
+  api \
+  /opt/go-api/releases/v1/api
+```
+
+Select the release:
+
+```bash
+sudo ln -sfn \
+  /opt/go-api/releases/v1 \
+  /opt/go-api/current
+```
+
+Create the systemd unit:
+
+```ini
+[Unit]
+Description=Go API
+After=network.target
+
+[Service]
+User=goapi
+Group=goapi
+WorkingDirectory=/opt/go-api/current
+ExecStart=/opt/go-api/current/api
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Save it as `/etc/systemd/system/go-api.service`.
+
+Enable and start the service:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable go-api
+sudo systemctl start go-api
+sudo systemctl status go-api
+```
+
+### Solution 2: Reverse Proxy and HTTPS
+
+For Caddy, configure:
+
+```text
+api.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Save the configuration in the Caddy configuration file and reload the service using the appropriate system service command.
+
+Before expecting automatic HTTPS, make sure:
+
+- The domain points to the server.
+- The server accepts the required public traffic.
+- The Go API is running on the configured internal address.
+- Caddy can manage its certificate storage.
+
+Test the public endpoint:
+
+```bash
+curl https://api.example.com/health
+```
+
+Expected output:
+
+```text
+OK
+```
+
+### Solution 3: Versioned Deployment and Rollback
+
+The deployment script in Section 12 provides a working starting point.
+
+Its important operations are:
+
+```bash
+sudo install \
+  -o goapi \
+  -g goapi \
+  -m 750 \
+  "$BINARY_PATH" \
+  "$NEW_RELEASE/api"
+```
+
+This installs the new executable with restricted permissions.
+
+The active release is switched using:
+
+```bash
+sudo ln -sfn "$NEW_RELEASE" "$TEMP_LINK"
+sudo mv -Tf "$TEMP_LINK" "$CURRENT_LINK"
+```
+
+The service is restarted and checked:
+
+```bash
+sudo systemctl restart go-api
+sudo systemctl is-active --quiet go-api
+```
+
+The application health endpoint is checked:
+
+```bash
+curl --fail \
+  --silent \
+  http://127.0.0.1:8080/health
+```
+
+If the new version fails, restore the previous release:
+
+```bash
+sudo ln -sfn \
+  /opt/go-api/releases/v1 \
+  /opt/go-api/current
+
+sudo systemctl restart go-api
+```
+
+This process provides a simple foundation for safer single-server releases. For production systems with strict availability requirements, extend it with deployment locking, readiness checks, database migration coordination, and traffic management.
+
+---
+
+## Summary
+
+- Deployment makes a Go application available in a production environment.
+- Rolling deployment gradually replaces instances, blue-green deployment switches between environments, and canary deployment gradually increases traffic to a new version.
+- Linux systemd manages application startup, shutdown, restarts, and service logs.
+- Run production applications under dedicated non-root users with restricted file permissions.
+- Environment variables separate application configuration from compiled code, while secrets require protected storage.
+- Graceful shutdown handles termination signals and allows active HTTP requests to finish.
+- A reverse proxy such as Nginx or Caddy manages public traffic and forwards requests to the Go API.
+- TLS protects communication between clients and the public application endpoint.
+- Database migrations must be coordinated with application releases, preferably using backward-compatible expand-and-contract changes.
+- Versioned release directories and symbolic links make application rollback easier.
+- A reliable deployment process includes health checks, backups, monitoring, and a documented recovery plan.

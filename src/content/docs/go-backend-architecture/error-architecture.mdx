@@ -1,23 +1,1164 @@
 ---
 title: "Error Architecture"
-description: "Learn about error architecture in Go."
 order: 10
 section: "Go - Backend Architecture"
-slug: "error-architecture"
+description: "Learn how to design consistent error handling across domain, infrastructure, and HTTP layers in Go backend applications."
 ---
 
-## Overview
+Imagine running a restaurant. A customer orders a meal, but the kitchen discovers that an ingredient is unavailable. The kitchen understands the problem, the manager decides what to do, and the waiter communicates the result to the customer.
 
-Error Architecture fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Each person handles the same problem from a different perspective. The kitchen should not decide how the waiter phrases the response, and the waiter should not need to understand the kitchen's internal operations.
 
-## Key Concepts
+Backend applications work similarly. A database error, a business rule violation, and an invalid HTTP request are different kinds of problems. A well-designed error architecture allows each application layer to handle errors according to its responsibility while keeping communication consistent.
 
-- Understand the core idea behind error architecture.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+Go provides a powerful standard error model through the `errors` and `fmt` packages. By combining sentinel errors, error wrapping, custom error types, and centralized HTTP mapping, you can build predictable error handling without introducing unnecessary dependencies.
 
-## Example
+---
+
+## 1. What Is Error Architecture?
+
+Error architecture describes how an application creates, passes, identifies, transforms, and communicates errors.
+
+A backend application can encounter errors in several places:
+
+- A user submits invalid data.
+- A requested resource does not exist.
+- A business rule prevents an operation.
+- A database connection fails.
+- An external API becomes unavailable.
+- An unexpected internal operation fails.
+
+Without a consistent approach, every package may handle these situations differently.
+
+For example, one handler might return `404`, another might return `500`, and another might expose a database error directly to the client.
+
+A better architecture defines clear responsibilities for each layer.
+
+### 1.1 Why Error Architecture Matters
+
+Good error handling provides several benefits:
+
+**Consistency**
+
+Similar failures produce consistent application behavior and API responses.
+
+**Debugging**
+
+Errors retain their original causes and gain useful context as they move through application layers.
+
+**Security**
+
+Internal database details and infrastructure information are not accidentally exposed to clients.
+
+**Maintainability**
+
+Handlers do not need to understand every database error or business rule.
+
+**Testability**
+
+You can test expected error conditions without depending on real databases or external services.
+
+### 1.2 A Typical Error Flow
+
+Consider a request to retrieve a user.
+
+```text
+HTTP Request
+|
+v
+HTTP Handler
+|
+v
+User Service
+|
+v
+User Repository
+|
+v
+Database
+```
+
+Suppose the requested user does not exist.
+
+The repository detects that the database returned no matching row. The service preserves the error while adding operation context, and the HTTP handler converts the domain-level failure into a `404 Not Found` response.
+
+Each layer has a specific responsibility:
+
+| Layer | Responsibility |
+|---|---|
+| Repository | Detect infrastructure failures |
+| Service | Enforce business rules and return meaningful errors |
+| Handler | Translate application errors into HTTP responses |
+| Middleware | Handle cross-cutting failures such as unexpected panics |
+
+The central principle is to avoid mixing these responsibilities.
+
+---
+
+## 2. Understanding Go Errors
+
+In Go, an error is a value that implements the built-in `error` interface.
+
+The interface is simple:
+
+```go
+type error interface {
+Error() string
+}
+```
+
+Any type that implements the `Error` method can represent an error.
+
+For example:
+
+```go
+package main
+
+import (
+"errors"
+"fmt"
+)
+
+func main() {
+err := errors.New("something went wrong")
+
+fmt.Println(err)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+something went wrong
+```
+
+The `errors.New` function creates a simple error value.
+
+### 2.1 Returning Errors
+
+Go functions commonly return errors as their final return value.
+
+```go
+package main
+
+import (
+"errors"
+"fmt"
+)
+
+func divide(a, b int) (int, error) {
+if b == 0 {
+return 0, errors.New("division by zero")
+}
+
+return a / b, nil
+}
+
+func main() {
+result, err := divide(10, 0)
+if err != nil {
+fmt.Println("Error:", err)
+return
+}
+
+fmt.Println("Result:", result)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Error: division by zero
+```
+
+The caller checks the error explicitly before using the result.
+
+This is a fundamental Go pattern.
+
+### 2.2 Errors Are Values
+
+An error is not an exception that automatically interrupts execution.
+
+A function returns an error value, and the caller decides how to handle it.
+
+For example:
+
+```go
+user, err := service.GetUser(ctx, id)
+if err != nil {
+return err
+}
+```
+
+The caller can:
+
+- Return the error to another layer.
+- Add context.
+- Convert it into another application error.
+- Retry an operation when appropriate.
+- Log it at a suitable boundary.
+- Translate it into an HTTP response.
+
+The correct action depends on the layer and the meaning of the failure.
+
+---
+
+## 3. Sentinel Errors
+
+A sentinel error is a predefined error value that represents a recognizable condition.
+
+It is useful when multiple packages need to identify the same expected failure.
+
+For example, a user service might define errors for missing users and duplicate email addresses.
+
+Create `internal/domain/errors.go`:
+
+```go
+package domain
+
+import "errors"
+
+var (
+ErrNotFound = errors.New("resource not found")
+ErrEmailExists = errors.New("email already exists")
+ErrInvalidInput = errors.New("invalid input")
+ErrUnauthenticated = errors.New("unauthenticated")
+ErrForbidden = errors.New("forbidden")
+)
+```
+
+These errors describe application or domain conditions rather than database implementation details.
+
+### 3.1 Why Use Sentinel Errors?
+
+Imagine a repository returns an error when a user does not exist.
+
+The service needs to recognize that condition so it can return a meaningful result.
+
+Checking the error text is fragile:
+
+```go
+if err.Error() == "user not found" {
+// Handle missing user.
+}
+```
+
+This approach depends on the exact message.
+
+Changing capitalization or wording could break the comparison.
+
+Instead, compare the error using `errors.Is`.
+
+### 3.2 Using errors.Is
+
+The `errors.Is` function reports whether an error matches a target error.
+
+```go
+package main
+
+import (
+"errors"
+"fmt"
+)
+
+var ErrNotFound = errors.New("not found")
+
+func findUser() error {
+return ErrNotFound
+}
+
+func main() {
+err := findUser()
+
+if errors.Is(err, ErrNotFound) {
+fmt.Println("User does not exist")
+return
+}
+
+fmt.Println("Unexpected error")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+User does not exist
+```
+
+`errors.Is` is more reliable than comparing error messages.
+
+It also works when an error has been wrapped with additional context.
+
+### 3.3 Sentinel Errors Across Packages
+
+Define domain errors in a package that represents the application's business concepts.
+
+For example:
+
+```go
+package domain
+
+import "errors"
+
+var ErrUserNotFound = errors.New("user not found")
+```
+
+The repository can return this error when no user exists.
+
+The service and HTTP handler can then identify it using `errors.Is`.
+
+Avoid defining multiple sentinel errors with the same meaning in unrelated packages. Shared error identity should have a clear owner.
+
+---
+
+## 4. Wrapping Errors with Context
+
+Error wrapping allows you to add useful information while preserving the original error.
+
+Go supports wrapping through `fmt.Errorf` with the `%w` verb.
+
+For example:
+
+```go
+package main
+
+import (
+"errors"
+"fmt"
+)
+
+var ErrNotFound = errors.New("not found")
+
+func findUser() error {
+return fmt.Errorf("find user: %w", ErrNotFound)
+}
+
+func main() {
+err := findUser()
+
+fmt.Println(err)
+fmt.Println(errors.Is(err, ErrNotFound))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+find user: not found
+true
+```
+
+The returned error contains additional context, but its original identity is preserved.
+
+### 4.1 Why Wrapping Matters
+
+Consider a backend with several layers.
+
+```text
+Handler
+|
+v
+Service
+|
+v
+Repository
+|
+v
+Database
+```
+
+The repository might discover a missing user.
+
+The service can add operation context:
+
+```go
+return fmt.Errorf("get user profile: %w", err)
+```
+
+The handler can identify the original error using `errors.Is`.
+
+This gives developers more information without forcing the handler to know how every lower-level package works.
+
+### 4.2 Wrapping vs Creating a New Error
+
+Use `%w` when the caller should still be able to identify the original error.
+
+```go
+return fmt.Errorf("load user: %w", err)
+```
+
+Use `%v` when you intentionally want to include the message without exposing the underlying error identity.
+
+```go
+return fmt.Errorf("operation failed: %v", err)
+```
+
+These two formats behave differently.
+
+| Format | Behavior |
+|---|---|
+| `%w` | Wraps the error and preserves its identity |
+| `%v` | Formats the error message without wrapping it |
+
+For application layers that need to recognize specific error conditions, `%w` is usually the correct choice.
+
+Do not wrap an error merely to repeat the same information. Add context that explains which operation failed.
+
+---
+
+## 5. Using errors.As and Custom Error Types
+
+Sentinel errors are useful for identifying fixed conditions.
+
+However, some errors need to carry additional information.
+
+For example, a validation error may need to identify:
+
+- Which field is invalid.
+- What value was rejected.
+- Why the value is invalid.
+
+A custom error type is useful for this situation.
+
+### 5.1 Define a Custom Error
+
+Create `internal/domain/validation_error.go`:
+
+```go
+package domain
+
+type ValidationError struct {
+Field string
+Message string
+}
+
+func (e *ValidationError) Error() string {
+return e.Field + ": " + e.Message
+}
+```
+
+This error carries structured information about a validation failure.
+
+For example:
+
+```go
+err := &domain.ValidationError{
+Field: "email",
+Message: "must be a valid email address",
+}
+```
+
+The error message might be:
+
+```text
+email: must be a valid email address
+```
+
+### 5.2 Identifying Errors with errors.As
+
+The `errors.As` function checks whether an error chain contains a value assignable to a specified error type.
+
+```go
+package main
+
+import (
+"errors"
+"fmt"
+)
+
+type ValidationError struct {
+Field string
+Message string
+}
+
+func (e *ValidationError) Error() string {
+return e.Field + ": " + e.Message
+}
+
+func validateEmail(email string) error {
+if email == "" {
+return &ValidationError{
+Field: "email",
+Message: "is required",
+}
+}
+
+return nil
+}
+
+func main() {
+err := validateEmail("")
+
+var validationErr *ValidationError
+
+if errors.As(err, &validationErr) {
+fmt.Println("Invalid field:", validationErr.Field)
+fmt.Println("Reason:", validationErr.Message)
+return
+}
+
+fmt.Println("Valid")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Invalid field: email
+Reason: is required
+```
+
+Notice that `errors.As` receives a pointer to the target variable.
+
+### 5.3 errors.Is vs errors.As
+
+These functions solve different problems.
+
+| Function | Purpose |
+|---|---|
+| `errors.Is` | Checks whether an error matches a specific error value |
+| `errors.As` | Checks whether an error chain contains a particular error type |
+
+Use `errors.Is` for sentinel errors.
+
+Use `errors.As` when you need to inspect structured information from a custom error type.
+
+Both functions understand wrapped error chains.
+
+---
+
+## 6. Domain, Infrastructure, and Transport Errors
+
+A backend usually has several architectural layers.
+
+Each layer should represent errors in a way that makes sense for its responsibility.
+
+Three important categories are domain errors, infrastructure errors, and transport errors.
+
+### 6.1 Domain Errors
+
+Domain errors describe violations of business rules or expected application conditions.
+
+Examples include:
+
+- A user does not exist.
+- An email address is already registered.
+- An account is inactive.
+- An order cannot be cancelled.
+- A requested operation is not permitted.
+
+These errors should not depend on PostgreSQL, HTTP, or another infrastructure technology.
+
+For example:
+
+```go
+package domain
+
+import "errors"
+
+var (
+ErrUserNotFound = errors.New("user not found")
+ErrEmailExists = errors.New("email already exists")
+)
+```
+
+The service layer can return these errors regardless of which database implementation is used.
+
+### 6.2 Infrastructure Errors
+
+Infrastructure errors come from external systems or technical operations.
+
+Examples include:
+
+- Database connection failures.
+- SQL query failures.
+- Cache failures.
+- File system errors.
+- External API failures.
+- Message broker failures.
+
+For example, a PostgreSQL repository might receive an error from `database/sql`.
+
+```go
+row := db.QueryRowContext(
+ctx,
+"SELECT id, name FROM users WHERE id = $1",
+id,
+)
+
+if err := row.Scan(&user.ID, &user.Name); err != nil {
+return domain.User{}, fmt.Errorf("query user: %w", err)
+}
+```
+
+The repository should translate expected infrastructure conditions into meaningful application errors where appropriate.
+
+For example, `sql.ErrNoRows` can become `domain.ErrUserNotFound`.
+
+Other database errors may remain wrapped infrastructure errors.
+
+### 6.3 Transport Errors
+
+Transport errors describe how failures are communicated through a particular interface.
+
+For an HTTP API, these include:
+
+- `400 Bad Request`
+- `401 Unauthorized`
+- `403 Forbidden`
+- `404 Not Found`
+- `409 Conflict`
+- `500 Internal Server Error`
+- `503 Service Unavailable`
+
+These are HTTP concepts.
+
+They should generally remain inside the HTTP transport layer rather than being returned directly by domain services.
+
+For example, the service should return `domain.ErrUserNotFound`, not `http.StatusNotFound`.
+
+This allows the same service to be used by an HTTP API, a command-line application, or a background worker.
+
+### 6.4 Keep the Layers Separate
+
+A useful flow looks like this:
+
+```text
+Database Error
+|
+v
+Repository
+|
+| Translate expected infrastructure errors
+v
+Domain or Application Error
+|
+v
+Service
+|
+v
+HTTP Handler
+|
+| Map application error to HTTP response
+v
+404 Not Found
+```
+
+The database does not need to know about HTTP status codes.
+
+The domain does not need to know about SQL driver errors.
+
+The HTTP handler does not need to inspect database-specific implementation details.
+
+This separation keeps the architecture easier to change and test.
+
+---
+
+## 7. Translating Infrastructure Errors into Domain Errors
+
+A repository is responsible for communicating with persistence infrastructure.
+
+It should recognize technical conditions that have a clear application meaning.
+
+For example, `database/sql` returns `sql.ErrNoRows` when a query expecting one row does not find a result.
+
+A repository can translate that condition.
+
+Create `internal/repository/user_repository.go`:
+
+```go
+package repository
+
+import (
+"context"
+"database/sql"
+"fmt"
+
+"example.com/error-architecture/internal/domain"
+)
+
+type UserRepository struct {
+db *sql.DB
+}
+
+func NewUserRepository(db *sql.DB) *UserRepository {
+return &UserRepository{
+db: db,
+}
+}
+
+func (r *UserRepository) GetByID(
+ctx context.Context,
+id int64,
+) (domain.User, error) {
+var user domain.User
+
+query := `
+SELECT id, name, email
+FROM users
+WHERE id = $1
+`
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+id,
+).Scan(
+&user.ID,
+&user.Name,
+&user.Email,
+)
+
+if err != nil {
+if err == sql.ErrNoRows {
+return domain.User{}, domain.ErrUserNotFound
+}
+
+return domain.User{}, fmt.Errorf("get user by ID: %w", err)
+}
+
+return user, nil
+}
+```
+
+The repository converts an expected database condition into a domain error.
+
+It preserves unexpected database errors with wrapping so that the original technical cause remains available internally.
+
+In production code, prefer `errors.Is(err, sql.ErrNoRows)` when an error may already have been wrapped by another layer.
+
+The example uses PostgreSQL-style `$1` placeholders, but the error architecture itself is not tied to a specific database.
+
+---
+
+## 8. Mapping Errors to HTTP Status Codes in One Place
+
+One of the most important error architecture decisions is centralizing HTTP error mapping.
+
+Without centralization, each handler may contain its own error-to-status logic.
+
+For example:
+
+```go
+if errors.Is(err, domain.ErrUserNotFound) {
+http.Error(w, "User not found", http.StatusNotFound)
+return
+}
+```
+
+Repeating this logic across many handlers creates duplication.
+
+It also makes it easy for different endpoints to return different responses for the same error.
+
+Instead, create one function that translates application errors into HTTP responses.
+
+### 8.1 Define an HTTP Error Mapper
+
+Create `internal/transport/http/error_mapping.go`:
+
+```go
+package httptransport
+
+import (
+"errors"
+"net/http"
+
+"example.com/error-architecture/internal/domain"
+)
+
+func statusForError(err error) int {
+switch {
+case errors.Is(err, domain.ErrUserNotFound):
+return http.StatusNotFound
+
+case errors.Is(err, domain.ErrEmailExists):
+return http.StatusConflict
+
+case errors.Is(err, domain.ErrInvalidInput):
+return http.StatusBadRequest
+
+case errors.Is(err, domain.ErrUnauthenticated):
+return http.StatusUnauthorized
+
+case errors.Is(err, domain.ErrForbidden):
+return http.StatusForbidden
+
+default:
+return http.StatusInternalServerError
+}
+}
+```
+
+This function is the single place where domain errors are mapped to HTTP status codes.
+
+It also provides a safe fallback for unexpected errors.
+
+### 8.2 Why Use a Default 500?
+
+An unknown error should not automatically be returned to the client.
+
+It might contain:
+
+- SQL query details.
+- Database connection information.
+- File paths.
+- Internal service names.
+- Infrastructure credentials.
+- Stack traces.
+
+Returning a generic `500 Internal Server Error` prevents accidental exposure.
+
+The original error can still be logged internally at the appropriate boundary.
+
+### 8.3 Add Infrastructure-Specific Mappings Carefully
+
+Sometimes an application needs to distinguish an unavailable dependency from a general internal error.
+
+You can define an application-level error for that condition.
+
+For example:
+
+```go
+var ErrDependencyUnavailable = errors.New("dependency unavailable")
+```
+
+The repository or infrastructure adapter can translate a known temporary dependency failure into that error.
+
+The HTTP mapper can then return `503 Service Unavailable`.
+
+Avoid mapping every database error to `503`. A programming mistake, malformed query, or unexpected constraint failure does not necessarily mean the entire service is unavailable.
+
+---
+
+## 9. Consistent API Error Response Shapes
+
+A backend should return a predictable response structure when an operation fails.
+
+Without a consistent format, clients must understand many different response shapes.
+
+For example, one endpoint might return:
+
+```json
+{
+"error": "User not found"
+}
+```
+
+Another might return:
+
+```json
+{
+"message": "Invalid request"
+}
+```
+
+A third might return plain text.
+
+A consistent response makes frontend and mobile client development easier.
+
+### 9.1 Define an API Error Structure
+
+Create `internal/transport/http/error_response.go`:
+
+```go
+package httptransport
+
+type ErrorResponse struct {
+Error ErrorDetail `json:"error"`
+}
+
+type ErrorDetail struct {
+Code string `json:"code"`
+Message string `json:"message"`
+}
+```
+
+A response might look like:
+
+```json
+{
+"error": {
+"code": "USER_NOT_FOUND",
+"message": "User not found"
+}
+}
+```
+
+The code is a stable identifier that clients can use for programmatic handling.
+
+The message is intended for display or general explanation.
+
+Avoid using internal database error text as the public message.
+
+### 9.2 Create a JSON Response Helper
+
+Create `internal/transport/http/json.go`:
+
+```go
+package httptransport
+
+import (
+"encoding/json"
+"net/http"
+)
+
+func writeJSON(
+w http.ResponseWriter,
+status int,
+data any,
+) error {
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(status)
+
+return json.NewEncoder(w).Encode(data)
+}
+```
+
+This helper keeps JSON response writing consistent.
+
+The handler can use it for both successful responses and error responses.
+
+### 9.3 Map Errors to Public Responses
+
+Extend the HTTP error mapper:
+
+```go
+package httptransport
+
+import (
+"errors"
+"net/http"
+
+"example.com/error-architecture/internal/domain"
+)
+
+func responseForError(err error) (int, ErrorResponse) {
+switch {
+case errors.Is(err, domain.ErrUserNotFound):
+return http.StatusNotFound, ErrorResponse{
+Error: ErrorDetail{
+Code: "USER_NOT_FOUND",
+Message: "User not found",
+},
+}
+
+case errors.Is(err, domain.ErrEmailExists):
+return http.StatusConflict, ErrorResponse{
+Error: ErrorDetail{
+Code: "EMAIL_EXISTS",
+Message: "An account with this email already exists",
+},
+}
+
+case errors.Is(err, domain.ErrInvalidInput):
+return http.StatusBadRequest, ErrorResponse{
+Error: ErrorDetail{
+Code: "INVALID_INPUT",
+Message: "The request contains invalid data",
+},
+}
+
+case errors.Is(err, domain.ErrUnauthenticated):
+return http.StatusUnauthorized, ErrorResponse{
+Error: ErrorDetail{
+Code: "UNAUTHENTICATED",
+Message: "Authentication is required",
+},
+}
+
+case errors.Is(err, domain.ErrForbidden):
+return http.StatusForbidden, ErrorResponse{
+Error: ErrorDetail{
+Code: "FORBIDDEN",
+Message: "You are not allowed to perform this action",
+},
+}
+
+default:
+return http.StatusInternalServerError, ErrorResponse{
+Error: ErrorDetail{
+Code: "INTERNAL_ERROR",
+Message: "An unexpected error occurred",
+},
+}
+}
+}
+```
+
+This function defines the public meaning of known application errors.
+
+Unknown errors always receive a generic response.
+
+### 9.4 Centralize Error Writing
+
+Create `internal/transport/http/error_writer.go`:
+
+```go
+package httptransport
+
+import (
+"log/slog"
+"net/http"
+)
+
+func writeError(
+w http.ResponseWriter,
+logger *slog.Logger,
+err error,
+) {
+status, response := responseForError(err)
+
+if status >= 500 {
+logger.Error(
+"request failed",
+"error", err,
+"status", status,
+)
+}
+
+if writeErr := writeJSON(w, status, response); writeErr != nil {
+logger.Error(
+"failed to write error response",
+"error", writeErr,
+)
+}
+}
+```
+
+This function centralizes error response writing.
+
+It also logs unexpected server-side failures at the HTTP boundary.
+
+The logging strategy should be coordinated with request middleware so the same failure is not redundantly logged at multiple layers.
+
+---
+
+## 10. Logging Errors Once at the Boundary
+
+A common error-handling mistake is logging every error in every layer.
+
+For example:
+
+```text
+Repository: database query failed
+Service: user retrieval failed
+Handler: request failed
+Middleware: request returned 500
+```
+
+These messages might all describe the same failure.
+
+Repeated logging makes it difficult to identify the original problem and increases log volume.
+
+### 10.1 Return Errors from Lower Layers
+
+A repository should normally return errors rather than deciding how the HTTP API should log them.
+
+```go
+func (r *UserRepository) GetByID(
+ctx context.Context,
+id int64,
+) (domain.User, error) {
+// Execute database operation.
+
+return domain.User{}, fmt.Errorf("get user: %w", err)
+}
+```
+
+The service can add additional context:
+
+```go
+func (s *UserService) GetUser(
+ctx context.Context,
+id int64,
+) (domain.User, error) {
+user, err := s.repo.GetByID(ctx, id)
+if err != nil {
+return domain.User{}, fmt.Errorf("load user profile: %w", err)
+}
+
+return user, nil
+}
+```
+
+Neither layer needs to log the same failure merely because it received it.
+
+### 10.2 Log at the Appropriate Boundary
+
+The HTTP handler is a natural boundary for an HTTP request.
+
+It understands whether an error should become a client response, a server error, or another transport-level result.
+
+A background worker has a different boundary. It may log a failed job because there is no HTTP request handler to receive the error.
+
+The principle is not that every error must be logged in an HTTP handler. It is that each failure should have a clear place where it is handled and, when appropriate, logged.
+
+### 10.3 Avoid Logging Expected Client Errors as Server Errors
+
+A missing user is not necessarily an application malfunction.
+
+A malformed request is often an expected client-side condition.
+
+A centralized error mapper can distinguish expected errors from unexpected failures.
+
+For example:
+
+- `400` validation errors usually do not require Error-level logging.
+- `401` authentication failures may be recorded as security events when appropriate.
+- `404` missing resources may be normal.
+- `500` unexpected internal failures generally deserve Error-level logging.
+
+Logging policy should reflect operational significance and security requirements.
+
+---
+
+## 11. Panic Recovery Middleware
+
+Go applications should normally use explicit errors for expected failure conditions.
+
+A panic is intended for exceptional situations where normal execution cannot continue safely or where a programming invariant has been violated.
+
+However, an unexpected panic inside an HTTP handler should not necessarily terminate the entire server process.
+
+Recovery middleware can catch a panic and return a generic server error.
+
+### 11.1 Understanding panic and recover
+
+A panic stops normal execution in the current goroutine and begins unwinding its stack.
+
+The built-in `recover` function can intercept a panic when called from a deferred function in the same goroutine.
+
+Example:
 
 ```go
 package main
@@ -25,12 +1166,1187 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Error Architecture")
+defer func() {
+if recovered := recover(); recovered != nil {
+fmt.Println("Recovered:", recovered)
+}
+}()
+
+panic("unexpected failure")
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying error architecture to a small project.
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Recovered: unexpected failure
+```
+
+Recovery should be used carefully.
+
+It does not automatically restore application state or guarantee that an operation completed safely.
+
+### 11.2 Recovery Middleware
+
+Create `internal/transport/http/recovery.go`:
+
+```go
+package httptransport
+
+import (
+"log/slog"
+"net/http"
+)
+
+func Recovery(logger *slog.Logger) func(http.Handler) http.Handler {
+return func(next http.Handler) http.Handler {
+return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+defer func() {
+if recovered := recover(); recovered != nil {
+logger.Error(
+"HTTP handler panic",
+"panic", recovered,
+"method", r.Method,
+"path", r.URL.Path,
+)
+
+http.Error(
+w,
+"Internal Server Error",
+http.StatusInternalServerError,
+)
+}
+}()
+
+next.ServeHTTP(w, r)
+})
+}
+}
+```
+
+The middleware catches panics from the wrapped handler in the same request goroutine.
+
+It logs the unexpected event and sends a generic response.
+
+Do not expose panic details to the client.
+
+### 11.3 Important Recovery Limitations
+
+Recovery middleware cannot catch a panic in a different goroutine.
+
+If a handler starts a background goroutine, that goroutine needs its own panic strategy if recovery is required.
+
+Also, if response headers or body data have already been written, middleware cannot reliably replace the response with a clean `500`.
+
+Recovery is a safety mechanism, not a substitute for correct error handling.
+
+---
+
+## 12. Complete Example: Error Architecture in a Go API
+
+Now combine the concepts into a small application.
+
+The example will demonstrate:
+
+- Domain sentinel errors.
+- Error wrapping.
+- A service layer.
+- Centralized HTTP error mapping.
+- Consistent JSON error responses.
+- Logging errors at the HTTP boundary.
+- Panic recovery middleware.
+
+The example uses an in-memory repository so it can run without a database.
+
+### 12.1 Project Structure
+
+```text
+error-architecture/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── domain/
+│ │ ├── errors.go
+│ │ └── user.go
+│ ├── repository/
+│ │ └── user_repository.go
+│ ├── service/
+│ │ └── user_service.go
+│ └── transport/
+│ └── http/
+│ ├── error_mapping.go
+│ ├── error_response.go
+│ ├── error_writer.go
+│ ├── handler.go
+│ ├── json.go
+│ └── recovery.go
+└── go.mod
+```
+
+Initialize the project:
+
+```bash
+mkdir error-architecture
+cd error-architecture
+
+go mod init example.com/error-architecture
+```
+
+### 12.2 Domain Errors
+
+Create `internal/domain/errors.go`:
+
+```go
+package domain
+
+import "errors"
+
+var (
+ErrUserNotFound = errors.New("user not found")
+ErrEmailExists = errors.New("email already exists")
+ErrInvalidInput = errors.New("invalid input")
+)
+```
+
+These errors represent application-level conditions.
+
+They do not depend on HTTP or database packages.
+
+### 12.3 Domain Model
+
+Create `internal/domain/user.go`:
+
+```go
+package domain
+
+type User struct {
+ID int64 `json:"id"`
+Name string `json:"name"`
+Email string `json:"email"`
+}
+```
+
+The domain model represents a user in the application.
+
+### 12.4 Repository
+
+Create `internal/repository/user_repository.go`:
+
+```go
+package repository
+
+import (
+"context"
+"sync"
+
+"example.com/error-architecture/internal/domain"
+)
+
+type UserRepository interface {
+GetByID(ctx context.Context, id int64) (domain.User, error)
+}
+
+type MemoryUserRepository struct {
+mu sync.RWMutex
+users map[int64]domain.User
+}
+
+func NewMemoryUserRepository() *MemoryUserRepository {
+return &MemoryUserRepository{
+users: map[int64]domain.User{
+1: {
+ID: 1,
+Name: "Siam",
+Email: "siam@example.com",
+},
+},
+}
+}
+
+func (r *MemoryUserRepository) GetByID(
+ctx context.Context,
+id int64,
+) (domain.User, error) {
+r.mu.RLock()
+defer r.mu.RUnlock()
+
+user, exists := r.users[id]
+if !exists {
+return domain.User{}, domain.ErrUserNotFound
+}
+
+return user, nil
+}
+```
+
+The repository returns a domain error when the requested user does not exist.
+
+The mutex protects the map if the repository is accessed concurrently.
+
+The context is included in the repository interface so a database-backed implementation can support cancellation and deadlines consistently.
+
+### 12.5 Service Layer
+
+Create `internal/service/user_service.go`:
+
+```go
+package service
+
+import (
+"context"
+"fmt"
+"strings"
+
+"example.com/error-architecture/internal/domain"
+)
+
+type UserRepository interface {
+GetByID(ctx context.Context, id int64) (domain.User, error)
+}
+
+type UserService struct {
+repo UserRepository
+}
+
+func NewUserService(repo UserRepository) *UserService {
+return &UserService{
+repo: repo,
+}
+}
+
+func (s *UserService) GetUser(
+ctx context.Context,
+id int64,
+) (domain.User, error) {
+if id <= 0 {
+return domain.User{}, fmt.Errorf(
+"get user: %w",
+domain.ErrInvalidInput,
+)
+}
+
+user, err := s.repo.GetByID(ctx, id)
+if err != nil {
+return domain.User{}, fmt.Errorf(
+"get user profile: %w",
+err,
+)
+}
+
+return user, nil
+}
+
+func (s *UserService) ValidateName(name string) error {
+if strings.TrimSpace(name) == "" {
+return fmt.Errorf(
+"validate user name: %w",
+domain.ErrInvalidInput,
+)
+}
+
+return nil
+}
+```
+
+The service validates application input and adds context to repository errors.
+
+It does not know anything about HTTP status codes or JSON responses.
+
+### 12.6 API Error Response
+
+Create `internal/transport/http/error_response.go`:
+
+```go
+package httptransport
+
+type ErrorResponse struct {
+Error ErrorDetail `json:"error"`
+}
+
+type ErrorDetail struct {
+Code string `json:"code"`
+Message string `json:"message"`
+}
+```
+
+All error responses use the same structure.
+
+### 12.7 Centralized Error Mapping
+
+Create `internal/transport/http/error_mapping.go`:
+
+```go
+package httptransport
+
+import (
+"errors"
+"net/http"
+
+"example.com/error-architecture/internal/domain"
+)
+
+func responseForError(err error) (int, ErrorResponse) {
+switch {
+case errors.Is(err, domain.ErrUserNotFound):
+return http.StatusNotFound, ErrorResponse{
+Error: ErrorDetail{
+Code: "USER_NOT_FOUND",
+Message: "User not found",
+},
+}
+
+case errors.Is(err, domain.ErrEmailExists):
+return http.StatusConflict, ErrorResponse{
+Error: ErrorDetail{
+Code: "EMAIL_EXISTS",
+Message: "Email address already exists",
+},
+}
+
+case errors.Is(err, domain.ErrInvalidInput):
+return http.StatusBadRequest, ErrorResponse{
+Error: ErrorDetail{
+Code: "INVALID_INPUT",
+Message: "Invalid request data",
+},
+}
+
+default:
+return http.StatusInternalServerError, ErrorResponse{
+Error: ErrorDetail{
+Code: "INTERNAL_ERROR",
+Message: "An unexpected error occurred",
+},
+}
+}
+}
+```
+
+All known domain errors are translated in one place.
+
+Unexpected errors receive a generic response.
+
+### 12.8 JSON Response Helper
+
+Create `internal/transport/http/json.go`:
+
+```go
+package httptransport
+
+import (
+"encoding/json"
+"net/http"
+)
+
+func writeJSON(
+w http.ResponseWriter,
+status int,
+data any,
+) error {
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(status)
+
+return json.NewEncoder(w).Encode(data)
+}
+```
+
+### 12.9 Centralized Error Writer
+
+Create `internal/transport/http/error_writer.go`:
+
+```go
+package httptransport
+
+import (
+"log/slog"
+"net/http"
+)
+
+func writeError(
+w http.ResponseWriter,
+logger *slog.Logger,
+err error,
+) {
+status, response := responseForError(err)
+
+if status >= 500 {
+logger.Error(
+"request failed",
+"error", err,
+"status", status,
+)
+}
+
+if writeErr := writeJSON(w, status, response); writeErr != nil {
+logger.Error(
+"failed to write error response",
+"error", writeErr,
+)
+}
+}
+```
+
+Expected application errors are mapped without automatically generating Error-level logs.
+
+Unexpected server-side failures are logged with their internal error details.
+
+### 12.10 HTTP Handler
+
+Create `internal/transport/http/handler.go`:
+
+```go
+package httptransport
+
+import (
+"log/slog"
+"net/http"
+"strconv"
+
+"example.com/error-architecture/internal/service"
+)
+
+type UserHandler struct {
+service *service.UserService
+logger *slog.Logger
+}
+
+func NewUserHandler(
+userService *service.UserService,
+logger *slog.Logger,
+) *UserHandler {
+return &UserHandler{
+service: userService,
+logger: logger,
+}
+}
+
+func (h *UserHandler) GetUser(
+w http.ResponseWriter,
+r *http.Request,
+) {
+id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+if err != nil {
+writeError(
+w,
+h.logger,
+errInvalidPathID(),
+)
+return
+}
+
+user, err := h.service.GetUser(r.Context(), id)
+if err != nil {
+writeError(w, h.logger, err)
+return
+}
+
+if err := writeJSON(w, http.StatusOK, user); err != nil {
+h.logger.Error(
+"failed to write user response",
+"error", err,
+)
+}
+}
+```
+
+The handler parses the HTTP path parameter and calls the service.
+
+It delegates error-to-response conversion to `writeError`.
+
+Add a helper for invalid path identifiers to `internal/transport/http/error_mapping.go`:
+
+```go
+func errInvalidPathID() error {
+return fmt.Errorf(
+"invalid user ID: %w",
+domain.ErrInvalidInput,
+)
+}
+```
+
+Add the required imports to that file:
+
+```go
+import (
+"errors"
+"fmt"
+"net/http"
+
+"example.com/error-architecture/internal/domain"
+)
+```
+
+The HTTP handler does not need to know the internal repository implementation.
+
+### 12.11 Recovery Middleware
+
+Create `internal/transport/http/recovery.go`:
+
+```go
+package httptransport
+
+import (
+"log/slog"
+"net/http"
+)
+
+func Recovery(logger *slog.Logger) func(http.Handler) http.Handler {
+return func(next http.Handler) http.Handler {
+return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+defer func() {
+if recovered := recover(); recovered != nil {
+logger.Error(
+"HTTP handler panic",
+"panic", recovered,
+"method", r.Method,
+"path", r.URL.Path,
+)
+
+http.Error(
+w,
+"Internal Server Error",
+http.StatusInternalServerError,
+)
+}
+}()
+
+next.ServeHTTP(w, r)
+})
+}
+}
+```
+
+The middleware prevents a panic in a request handler from escaping into the HTTP server's request-serving goroutine.
+
+It does not catch panics in independently created goroutines.
+
+### 12.12 Application Entry Point
+
+Create `cmd/api/main.go`:
+
+```go
+package main
+
+import (
+"log/slog"
+"net/http"
+"os"
+
+"example.com/error-architecture/internal/repository"
+"example.com/error-architecture/internal/service"
+httptransport "example.com/error-architecture/internal/transport/http"
+)
+
+func main() {
+logger := slog.New(
+slog.NewJSONHandler(
+os.Stdout,
+&slog.HandlerOptions{
+Level: slog.LevelInfo,
+},
+),
+)
+
+userRepo := repository.NewMemoryUserRepository()
+userService := service.NewUserService(userRepo)
+
+userHandler := httptransport.NewUserHandler(
+userService,
+logger,
+)
+
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"GET /users/{id}",
+userHandler.GetUser,
+)
+
+handler := httptransport.Recovery(logger)(mux)
+
+server := &http.Server{
+Addr: ":8080",
+Handler: handler,
+}
+
+logger.Info(
+"HTTP server starting",
+"port", 8080,
+)
+
+if err := server.ListenAndServe(); err != nil {
+if err != http.ErrServerClosed {
+logger.Error(
+"HTTP server stopped unexpectedly",
+"error", err,
+)
+os.Exit(1)
+}
+}
+}
+```
+
+The `main` function wires the repository, service, handler, middleware, and server.
+
+This is the composition root of the application.
+
+Run:
+
+```bash
+go run ./cmd/api
+```
+
+Expected startup output resembles:
+
+```json
+{"time":"2026-12-26T10:00:00Z","level":"INFO","msg":"HTTP server starting","port":8080}
+```
+
+### 12.13 Test a Successful Request
+
+Open another terminal:
+
+```bash
+curl -i http://localhost:8080/users/1
+```
+
+Expected response:
+
+```text
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"id":1,"name":"Siam","email":"siam@example.com"}
+```
+
+The application returns the user because the in-memory repository contains that record.
+
+### 12.14 Test a Missing User
+
+Run:
+
+```bash
+curl -i http://localhost:8080/users/99
+```
+
+Expected response:
+
+```text
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+
+{"error":{"code":"USER_NOT_FOUND","message":"User not found"}}
+```
+
+The repository returns `ErrUserNotFound`.
+
+The service wraps the error with additional context, and the HTTP mapper recognizes it using `errors.Is`.
+
+### 12.15 Test Invalid Input
+
+Run:
+
+```bash
+curl -i http://localhost:8080/users/abc
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{"error":{"code":"INVALID_INPUT","message":"Invalid request data"}}
+```
+
+The handler identifies that the path parameter is not a valid integer and converts the problem into a domain-level invalid input error.
+
+### 12.16 Test a Non-Positive ID
+
+Run:
+
+```bash
+curl -i http://localhost:8080/users/0
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+
+{"error":{"code":"INVALID_INPUT","message":"Invalid request data"}}
+```
+
+The service rejects non-positive identifiers.
+
+The HTTP handler does not need to know why the service rejected the operation.
+
+### 12.17 Verify the Project
+
+Run:
+
+```bash
+go test ./...
+```
+
+Expected output resembles:
+
+```text
+? example.com/error-architecture/cmd/api [no test files]
+? example.com/error-architecture/internal/domain [no test files]
+? example.com/error-architecture/internal/repository [no test files]
+? example.com/error-architecture/internal/service [no test files]
+? example.com/error-architecture/internal/transport/http [no test files]
+```
+
+The exact package output depends on your Go version.
+
+The example is intentionally small, but its error flow follows a pattern that can be extended to database-backed repositories and larger services.
+
+---
+
+## 13. Testing Error Behavior
+
+Error architecture should be tested independently from the HTTP server.
+
+You should verify that:
+
+- Expected domain errors are returned.
+- Wrapped errors remain identifiable.
+- Unknown errors map to safe responses.
+- Custom error types can be inspected.
+- HTTP handlers return consistent status codes and response structures.
+
+### 13.1 Testing errors.Is with Wrapped Errors
+
+Create `internal/service/user_service_test.go`:
+
+```go
+package service
+
+import (
+"context"
+"errors"
+"fmt"
+"testing"
+
+"example.com/error-architecture/internal/domain"
+)
+
+type failingUserRepository struct{}
+
+func (r *failingUserRepository) GetByID(
+ctx context.Context,
+id int64,
+) (domain.User, error) {
+return domain.User{}, fmt.Errorf(
+"database lookup: %w",
+domain.ErrUserNotFound,
+)
+}
+
+func TestGetUserPreservesNotFoundError(t *testing.T) {
+repo := &failingUserRepository{}
+userService := NewUserService(repo)
+
+_, err := userService.GetUser(context.Background(), 1)
+
+if !errors.Is(err, domain.ErrUserNotFound) {
+t.Fatalf("expected ErrUserNotFound, got %v", err)
+}
+}
+```
+
+Run:
+
+```bash
+go test ./internal/service
+```
+
+Expected output:
+
+```text
+ok example.com/error-architecture/internal/service
+```
+
+The test verifies that wrapping does not destroy the original error identity.
+
+### 13.2 Testing HTTP Error Mapping
+
+Create `internal/transport/http/error_mapping_test.go`:
+
+```go
+package httptransport
+
+import (
+"errors"
+"net/http"
+"testing"
+
+"example.com/error-architecture/internal/domain"
+)
+
+func TestResponseForError(t *testing.T) {
+tests := []struct {
+name string
+err error
+expectedStatus int
+expectedCode string
+}{
+{
+name: "user not found",
+err: domain.ErrUserNotFound,
+expectedStatus: http.StatusNotFound,
+expectedCode: "USER_NOT_FOUND",
+},
+{
+name: "invalid input",
+err: domain.ErrInvalidInput,
+expectedStatus: http.StatusBadRequest,
+expectedCode: "INVALID_INPUT",
+},
+{
+name: "unknown error",
+err: errors.New("database failure"),
+expectedStatus: http.StatusInternalServerError,
+expectedCode: "INTERNAL_ERROR",
+},
+}
+
+for _, tt := range tests {
+t.Run(tt.name, func(t *testing.T) {
+status, response := responseForError(tt.err)
+
+if status != tt.expectedStatus {
+t.Fatalf(
+"expected status %d, got %d",
+tt.expectedStatus,
+status,
+)
+}
+
+if response.Error.Code != tt.expectedCode {
+t.Fatalf(
+"expected code %s, got %s",
+tt.expectedCode,
+response.Error.Code,
+)
+}
+})
+}
+}
+```
+
+Run:
+
+```bash
+go test ./...
+```
+
+Expected output includes successful tests for the service and HTTP transport packages.
+
+These tests make error behavior predictable when the application grows.
+
+---
+
+## 14. Common Mistakes
+
+### Mistake 1: Comparing Error Messages
+
+Checking `err.Error()` against a string is fragile.
+
+A wording change can break application logic even when the underlying condition remains the same.
+
+**Better approach:** Use `errors.Is` for sentinel errors and `errors.As` for custom error types.
+
+### Mistake 2: Wrapping Errors with `%v` When Identity Matters
+
+Using `%v` formats an error message but does not preserve its identity in the error chain.
+
+**Better approach:** Use `%w` when callers need to identify the original error.
+
+### Mistake 3: Returning HTTP Status Codes from Services
+
+A service that returns `404` or `500` becomes dependent on HTTP.
+
+This makes the service harder to reuse in other application interfaces.
+
+**Better approach:** Return domain or application errors and map them to HTTP responses in the transport layer.
+
+### Mistake 4: Exposing Database Errors to Clients
+
+Database errors can reveal SQL statements, table names, connection information, and other internal details.
+
+**Better approach:** Return a generic public error response while keeping useful internal details in protected logs.
+
+### Mistake 5: Duplicating Error Mapping Across Handlers
+
+When every handler maps errors independently, API behavior becomes inconsistent.
+
+**Better approach:** Centralize error-to-status mapping and response generation.
+
+### Mistake 6: Logging Every Error in Every Layer
+
+Repeated logging produces noisy records and makes one failure appear to be several unrelated problems.
+
+**Better approach:** Return errors with context and log them at an appropriate handling boundary.
+
+### Mistake 7: Using Panic for Normal Application Errors
+
+Panic is not a replacement for ordinary error handling.
+
+Using it for missing records or invalid user input makes application behavior harder to control.
+
+**Better approach:** Return explicit errors for expected failure conditions and reserve panic for exceptional situations.
+
+### Mistake 8: Assuming Recovery Middleware Catches Every Panic
+
+Recovery only works when the panic occurs in the same goroutine where the deferred recovery function is executing.
+
+**Better approach:** Give independently created goroutines their own lifecycle and panic-handling strategy when needed.
+
+### Mistake 9: Returning Different Error Response Shapes
+
+Inconsistent API responses force clients to implement multiple parsing strategies.
+
+**Better approach:** Define a shared response structure with a stable error code and safe message.
+
+### Mistake 10: Losing the Original Error
+
+Replacing an error with a completely new error may remove useful information and prevent callers from identifying the original failure.
+
+**Better approach:** Preserve error identity with `%w` when it is useful to higher layers.
+
+---
+
+## 15. Practice Exercises
+
+### Exercise 1: Create Domain Errors
+
+Build a domain error package for an order management application.
+
+Define sentinel errors for:
+
+- Order not found.
+- Insufficient stock.
+- Invalid order status.
+- Payment required.
+
+Requirements:
+
+- Use `errors.New`.
+- Return errors from service methods.
+- Wrap errors with meaningful operation context.
+- Verify error identity using `errors.Is`.
+
+### Exercise 2: Build Centralized HTTP Error Mapping
+
+Create a centralized HTTP error mapper for the order application.
+
+Requirements:
+
+- Map missing orders to `404`.
+- Map insufficient stock to `409`.
+- Map invalid order status to `400`.
+- Map payment-required errors to an appropriate response.
+- Return a generic `500` response for unknown errors.
+- Use one consistent JSON error structure.
+
+Write table-driven tests for every mapping.
+
+### Exercise 3: Add Error Handling to a Complete API
+
+Build a small Go API with:
+
+- A repository interface.
+- A service layer.
+- Domain sentinel errors.
+- Error wrapping.
+- A centralized HTTP error mapper.
+- Request-boundary error logging.
+- Panic recovery middleware.
+
+Requirements:
+
+- Include an endpoint to retrieve an order.
+- Return a consistent response when the order does not exist.
+- Do not expose database or internal error details.
+- Avoid logging the same error in multiple layers.
+- Test both successful and unsuccessful requests.
+
+### Solutions
+
+#### Solution 1: Create Domain Errors
+
+Create `internal/domain/errors.go`:
+
+```go
+package domain
+
+import "errors"
+
+var (
+ErrOrderNotFound = errors.New("order not found")
+ErrInsufficientStock = errors.New("insufficient stock")
+ErrInvalidOrderStatus = errors.New("invalid order status")
+ErrPaymentRequired = errors.New("payment required")
+)
+```
+
+A service can return these errors while preserving their identity:
+
+```go
+func getOrder(id int64) error {
+if id <= 0 {
+return fmt.Errorf(
+"get order: %w",
+domain.ErrOrderNotFound,
+)
+}
+
+return nil
+}
+```
+
+Check the result:
+
+```go
+err := getOrder(0)
+
+if errors.Is(err, domain.ErrOrderNotFound) {
+fmt.Println("Order does not exist")
+}
+```
+
+The caller can identify the condition without depending on the error message.
+
+#### Solution 2: Centralized HTTP Mapping
+
+Create a function:
+
+```go
+func orderErrorStatus(err error) int {
+switch {
+case errors.Is(err, domain.ErrOrderNotFound):
+return http.StatusNotFound
+
+case errors.Is(err, domain.ErrInsufficientStock):
+return http.StatusConflict
+
+case errors.Is(err, domain.ErrInvalidOrderStatus):
+return http.StatusBadRequest
+
+case errors.Is(err, domain.ErrPaymentRequired):
+return http.StatusPaymentRequired
+
+default:
+return http.StatusInternalServerError
+}
+}
+```
+
+The `402 Payment Required` status is available in HTTP, although its use should be defined consistently in your API contract.
+
+Use a shared response structure:
+
+```go
+type APIError struct {
+Error struct {
+Code string `json:"code"`
+Message string `json:"message"`
+} `json:"error"`
+}
+```
+
+The HTTP transport layer should select the public code and message rather than returning internal error text.
+
+#### Solution 3: Complete API Error Flow
+
+Define a repository interface:
+
+```go
+type OrderRepository interface {
+GetByID(ctx context.Context, id int64) (Order, error)
+}
+```
+
+Implement the service:
+
+```go
+func (s *OrderService) GetOrder(
+ctx context.Context,
+id int64,
+) (Order, error) {
+if id <= 0 {
+return Order{}, fmt.Errorf(
+"get order: %w",
+domain.ErrOrderNotFound,
+)
+}
+
+order, err := s.repo.GetByID(ctx, id)
+if err != nil {
+return Order{}, fmt.Errorf(
+"load order: %w",
+err,
+)
+}
+
+return order, nil
+}
+```
+
+The handler calls the service and delegates failures to the centralized HTTP error writer:
+
+```go
+order, err := h.service.GetOrder(r.Context(), id)
+if err != nil {
+writeError(w, h.logger, err)
+return
+}
+```
+
+The architecture remains separated:
+
+- Repository handles persistence.
+- Service handles business rules.
+- HTTP handler handles transport.
+- Error mapper translates application failures.
+- Error writer generates consistent responses.
+- Recovery middleware handles unexpected panics.
+
+This pattern can be reused across users, products, orders, payments, and other backend modules.
+
+---
+
+## Summary
+
+Error architecture defines how failures move through a Go backend, how they are identified, and how they are communicated to users and other systems.
+
+Key concepts:
+
+- Go errors are values that implement the `error` interface.
+- Sentinel errors represent recognizable application conditions.
+- `errors.Is` identifies sentinel errors, including wrapped errors.
+- `errors.As` identifies custom error types in an error chain.
+- `fmt.Errorf` with `%w` adds context while preserving error identity.
+- Domain errors describe business conditions.
+- Infrastructure errors describe failures in databases and external systems.
+- Transport errors describe how failures are communicated through HTTP or another interface.
+- Repositories translate expected infrastructure conditions into meaningful application errors.
+- Services return domain or application errors rather than HTTP status codes.
+- A centralized HTTP mapper converts application errors into status codes and consistent JSON responses.
+- Unknown errors should produce safe generic client responses.
+- Log failures at an appropriate boundary instead of repeatedly logging the same error.
+- Recovery middleware can protect HTTP request handling from unexpected panics.
+- Test error identity, error mapping, and API response behavior independently.
+
+A well-designed error architecture makes a Go backend more predictable, secure, testable, and maintainable.

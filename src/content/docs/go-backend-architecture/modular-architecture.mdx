@@ -1,38 +1,1087 @@
 ---
 title: "Modular Architecture"
-description: "Learn about modular architecture in Go."
 order: 3
 section: "Go - Backend Architecture"
-slug: "modular-architecture"
+description: "Learn how to organize Go backend applications into independent feature modules with clear boundaries, controlled dependencies, and maintainable communication patterns."
 ---
 
-Modular Architecture is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine running a large restaurant with separate departments for food preparation, delivery, inventory, and customer service. Each department has its own responsibilities, but they work together to serve customers. The inventory department does not need to know how the delivery department handles its drivers. It only needs to provide the information or resources that delivery requires.
 
-## Overview
+A backend application can follow the same idea. Instead of organizing the entire application only around technical layers, you organize it into business modules such as users, products, orders, and payments.
 
-Modular Architecture fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+This approach is called modular architecture. It helps developers build applications where individual features have clear responsibilities and communicate through well-defined boundaries.
 
-## Key Concepts
+---
 
-- Understand the core idea behind modular architecture.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Modular Architecture?
 
-## Example
+Modular architecture divides an application into independent logical components called modules.
+
+Each module represents a specific business capability and contains the code required to implement that capability.
+
+For example, an e-commerce backend might contain:
+
+- **User module:** Registration, authentication, and profile management.
+- **Product module:** Product creation, updates, and product information.
+- **Order module:** Order creation and order management.
+- **Payment module:** Payment processing and transaction records.
+- **Inventory module:** Stock management and availability.
+
+Each module owns its functionality instead of allowing unrelated parts of the application to access its internal implementation directly.
+
+A simplified structure looks like this:
+
+```text
+ecommerce-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── user/
+│ ├── product/
+│ ├── order/
+│ ├── payment/
+│ └── inventory/
+└── go.mod
+```
+
+The important idea is that modules are organized around business responsibilities rather than simply around technical file types.
+
+For example, the product module can contain its own handlers, services, repositories, and data structures.
+
+---
+
+## 2. Feature Modules vs Go Modules
+
+The word module has two different meanings in Go development.
+
+Understanding this distinction is important.
+
+### Go modules
+
+A Go module is a collection of Go packages managed through a `go.mod` file.
+
+It defines:
+
+- The module import path.
+- The Go version.
+- External dependencies.
+- Dependency version information.
+
+For example:
+
+```go
+module github.com/username/ecommerce-api
+
+go 1.22
+```
+
+This identifies the entire Go project as a module.
+
+You initialize it using:
+
+```bash
+go mod init github.com/username/ecommerce-api
+```
+
+### Feature modules
+
+A feature module is an architectural concept.
+
+It represents a business capability inside your application.
+
+Examples include:
+
+```text
+internal/
+├── user/
+├── product/
+├── order/
+└── payment/
+```
+
+These directories are feature modules, not separate Go modules.
+
+They can all belong to the same Go module and share the same `go.mod` file.
+
+### Understanding the difference
+
+| Concept | Purpose |
+|---|---|
+| Go module | Manages packages and dependencies |
+| Feature module | Organizes application functionality |
+| Go package | Groups related Go source files |
+
+For most backend applications, you can use one Go module containing several feature modules.
+
+Creating a separate `go.mod` file for every feature is usually unnecessary.
+
+---
+
+## 3. Understanding Module Boundaries
+
+A module boundary defines what functionality a module owns and how other modules can interact with it.
+
+A good boundary prevents unrelated modules from accessing internal implementation details.
+
+Consider a product module.
+
+It may contain:
+
+```text
+internal/product/
+├── handler.go
+├── service.go
+├── repository.go
+├── model.go
+└── internal/
+└── pricing/
+└── calculator.go
+```
+
+The product module owns product-related operations.
+
+Other modules should interact with the product module through its intended public API rather than directly accessing its repository or internal implementation.
+
+For example, the order module may need to retrieve product information before creating an order.
+
+It should depend on a clearly defined product operation instead of directly accessing the product database.
+
+### What should a module expose?
+
+A module should expose only the functionality other modules genuinely need.
+
+For example:
+
+```go
+package product
+
+type ProductInfo struct {
+ID string
+Name string
+Price int64
+}
+
+type Service struct {
+// Internal dependencies.
+}
+
+func (s *Service) GetProduct(id string) (ProductInfo, error) {
+// Retrieve product information.
+return ProductInfo{}, nil
+}
+```
+
+Other modules can call `GetProduct` without needing to know how the product is retrieved.
+
+The module's internal repository implementation can remain unexported.
+
+A useful rule is to keep public APIs small and implementation details private.
+
+---
+
+## 4. Organizing Internal Packages Within Modules
+
+A feature module can contain multiple packages when its responsibilities become large enough.
+
+For example:
+
+```text
+internal/
+└── product/
+├── handler/
+│ └── handler.go
+├── service/
+│ └── service.go
+├── repository/
+│ └── repository.go
+├── model/
+│ └── product.go
+└── internal/
+└── pricing/
+└── calculator.go
+```
+
+However, this structure is not mandatory.
+
+A smaller feature can keep everything inside one package:
+
+```text
+internal/
+└── product/
+├── handler.go
+├── service.go
+└── repository.go
+```
+
+Both approaches are valid.
+
+### Why use internal packages?
+
+Go provides special import restrictions for directories named `internal`.
+
+Packages inside an internal directory can only be imported by packages within the permitted parent directory hierarchy.
+
+For example:
+
+```text
+internal/
+└── product/
+├── service.go
+└── internal/
+└── pricing/
+└── calculator.go
+```
+
+The pricing implementation can remain an implementation detail of the product module.
+
+This is useful when you want to prevent unrelated application packages from depending on internal functionality.
+
+Do not create nested packages automatically. Use them when they establish a meaningful boundary.
+
+---
+
+## 5. Avoiding Circular Imports
+
+Circular imports occur when two Go packages depend on each other.
+
+Go does not allow import cycles.
+
+Consider this dependency:
+
+```text
+user package
+|
+v
+order package
+|
+v
+user package
+```
+
+The user package imports order, and the order package imports user.
+
+This creates an import cycle and prevents compilation.
+
+### Why circular dependencies happen
+
+Circular dependencies often appear when modules know too much about each other's internal implementation.
+
+For example:
+
+- The order module needs customer information.
+- The user module needs order history.
+- Both modules directly import each other.
+
+As the application grows, these dependencies become difficult to manage.
+
+### How to avoid circular imports
+
+There are several practical solutions.
+
+**1. Define an interface at the consuming boundary.**
+
+The order module can define the behavior it needs from the user module.
+
+```go
+package order
+
+type UserReader interface {
+GetUserName(id string) (string, error)
+}
+```
+
+The user module can provide an implementation without importing the order package.
+
+**2. Introduce a coordinating application service.**
+
+A separate application component can coordinate operations between modules without forcing them to import each other.
+
+**3. Move genuinely shared concepts into an appropriate package.**
+
+If multiple modules require the same independent data structure or utility, consider a small shared package.
+
+Avoid turning shared packages into collections of unrelated functionality.
+
+**4. Use events when direct communication is unnecessary.**
+
+A module can publish an event describing something that happened. Other modules can react without creating a direct dependency on the publisher's implementation.
+
+The best solution depends on the relationship between the modules.
+
+---
+
+## 6. How Modules Communicate
+
+Modules need to communicate to complete application workflows.
+
+There are three common approaches.
+
+### 6.1 Direct function calls
+
+One module calls an exported function or method from another module.
+
+For example, an order service calls the product service to retrieve product information.
+
+```go
+productInfo, err := productService.GetProduct(productID)
+```
+
+This is simple and easy to understand.
+
+Use direct calls when the operation is synchronous and the caller needs an immediate result.
+
+### 6.2 Interfaces
+
+A module defines an interface describing the behavior it requires.
+
+Another module provides an implementation.
+
+For example:
+
+```go
+package order
+
+type ProductReader interface {
+GetProduct(id string) (ProductInfo, error)
+}
+```
+
+The order service depends on `ProductReader`, not on a specific product implementation.
+
+This is useful for reducing coupling and making testing easier.
+
+### 6.3 Events
+
+Events communicate that something has already happened.
+
+For example, after an order is successfully created, the order module might publish:
+
+```text
+OrderCreated
+```
+
+Other modules can respond:
+
+- Inventory reduces available stock.
+- Payment starts payment processing.
+- Notification sends an order confirmation.
+
+Events are particularly useful when operations do not need to happen synchronously.
+
+A simple in-process event system can use channels or function callbacks. Larger systems may use external message brokers.
+
+Events introduce additional concerns such as delivery guarantees, duplicate processing, ordering, and failure handling.
+
+Start with direct calls unless asynchronous communication provides a genuine benefit.
+
+---
+
+## 7. Modular Monolith vs Microservices
+
+Modular architecture does not mean that every module must become a separate application.
+
+A modular monolith keeps multiple business modules inside one deployable application.
+
+Microservices divide functionality into independently deployable services.
+
+### Modular monolith
+
+Example:
+
+```text
+ecommerce-api/
+├── cmd/
+│ └── api/
+├── internal/
+│ ├── user/
+│ ├── product/
+│ ├── order/
+│ └── payment/
+└── go.mod
+```
+
+All modules run inside one application process.
+
+Advantages:
+
+- Simpler deployment.
+- Easier local development.
+- Direct function calls between modules.
+- Less infrastructure complexity.
+- Easier transactions when using a shared database.
+
+Disadvantages:
+
+- Modules share the application's deployment lifecycle.
+- A failure can affect the entire application process.
+- Poorly designed boundaries can create tight coupling.
+
+### Microservices
+
+In a microservices architecture, business capabilities are deployed as separate services.
+
+Example:
+
+```text
+ecommerce-system/
+├── user-service/
+├── product-service/
+├── order-service/
+└── payment-service/
+```
+
+Each service may have its own Go module, deployment pipeline, configuration, and database.
+
+Advantages:
+
+- Independent deployment.
+- Independent scaling.
+- Separate technology choices.
+- Better isolation between services.
+
+Disadvantages:
+
+- Network communication complexity.
+- Distributed failure handling.
+- More complicated monitoring.
+- Data consistency challenges.
+- Increased infrastructure and deployment costs.
+
+### Which should you choose?
+
+For most new backend applications, a modular monolith is a sensible starting point.
+
+You can establish clear module boundaries without introducing the operational complexity of distributed systems.
+
+Consider microservices when independent deployment, scaling, organizational ownership, or other concrete requirements justify the additional complexity.
+
+Do not split an application into microservices simply because the project contains many folders.
+
+---
+
+## 8. Complete Example: Two Communicating Modules
+
+Now build a small Go application containing two feature modules:
+
+- **Product module:** Provides product information.
+- **Order module:** Creates orders using product information.
+
+The order module will depend on a product interface rather than directly depending on the product implementation.
+
+This example uses only Go's standard library.
+
+### Project structure
+
+```text
+modular-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── product/
+│ │ └── product.go
+│ └── order/
+│ └── order.go
+└── go.mod
+```
+
+Initialize the project:
+
+```bash
+mkdir modular-api
+cd modular-api
+
+go mod init example.com/modular-api
+
+mkdir -p cmd/api internal/product internal/order
+```
+
+### Step 1: Create the product module
+
+The product module owns product information and provides a public method for retrieving products.
+
+**File: internal/product/product.go**
+
+```go
+package product
+
+import "errors"
+
+type Product struct {
+ID string
+Name string
+Price int64
+}
+
+type Service struct {
+products map[string]Product
+}
+
+func NewService() *Service {
+return &Service{
+products: map[string]Product{
+"1": {
+ID: "1",
+Name: "Laptop",
+Price: 75000,
+},
+"2": {
+ID: "2",
+Name: "Keyboard",
+Price: 2500,
+},
+},
+}
+}
+
+func (s *Service) GetProduct(id string) (Product, error) {
+product, exists := s.products[id]
+
+if !exists {
+return Product{}, errors.New("product not found")
+}
+
+return product, nil
+}
+```
+
+The `Product` type and `GetProduct` method are exported.
+
+Other packages can use them.
+
+The internal map and its storage implementation remain private.
+
+### Step 2: Create the order module
+
+The order module needs product information, but it should not depend on the product module's concrete service implementation.
+
+Define the required interface inside the order package.
+
+**File: internal/order/order.go**
+
+```go
+package order
+
+import "errors"
+
+type ProductInfo struct {
+ID string
+Name string
+Price int64
+}
+
+type ProductReader interface {
+GetProduct(id string) (ProductInfo, error)
+}
+
+type Order struct {
+ProductID string
+Name string
+Quantity int
+Total int64
+}
+
+type Service struct {
+products ProductReader
+}
+
+func NewService(products ProductReader) *Service {
+return &Service{
+products: products,
+}
+}
+
+func (s *Service) CreateOrder(
+productID string,
+quantity int,
+) (Order, error) {
+
+if quantity < 1 {
+return Order{}, errors.New("quantity must be positive")
+}
+
+product, err := s.products.GetProduct(productID)
+if err != nil {
+return Order{}, err
+}
+
+return Order{
+ProductID: product.ID,
+Name: product.Name,
+Quantity: quantity,
+Total: product.Price * int64(quantity),
+}, nil
+}
+```
+
+Notice that the order package does not import the product package.
+
+It defines its own small `ProductReader` interface and `ProductInfo` type.
+
+This prevents a direct package dependency between the two modules.
+
+### Step 3: Connect the modules
+
+Go's structural interfaces allow the product service to satisfy the order module's interface through an adapter.
+
+**File: cmd/api/main.go**
 
 ```go
 package main
 
-import "fmt"
+import (
+"fmt"
+"log"
+
+"example.com/modular-api/internal/order"
+"example.com/modular-api/internal/product"
+)
+
+type ProductAdapter struct {
+service *product.Service
+}
+
+func (a ProductAdapter) GetProduct(id string) (order.ProductInfo, error) {
+p, err := a.service.GetProduct(id)
+if err != nil {
+return order.ProductInfo{}, err
+}
+
+return order.ProductInfo{
+ID: p.ID,
+Name: p.Name,
+Price: p.Price,
+}, nil
+}
 
 func main() {
-	fmt.Println("Hello from Modular Architecture")
+productService := product.NewService()
+
+productReader := ProductAdapter{
+service: productService,
+}
+
+orderService := order.NewService(productReader)
+
+newOrder, err := orderService.CreateOrder("1", 2)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Printf("Product: %s\n", newOrder.Name)
+fmt.Printf("Quantity: %d\n", newOrder.Quantity)
+fmt.Printf("Total: %d\n", newOrder.Total)
 }
 ```
 
-## Next Steps
+The adapter translates the product module's data type into the order module's expected type.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying modular architecture to a small project.
+The composition root connects both modules without creating a circular import.
+
+### Step 4: Run the application
+
+From the project root:
+
+```bash
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Product: Laptop
+Quantity: 2
+Total: 150000
+```
+
+The application demonstrates several important principles:
+
+- Product functionality belongs to the product module.
+- Order functionality belongs to the order module.
+- The order module depends on an interface.
+- The product implementation does not depend on the order module.
+- The composition root connects the modules.
+
+For a larger application, you could replace the in-memory product implementation with a database-backed implementation without changing the order service's business logic.
+
+---
+
+## 9. When Should You Split a Module?
+
+Not every feature needs its own module immediately.
+
+Start with clear functionality and split modules when their responsibilities become sufficiently independent.
+
+Consider splitting a module when:
+
+### 1. It Has Too Many Responsibilities
+
+A single module handling authentication, user profiles, billing, and notifications may contain unrelated business responsibilities.
+
+Separate capabilities when doing so creates clearer ownership.
+
+### 2. Changes Frequently Affect Unrelated Features
+
+If modifying product functionality regularly requires changes throughout order processing, your boundaries may be unclear.
+
+Consider separating responsibilities and exposing smaller public interfaces.
+
+### 3. Multiple Features Need Different Data Ownership
+
+When several business capabilities independently manage their data and rules, separate modules can help establish clear ownership.
+
+For example, inventory and order management may require different business rules even though they interact frequently.
+
+### 4. Independent Testing Becomes Difficult
+
+If testing one feature requires initializing many unrelated components, the module boundaries may be too tightly connected.
+
+Smaller interfaces and independent module implementations can simplify testing.
+
+### 5. Independent Deployment Becomes Necessary
+
+If a capability genuinely needs its own deployment lifecycle or independent scaling, it may eventually justify becoming a separate service.
+
+However, this is a decision about system architecture, not merely folder organization.
+
+**Important:** Split modules when their responsibilities, dependencies, or development requirements justify the separation. Avoid splitting simply because a directory contains many files.
+
+---
+
+## 10. Common Mistakes
+
+### 1. Confusing Go Modules with Feature Modules
+
+A feature module does not require its own `go.mod` file.
+
+**Solution:** Keep related feature packages inside one Go module unless independent module versioning or distribution is necessary.
+
+### 2. Allowing Modules to Access Each Other's Internals
+
+Directly accessing another module's repositories, private implementation details, or storage structures creates tight coupling.
+
+**Solution:** Expose small public interfaces and operations that represent the capabilities other modules need.
+
+### 3. Creating Circular Imports
+
+When two feature packages import each other, Go reports an import cycle.
+
+**Solution:** Introduce consumer-defined interfaces, coordinating application services, or events to break unnecessary dependencies.
+
+### 4. Creating Too Many Modules
+
+Separating every small operation into its own module makes navigation and communication unnecessarily complicated.
+
+**Solution:** Group closely related functionality together and split only when a meaningful business boundary exists.
+
+### 5. Sharing Too Many Internal Data Structures
+
+Using one shared model package for every feature can make modules depend on each other's data representation.
+
+**Solution:** Let modules own their important data structures and translate between them at boundaries when necessary.
+
+### 6. Turning a Modular Monolith into Microservices Too Early
+
+Introducing network communication, service discovery, distributed transactions, and multiple deployment pipelines creates operational complexity.
+
+**Solution:** Start with a modular monolith and establish good boundaries before considering independent services.
+
+### 7. Using Events for Every Communication
+
+Events are useful for asynchronous workflows, but they introduce additional complexity.
+
+**Solution:** Prefer direct function calls for simple synchronous operations and introduce events when asynchronous communication provides a real benefit.
+
+---
+
+## 11. Practice Exercises
+
+Use these exercises to understand how to design and connect feature modules.
+
+### Exercise 1: Design a Library Management Application
+
+Create a Go project with three feature modules:
+
+- `book`: Manages books.
+- `member`: Manages library members.
+- `borrow`: Manages book borrowing.
+
+Requirements:
+
+- Each feature should have its own directory inside `internal/`.
+- Keep the application's entry point inside `cmd/api/`.
+- Define clear responsibilities for each module.
+- Avoid circular imports.
+- Use one Go module for the entire project.
+
+Focus on designing the boundaries before writing implementation code.
+
+### Exercise 2: Connect Two Feature Modules
+
+Build two modules:
+
+- `customer`: Provides customer information.
+- `invoice`: Creates invoices using customer information.
+
+Requirements:
+
+- Define a `CustomerReader` interface inside the invoice module.
+- Implement customer lookup in the customer module.
+- Connect both modules inside `main.go`.
+- Avoid importing the invoice package from the customer package.
+- Print the customer's name and invoice amount.
+
+### Exercise 3: Design a Modular Monolith
+
+Design a modular architecture for an e-commerce application.
+
+Requirements:
+
+- Include user, product, inventory, order, payment, and notification modules.
+- Define which modules own their business responsibilities.
+- Identify where direct function calls are appropriate.
+- Identify one workflow that could benefit from events.
+- Explain which module boundaries should remain independent.
+- Describe one situation that could justify extracting a module into a microservice.
+
+You do not need to build the complete application. Focus on architectural decisions.
+
+### Solutions
+
+These are possible solutions. Other designs are valid if they maintain clear responsibilities and avoid unnecessary dependencies.
+
+#### Solution 1: Library Management Application
+
+A reasonable project structure:
+
+```text
+library-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── book/
+│ │ ├── handler.go
+│ │ └── service.go
+│ ├── member/
+│ │ ├── handler.go
+│ │ └── service.go
+│ └── borrow/
+│ ├── handler.go
+│ └── service.go
+└── go.mod
+```
+
+Responsibilities:
+
+- Book manages book information.
+- Member manages library members.
+- Borrow coordinates borrowing and returning operations.
+
+The borrow module can define interfaces for the book and member capabilities it requires.
+
+This avoids forcing those modules to import the borrow package.
+
+#### Solution 2: Connect Customer and Invoice Modules
+
+**File: internal/invoice/invoice.go**
+
+```go
+package invoice
+
+import "errors"
+
+type CustomerInfo struct {
+ID string
+Name string
+}
+
+type CustomerReader interface {
+GetCustomer(id string) (CustomerInfo, error)
+}
+
+type Service struct {
+customers CustomerReader
+}
+
+func NewService(customers CustomerReader) *Service {
+return &Service{
+customers: customers,
+}
+}
+
+func (s *Service) CreateInvoice(
+customerID string,
+amount int64,
+) (string, error) {
+
+if amount <= 0 {
+return "", errors.New("amount must be positive")
+}
+
+customer, err := s.customers.GetCustomer(customerID)
+if err != nil {
+return "", err
+}
+
+return customer.Name, nil
+}
+```
+
+**File: internal/customer/customer.go**
+
+```go
+package customer
+
+import "errors"
+
+type Customer struct {
+ID string
+Name string
+}
+
+type Service struct {
+customers map[string]Customer
+}
+
+func NewService() *Service {
+return &Service{
+customers: map[string]Customer{
+"1": {
+ID: "1",
+Name: "Siam",
+},
+},
+}
+}
+
+func (s *Service) GetCustomer(id string) (Customer, error) {
+customer, exists := s.customers[id]
+if !exists {
+return Customer{}, errors.New("customer not found")
+}
+
+return customer, nil
+}
+```
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+
+"example.com/library-api/internal/customer"
+"example.com/library-api/internal/invoice"
+)
+
+type CustomerAdapter struct {
+service *customer.Service
+}
+
+func (a CustomerAdapter) GetCustomer(id string) (invoice.CustomerInfo, error) {
+c, err := a.service.GetCustomer(id)
+if err != nil {
+return invoice.CustomerInfo{}, err
+}
+
+return invoice.CustomerInfo{
+ID: c.ID,
+Name: c.Name,
+}, nil
+}
+
+func main() {
+customerService := customer.NewService()
+
+invoiceService := invoice.NewService(
+CustomerAdapter{service: customerService},
+)
+
+name, err := invoiceService.CreateInvoice("1", 5000)
+if err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Invoice created for:", name)
+}
+```
+
+Run:
+
+```bash
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Invoice created for: Siam
+```
+
+The invoice module depends only on the customer behavior it requires, not on the customer's concrete implementation.
+
+#### Solution 3: Modular Monolith Design
+
+One possible architecture:
+
+```text
+ecommerce-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── user/
+│ ├── product/
+│ ├── inventory/
+│ ├── order/
+│ ├── payment/
+│ └── notification/
+└── go.mod
+```
+
+Possible responsibilities:
+
+- User manages accounts and profiles.
+- Product manages product information and pricing.
+- Inventory manages stock availability.
+- Order manages order creation and order status.
+- Payment manages payment operations.
+- Notification manages email and other customer notifications.
+
+A possible workflow:
+
+1. The order module receives a new order request.
+2. It checks product information and inventory availability.
+3. The payment module processes the payment.
+4. The order module records the order.
+5. An `OrderCreated` event is published.
+6. The notification module sends a confirmation.
+
+Direct function calls are appropriate when the caller needs an immediate result, such as checking inventory availability.
+
+An event is useful for notification because sending a confirmation does not necessarily need to block the original order request.
+
+If payment processing eventually requires independent deployment, scaling, or operational ownership, the payment module might become a separate microservice.
+
+Until then, keeping it inside the modular monolith is a simpler approach.
+
+---
+
+## Summary
+
+- Modular architecture organizes applications around independent business capabilities rather than only technical layers.
+- A Go module is defined by `go.mod`, while a feature module is an architectural unit representing business functionality.
+- Module boundaries control which functionality is exposed and which implementation details remain private.
+- Each feature module can contain its own handlers, services, repositories, and internal packages when needed.
+- Go's internal package mechanism helps restrict access to implementation details.
+- Circular imports should be avoided through consumer-defined interfaces, coordinating services, or event-based communication.
+- Modules can communicate through direct function calls, interfaces, or events depending on their requirements.
+- A modular monolith keeps multiple independent feature modules inside one deployable application.
+- Microservices provide independent deployment and scaling but introduce distributed system complexity.
+- Split modules when responsibilities, dependencies, testing requirements, or ownership justify the separation.
+- Start with a modular monolith, maintain clear boundaries, and avoid unnecessary abstraction and premature microservices.

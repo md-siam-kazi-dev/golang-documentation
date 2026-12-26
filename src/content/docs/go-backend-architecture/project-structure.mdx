@@ -1,25 +1,178 @@
 ---
 title: "Project Structure"
-description: "Learn about project structure in Go."
 order: 1
 section: "Go - Backend Architecture"
-slug: "project-structure"
+description: "Learn how to organize Go backend projects using cmd, internal, packages, and feature-based architecture while keeping applications simple and maintainable."
 ---
 
-Project Structure is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine building a house. When you start, you may only need one room, so everything fits comfortably in one place. But as the house grows, you need separate rooms for sleeping, cooking, working, and storage.
 
-## Overview
+Software projects grow in the same way. A small Go application might initially contain only a `main.go` file. As you add authentication, database operations, REST APIs, middleware, and business logic, keeping everything together becomes difficult.
 
-Project Structure fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Project structure helps you organize code so that each part has a clear responsibility. In this lesson, you will learn how to structure Go backend applications without introducing unnecessary complexity.
 
-## Key Concepts
+---
 
-- Understand the core idea behind project structure.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Why Project Structure Matters
 
-## Example
+Go does not force developers to follow one specific project structure. You can build an entire application inside a single directory, and Go will compile it perfectly.
+
+However, a project that works today might become difficult to maintain as new features are introduced.
+
+Consider a backend application that handles:
+
+- User registration and authentication.
+- Product management.
+- Order processing.
+- Database operations.
+- HTTP routing and middleware.
+- Email notifications.
+
+If all these responsibilities are placed inside one file, several problems appear:
+
+- Finding specific functionality becomes difficult.
+- Changes to one feature can accidentally affect another.
+- Testing individual components becomes harder.
+- Multiple developers may struggle to work on different features.
+- Reusing functionality becomes less convenient.
+
+A good project structure separates responsibilities while keeping related code together.
+
+**The main principle:** Organize your project to make code easier to understand, test, maintain, and extend.
+
+Do not create folders simply because large companies use them. Every folder should have a meaningful responsibility.
+
+---
+
+## 2. Understanding the Basic Go Project Structure
+
+A Go backend project can start with a very simple structure.
+
+```text
+my-api/
+├── go.mod
+├── main.go
+├── handlers/
+│ └── user.go
+├── services/
+│ └── user.go
+└── repositories/
+└── user.go
+```
+
+Each component has a specific purpose.
+
+- `go.mod`: Defines the Go module and its dependencies.
+- `main.go`: Starts the application.
+- `handlers/`: Handles incoming HTTP requests.
+- `services/`: Contains application and business logic.
+- `repositories/`: Handles data access.
+
+This structure is enough for many small applications.
+
+As the project grows, you may introduce additional directories such as `cmd/` and `internal/`.
+
+Before exploring those directories, understand how Go modules work.
+
+---
+
+## 3. Understanding go.mod
+
+Every modern Go project should use Go modules to manage its identity and dependencies.
+
+The `go.mod` file defines the module path and the Go language version used by the project.
+
+Create a project:
+
+```bash
+mkdir my-api
+cd my-api
+go mod init example.com/my-api
+```
+
+This generates a `go.mod` file.
+
+**File: go.mod**
+
+```go
+module example.com/my-api
+
+go 1.22
+```
+
+The module path identifies your project. If you publish your application on GitHub, you will commonly use its repository path.
+
+For example:
+
+```go
+module github.com/username/my-api
+
+go 1.22
+```
+
+The module path also determines how packages inside your project are imported.
+
+**Example:**
+
+```go
+import "github.com/username/my-api/internal/handlers"
+```
+
+When you install external packages, Go records their dependencies in `go.mod` and usually maintains dependency checksums in `go.sum`.
+
+Useful commands:
+
+```bash
+# Initialize a module
+go mod init example.com/my-api
+
+# Download required dependencies
+go mod download
+
+# Remove unused dependencies and add missing ones
+go mod tidy
+
+# Display dependency information
+go list -m all
+```
+
+For projects using only the standard library, you might not need any external dependencies.
+
+---
+
+## 4. Understanding cmd/
+
+The `cmd/` directory contains the entry points of your applications.
+
+It is especially useful when a repository contains multiple executable programs.
+
+For example, your project might have:
+
+- An HTTP API server.
+- A background worker.
+- A database migration command.
+
+Each executable gets its own directory.
+
+**Example structure:**
+
+```text
+my-api/
+├── cmd/
+│ ├── api/
+│ │ └── main.go
+│ ├── worker/
+│ │ └── main.go
+│ └── migrate/
+│ └── main.go
+├── internal/
+├── go.mod
+└── README.md
+```
+
+Each `main.go` belongs to a separate executable.
+
+**File: cmd/api/main.go**
 
 ```go
 package main
@@ -27,12 +180,687 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Project Structure")
+fmt.Println("API server started")
 }
 ```
 
-## Next Steps
+**File: cmd/worker/main.go**
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying project structure to a small project.
+```go
+package main
+
+import "fmt"
+
+func main() {
+fmt.Println("Background worker started")
+}
+```
+
+Run the API application:
+
+```bash
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+API server started
+```
+
+Run the worker:
+
+```bash
+go run ./cmd/worker
+```
+
+Expected output:
+
+```text
+Background worker started
+```
+
+The `cmd/` directory is not mandatory. If your application has only one executable and is small, placing `main.go` in the root directory is perfectly acceptable.
+
+---
+
+## 5. Understanding internal/
+
+The `internal/` directory contains application code that should only be imported by permitted packages within the module's directory hierarchy.
+
+Go provides special import restrictions for packages named `internal`.
+
+For example:
+
+```text
+my-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── handlers/
+│ │ └── user.go
+│ ├── services/
+│ │ └── user.go
+│ └── repositories/
+│ └── user.go
+└── go.mod
+```
+
+The application can import these internal packages:
+
+```go
+import "example.com/my-api/internal/handlers"
+```
+
+However, an unrelated external module cannot import this package because of Go's internal package visibility rules.
+
+This restriction is useful for backend applications because it helps protect implementation details.
+
+For example, users of your application should interact with its HTTP API rather than directly importing your internal database implementation.
+
+**File: internal/services/user.go**
+
+```go
+package services
+
+import "strings"
+
+func NormalizeUsername(name string) string {
+return strings.TrimSpace(name)
+}
+```
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+"fmt"
+
+"example.com/my-api/internal/services"
+)
+
+func main() {
+username := services.NormalizeUsername(" siam ")
+
+fmt.Println(username)
+}
+```
+
+Run:
+
+```bash
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+siam
+```
+
+Notice that the `services` package does not need to know how the application starts. It only provides functionality.
+
+This separation makes individual components easier to test and maintain.
+
+---
+
+## 6. pkg/ vs internal/
+
+You may encounter two directory names in Go repositories: `pkg/` and `internal/`.
+
+They serve different organizational purposes.
+
+### internal/
+
+Use `internal/` for implementation packages that should not be imported by unrelated external projects.
+
+Examples:
+
+```text
+internal/
+├── auth/
+├── database/
+├── handlers/
+├── middleware/
+└── services/
+```
+
+This is a Go-enforced restriction, not just a naming convention.
+
+### pkg/
+
+The `pkg/` directory is a community convention for packages intended to be reusable by other projects.
+
+For example:
+
+```text
+pkg/
+├── validator/
+├── logger/
+└── response/
+```
+
+Other Go modules may import these packages if they are publicly accessible and the packages expose suitable APIs.
+
+Unlike `internal/`, Go does not give `pkg/` any special language-level behavior.
+
+### Which one should you use?
+
+For most backend applications, start with `internal/`.
+
+Use `pkg/` only when you have a genuine reason to expose reusable packages outside your application.
+
+Do not create both directories automatically. A project can be perfectly organized without `pkg/`.
+
+---
+
+## 7. Organizing by Layer vs Feature
+
+There are two common ways to organize backend application code.
+
+Understanding their differences helps you choose a structure that fits your project.
+
+### Layer-based organization
+
+In layer-based organization, files are grouped according to their technical responsibilities.
+
+Example:
+
+```text
+internal/
+├── handlers/
+│ ├── user.go
+│ ├── product.go
+│ └── order.go
+├── services/
+│ ├── user.go
+│ ├── product.go
+│ └── order.go
+└── repositories/
+├── user.go
+├── product.go
+└── order.go
+```
+
+Each directory contains code belonging to the same architectural layer.
+
+For example:
+
+- Handlers process HTTP requests.
+- Services implement application logic.
+- Repositories interact with data storage.
+
+This approach is straightforward for small applications.
+
+However, as features increase, related files become scattered across multiple directories.
+
+Suppose you want to modify product functionality. You may need to navigate through three different directories.
+
+### Feature-based organization
+
+In feature-based organization, related files are grouped around business features.
+
+Example:
+
+```text
+internal/
+├── user/
+│ ├── handler.go
+│ ├── service.go
+│ └── repository.go
+├── product/
+│ ├── handler.go
+│ ├── service.go
+│ └── repository.go
+└── order/
+├── handler.go
+├── service.go
+└── repository.go
+```
+
+Now, everything related to products lives inside the `product/` package.
+
+This makes feature development easier because developers can find related functionality in one place.
+
+### Which approach is better?
+
+Neither approach is universally better.
+
+- Layer-based organization works well for smaller applications with a limited number of features.
+- Feature-based organization becomes attractive when an application contains multiple independent business features.
+- A hybrid approach can combine both when necessary.
+
+For a growing Go backend, feature-based organization inside `internal/` is often a practical choice.
+
+Remember that Go packages should represent meaningful boundaries. Avoid creating separate packages for every individual file.
+
+---
+
+## 8. A Complete Small API Project Structure
+
+Now combine the concepts into a realistic Go backend project.
+
+Imagine building an e-commerce API with user registration, product management, and order processing.
+
+A practical structure could look like this:
+
+```text
+ecommerce-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── user/
+│ │ ├── handler.go
+│ │ ├── service.go
+│ │ └── repository.go
+│ ├── product/
+│ │ ├── handler.go
+│ │ ├── service.go
+│ │ └── repository.go
+│ ├── order/
+│ │ ├── handler.go
+│ │ ├── service.go
+│ │ └── repository.go
+│ ├── database/
+│ │ └── database.go
+│ ├── middleware/
+│ │ └── auth.go
+│ └── config/
+│ └── config.go
+├── go.mod
+├── go.sum
+└── README.md
+```
+
+Here is what each component does.
+
+**cmd/api/main.go**
+
+The application entry point. It initializes dependencies and starts the HTTP server.
+
+**internal/user/**
+
+Contains user-related request handlers, business logic, and database operations.
+
+**internal/product/**
+
+Contains product management functionality.
+
+**internal/order/**
+
+Contains order processing functionality.
+
+**internal/database/**
+
+Handles database connection setup and related infrastructure.
+
+**internal/middleware/**
+
+Contains HTTP middleware such as authentication, logging, and request processing.
+
+**internal/config/**
+
+Loads and manages application configuration.
+
+This structure provides clear boundaries without requiring dozens of unnecessary packages.
+
+---
+
+## 9. Understanding main.go as the Composition Root
+
+The `main.go` file is commonly called the composition root of an application.
+
+Its responsibility is to connect the different components and initialize the application.
+
+Think of it as the manager of a restaurant. The manager does not cook every meal, serve every customer, and wash every dish. Instead, the manager makes sure all the different departments work together.
+
+Similarly, `main.go` should not contain all your business logic.
+
+It should:
+
+- Load configuration.
+- Initialize database connections.
+- Create repositories.
+- Initialize services.
+- Create HTTP handlers.
+- Register routes.
+- Start the server.
+
+Consider this simplified example.
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+)
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+fmt.Fprintln(w, "API is healthy")
+})
+
+server := &http.Server{
+Addr: ":8080",
+Handler: mux,
+}
+
+log.Println("Server running on :8080")
+
+if err := server.ListenAndServe(); err != nil &&
+err != http.ErrServerClosed {
+log.Fatal(err)
+}
+}
+```
+
+Run the application:
+
+```bash
+go run ./cmd/api
+```
+
+Expected terminal output:
+
+```text
+Server running on :8080
+```
+
+Open another terminal and execute:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```text
+API is healthy
+```
+
+This example uses only Go's standard library.
+
+As your application grows, move the route registration, handlers, and other responsibilities into their appropriate packages.
+
+The composition root should remain relatively small and focused on initialization.
+
+---
+
+## 10. Keeping Small Projects Simple
+
+One of the biggest mistakes beginners make is trying to design a large-scale architecture before building anything useful.
+
+A project with only two endpoints probably does not need:
+
+- Multiple architectural abstraction layers.
+- Separate packages for every function.
+- Complex dependency injection frameworks.
+- Generic repository interfaces everywhere.
+- Multiple configuration management packages.
+- A complicated service container.
+
+Go encourages simplicity.
+
+Start with the smallest structure that clearly separates responsibilities.
+
+For example, a simple API might only need:
+
+```text
+my-api/
+├── main.go
+├── handlers/
+│ └── health.go
+└── go.mod
+```
+
+Later, when the application grows, you can introduce `internal/`, `cmd/`, services, repositories, and additional features.
+
+Do not introduce architectural complexity without a real requirement.
+
+**A useful rule:** Add structure when it solves an actual problem, not simply because you expect the project to become large someday.
+
+---
+
+## 11. Common Mistakes
+
+Understanding project structure also means knowing what to avoid.
+
+### 1. Putting Everything Inside main.go
+
+A large `main.go` containing routing, database queries, authentication, and business logic becomes difficult to maintain.
+
+**Solution:** Keep `main.go` responsible for initialization and move functionality into appropriate packages.
+
+### 2. Creating Too Many Packages
+
+Creating a separate package for every small function introduces unnecessary complexity.
+
+**Solution:** Group related functionality together and create packages around meaningful responsibilities.
+
+### 3. Confusing pkg/ with internal/
+
+Some developers assume that `pkg/` is required for public Go packages or that `internal/` is simply another folder name.
+
+**Solution:** Remember that `internal/` enforces import restrictions, while `pkg/` is only a convention.
+
+### 4. Mixing Business Logic with HTTP Handlers
+
+Putting database operations and complicated business rules directly inside HTTP handlers makes testing and maintenance harder.
+
+**Solution:** Move business logic into service functions and data access into repository components when the application needs those boundaries.
+
+### 5. Over-Engineering Small Applications
+
+Introducing multiple layers, interfaces, and abstractions before they provide value slows development.
+
+**Solution:** Begin with a simple structure and expand it as requirements become clearer.
+
+### 6. Creating Packages Without Clear Responsibilities
+
+A package containing unrelated utilities, database operations, and HTTP functionality becomes difficult to understand.
+
+**Solution:** Give every package a clear purpose and keep related code together.
+
+---
+
+## 12. Practice Exercises
+
+Practice these exercises to understand how Go projects are organized.
+
+### Exercise 1: Create a Basic Go Project
+
+Create a new Go project named `book-api`.
+
+Requirements:
+
+- Initialize a Go module.
+- Create a `main.go` file.
+- Print `Book API is running`.
+- Run the application using `go run .`.
+
+Expected output:
+
+```text
+Book API is running
+```
+
+### Exercise 2: Introduce cmd/ and internal/
+
+Modify your project structure.
+
+Requirements:
+
+- Move the application entry point into `cmd/api/main.go`.
+- Create an `internal/book/` package.
+- Create a function named `GetBookMessage`.
+- Return `Welcome to the Book API`.
+- Import the package inside `main.go`.
+
+Expected output:
+
+```text
+Welcome to the Book API
+```
+
+### Exercise 3: Design an E-commerce Project
+
+Design a project structure for an e-commerce backend.
+
+Your application should support:
+
+- User authentication.
+- Product management.
+- Order processing.
+- Database connections.
+- HTTP middleware.
+
+Requirements:
+
+- Use `cmd/api/` for the application entry point.
+- Use `internal/` for private application packages.
+- Organize business functionality by feature.
+- Include a `go.mod` file.
+- Give each directory a clear responsibility.
+
+You do not need to implement the complete application. Focus on designing a maintainable structure.
+
+### Solutions
+
+Try solving the exercises yourself before looking at these solutions.
+
+#### Solution 1: Basic Go Project
+
+**File: main.go**
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+fmt.Println("Book API is running")
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Book API is running
+```
+
+#### Solution 2: cmd/ and internal/
+
+Project structure:
+
+```text
+book-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ └── book/
+│ └── book.go
+└── go.mod
+```
+
+**File: internal/book/book.go**
+
+```go
+package book
+
+func GetBookMessage() string {
+return "Welcome to the Book API"
+}
+```
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+"fmt"
+
+"example.com/book-api/internal/book"
+)
+
+func main() {
+fmt.Println(book.GetBookMessage())
+}
+```
+
+Run:
+
+```bash
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Welcome to the Book API
+```
+
+#### Solution 3: E-commerce Project
+
+One possible solution:
+
+```text
+ecommerce-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── auth/
+│ │ ├── handler.go
+│ │ ├── service.go
+│ │ └── repository.go
+│ ├── product/
+│ │ ├── handler.go
+│ │ ├── service.go
+│ │ └── repository.go
+│ ├── order/
+│ │ ├── handler.go
+│ │ ├── service.go
+│ │ └── repository.go
+│ ├── database/
+│ │ └── database.go
+│ └── middleware/
+│ └── auth.go
+├── go.mod
+└── README.md
+```
+
+This is one reasonable design, not the only correct solution.
+
+The important thing is that each package has a clear responsibility and related functionality stays together.
+
+---
+
+## Summary
+
+- Project structure organizes code and makes Go applications easier to maintain as they grow.
+- `go.mod` defines the module path, Go version, and project dependencies.
+- `cmd/` contains executable application entry points.
+- `internal/` contains packages restricted by Go's internal import rules.
+- `pkg/` is a convention for reusable packages intended for external use.
+- Layer-based organization groups code by technical responsibility.
+- Feature-based organization groups related functionality by business feature.
+- `main.go` acts as the composition root, connecting dependencies and starting the application.
+- Keep small projects simple and introduce additional architecture only when it solves a real problem.

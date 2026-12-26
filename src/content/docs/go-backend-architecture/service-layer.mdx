@@ -1,36 +1,1216 @@
 ---
 title: "Service Layer"
-description: "Learn about service layer in Go."
 order: 6
 section: "Go - Backend Architecture"
-slug: "service-layer"
+description: "Learn how to organize business logic, application workflows, and dependencies using a service layer in Go backends."
 ---
 
-## Overview
+Imagine a restaurant. The waiter receives a customer's order, communicates it to the kitchen, and brings the finished meal back. The waiter does not cook the food, manage ingredient inventory, or decide how every recipe works.
 
-Service Layer fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A backend handler has a similar role: it receives an HTTP request and communicates with the application. The service layer coordinates the actual work, applies business rules, and calls the components responsible for persistence or other operations.
 
-## Key Concepts
+In Go backends, a well-designed service layer keeps business workflows independent of HTTP details and database implementation. This makes applications easier to test, maintain, and extend.
 
-- Understand the core idea behind service layer.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is the Service Layer?
+
+The service layer contains application logic that coordinates operations to fulfill a business use case. It sits between the transport layer, such as HTTP handlers, and the components that perform lower-level operations, such as repositories.
+
+A service might register a user, place an order, transfer money, or publish an article. These operations often involve validation, business rules, and multiple dependencies.
+
+For example, placing an order may require checking product availability, calculating the total, saving the order, and reducing inventory. The service coordinates these steps so the handler does not need to understand the entire workflow.
+
+### Why Use a Service Layer?
+
+Without a service layer, handlers can become responsible for too many things:
+
+- Reading and validating request data.
+- Applying business rules.
+- Querying databases.
+- Coordinating multiple operations.
+- Handling failures from different dependencies.
+- Constructing responses.
+
+This makes handlers difficult to test and tightly couples application behavior to HTTP.
+
+A service layer moves application workflows into a separate component. Handlers become smaller, repositories focus on persistence, and business logic can be tested without starting an HTTP server or database.
+
+### A Typical Request Flow
+
+A common backend architecture follows this flow:
+
+```text
+HTTP Client
+|
+v
+HTTP Handler
+|
+v
+Service Layer
+|
++------> User Repository
+|
++------> Order Repository
+|
+v
+Domain Logic
+|
+v
+HTTP Response
+```
+
+The exact architecture depends on the application. The important principle is that each layer has a clear responsibility and does not unnecessarily depend on implementation details from another layer.
+
+---
+
+## 2. Services vs Handlers vs Repositories
+
+These three components often work together, but they should not perform the same responsibilities.
+
+### HTTP Handlers
+
+Handlers belong to the transport layer. They translate HTTP requests into application inputs and translate application results into HTTP responses.
+
+A handler commonly handles:
+
+- Reading URL parameters and request bodies.
+- Parsing JSON.
+- Checking basic request format.
+- Calling the appropriate service method.
+- Mapping application errors to HTTP status codes.
+- Writing JSON responses and headers.
+
+A handler should not contain complex business workflows or direct SQL queries.
+
+Example:
+
+```go
+func (h *OrderHandler) Create(
+w http.ResponseWriter,
+r *http.Request,
+) {
+var request CreateOrderRequest
+
+if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+http.Error(
+w,
+"Invalid request body",
+http.StatusBadRequest,
+)
+return
+}
+
+order, err := h.service.CreateOrder(
+r.Context(),
+request.ProductID,
+request.Quantity,
+)
+
+if err != nil {
+// Map the application error to an HTTP response.
+http.Error(
+w,
+"Unable to create order",
+http.StatusInternalServerError,
+)
+return
+}
+
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(http.StatusCreated)
+json.NewEncoder(w).Encode(order)
+}
+```
+
+The handler understands HTTP concepts such as status codes and JSON. It delegates the actual order workflow to the service.
+
+### Service Layer
+
+Services belong to the application layer. They coordinate operations and enforce business rules that apply to a use case.
+
+A service commonly handles:
+
+- Business validation.
+- Application workflows.
+- Coordination between repositories.
+- Calling external dependencies when required.
+- Defining the order of operations.
+- Translating lower-level failures into application-level errors.
+
+A service should not depend on HTTP request or response objects. It should be possible to call a service method from an HTTP handler, a background worker, or a command-line application.
+
+### Repositories
+
+Repositories belong to the persistence boundary. They provide operations for storing and retrieving domain data.
+
+A repository commonly handles:
+
+- SQL queries and database operations.
+- Mapping database rows into domain objects.
+- Database-specific error translation.
+- Persistence-related filtering and retrieval.
+- Executing operations through a supplied transaction.
+
+Repositories should not coordinate complete business workflows. They should focus on the data operations requested by their consumers.
+
+### Responsibility Comparison
+
+| Component | Main responsibility | Example |
+|---|---|---|
+| Handler | HTTP communication | Decode a JSON request |
+| Service | Application workflow | Place an order |
+| Repository | Data persistence | Save an order |
+
+A useful rule is that the handler speaks HTTP, the service speaks the application's business language, and the repository speaks the storage system's language.
+
+---
+
+## 3. Business Rules and Workflows
+
+Business rules describe what an application allows or requires. Workflows describe how multiple operations are coordinated to complete a use case.
+
+For example, an order system might have these rules:
+
+- A customer cannot place an order with zero quantity.
+- A product must be active before it can be purchased.
+- The requested quantity cannot exceed available stock.
+- An order must be saved before inventory is reduced.
+- The total price must be calculated using the current product price.
+
+The service coordinates these rules and operations.
+
+### Business Rules in a Service
+
+Consider a simplified order workflow:
+
+```go
+func (s *OrderService) CreateOrder(
+ctx context.Context,
+productID int64,
+quantity int,
+) (Order, error) {
+if productID <= 0 || quantity <= 0 {
+return Order{}, ErrInvalidOrder
+}
+
+product, err := s.products.GetByID(ctx, productID)
+if err != nil {
+return Order{}, err
+}
+
+if !product.Active {
+return Order{}, ErrProductUnavailable
+}
+
+if product.Stock < quantity {
+return Order{}, ErrInsufficientStock
+}
+
+total := product.Price * float64(quantity)
+
+order := Order{
+ProductID: product.ID,
+Quantity: quantity,
+Total: total,
+}
+
+return s.orders.Create(ctx, order)
+}
+```
+
+This example shows a service coordinating product retrieval, business validation, total calculation, and order persistence.
+
+For a production payment or financial system, floating-point values should not be used for money calculations. Use an appropriate integer-based or decimal representation instead.
+
+### Domain Rules vs Application Workflows
+
+Not every business rule belongs directly inside a service method. A rule that defines whether a domain object is valid may belong in the domain model.
+
+For example, an `Order` constructor can reject invalid quantities. The service then coordinates that domain behavior with repository operations.
+
+A useful distinction is:
+
+- Domain logic protects the meaning and validity of domain objects.
+- Application services coordinate a complete use case.
+- Handlers translate transport-specific input and output.
+- Repositories handle persistence.
+
+Avoid putting all business logic into services simply because they are called the service layer.
+
+---
+
+## 4. Service Input and Output Types
+
+A service should expose methods with inputs and outputs that represent application operations. It should not require HTTP request objects, JSON decoder types, or response writers.
+
+Dedicated input and output types make service contracts explicit.
+
+### Input Types
+
+An input type groups the information required by a use case.
+
+```go
+type CreateOrderInput struct {
+ProductID int64
+Quantity int
+CustomerID int64
+}
+```
+
+This is clearer than a method with many unrelated parameters:
+
+```go
+CreateOrder(ctx, customerID, productID, quantity, couponID, ...)
+```
+
+As a use case grows, an input struct provides a stable place to add fields without continually changing a long method signature.
+
+### Output Types
+
+An output type describes the information the caller needs after an operation.
+
+```go
+type CreateOrderOutput struct {
+OrderID int64
+Total int64
+Status string
+}
+```
+
+The output type can differ from the internal domain model. A handler may need only a few fields, while the service may work with a richer domain object.
+
+### Avoid HTTP Types in Services
+
+Do not define service methods like this:
+
+```go
+func (s *OrderService) CreateOrder(
+w http.ResponseWriter,
+r *http.Request,
+) error
+```
+
+This makes the service depend on HTTP. A background worker would need to create artificial HTTP objects just to call the same business operation.
+
+Prefer an application-oriented method:
+
+```go
+func (s *OrderService) CreateOrder(
+ctx context.Context,
+input CreateOrderInput,
+) (CreateOrderOutput, error)
+```
+
+The handler is responsible for converting an HTTP request into `CreateOrderInput`. It then converts the output into an HTTP response.
+
+### When to Use Separate Types
+
+Use dedicated input and output types when they make a service contract clearer or protect the application from transport-specific structures.
+
+For a very small operation, a few simple parameters and a domain return value may be enough. Avoid creating unnecessary structs for every method when they add no meaningful clarity.
+
+---
+
+## 5. Coordinating Multiple Repositories
+
+A service becomes especially useful when one business operation requires multiple data sources.
+
+Consider placing an order. The application may need to:
+
+1. Retrieve the product.
+2. Check product availability.
+3. Verify customer information.
+4. Calculate the order total.
+5. Save the order.
+6. Reduce inventory.
+
+Each repository handles its own persistence operations. The service decides how those operations fit together.
+
+### Define the Dependencies
+
+A service can depend on multiple repository interfaces.
+
+```go
+type ProductRepository interface {
+GetByID(
+ctx context.Context,
+id int64,
+) (Product, error)
+}
+
+type OrderRepository interface {
+Create(
+ctx context.Context,
+order Order,
+) (Order, error)
+}
+
+type InventoryRepository interface {
+ReduceStock(
+ctx context.Context,
+productID int64,
+quantity int,
+) error
+}
+```
+
+These interfaces describe the operations needed by the order workflow. Their concrete implementations can use PostgreSQL, an in-memory store, or another persistence system.
+
+### Coordinate the Workflow
+
+The service can receive all three dependencies:
+
+```go
+type OrderService struct {
+products ProductRepository
+orders OrderRepository
+inventory InventoryRepository
+}
+
+func NewOrderService(
+products ProductRepository,
+orders OrderRepository,
+inventory InventoryRepository,
+) *OrderService {
+return &OrderService{
+products: products,
+orders: orders,
+inventory: inventory,
+}
+}
+```
+
+The constructor makes the dependencies explicit. The service does not create database connections or construct repositories internally.
+
+### Why Coordination Matters
+
+Suppose the service saves an order and then inventory reduction fails. The application may now contain an order that cannot be fulfilled.
+
+This is not merely a repository problem. It is a workflow consistency problem.
+
+For operations that must succeed or fail together, use a database transaction. If the workflow spans external services or independent systems, consider patterns such as an outbox or saga rather than assuming one SQL transaction can coordinate everything.
+
+---
+
+## 6. Context and Error Handling in Services
+
+Service methods should generally accept `context.Context` as their first parameter when they perform or coordinate operations that may be cancelled.
+
+The context should be passed to repository methods and other context-aware dependencies. This allows request deadlines and cancellation signals to travel through the application.
+
+Example:
+
+```go
+func (s *OrderService) GetOrder(
+ctx context.Context,
+id int64,
+) (Order, error) {
+if err := ctx.Err(); err != nil {
+return Order{}, err
+}
+
+return s.orders.GetByID(ctx, id)
+}
+```
+
+The service should not store a request context in its struct. Context belongs to an individual operation, not the lifetime of a service object.
+
+### Define Application Errors
+
+Services can expose errors that describe meaningful application outcomes.
+
+```go
+var (
+ErrInvalidOrder = errors.New("invalid order")
+ErrProductUnavailable = errors.New("product unavailable")
+ErrInsufficientStock = errors.New("insufficient stock")
+)
+```
+
+These errors can be checked by handlers without knowing how the underlying repositories work.
+
+For example:
+
+```go
+if errors.Is(err, ErrInsufficientStock) {
+// Return a conflict or validation response.
+}
+```
+
+### Wrap Errors with Context
+
+When a dependency returns an error, the service can add information about the failed operation.
+
+```go
+order, err := s.orders.Create(ctx, order)
+if err != nil {
+return CreateOrderOutput{}, fmt.Errorf(
+"create order: %w",
+err,
+)
+}
+```
+
+Wrapping preserves the original error through `%w`. Callers can still use `errors.Is` and `errors.As` to inspect it.
+
+### Do Not Hide Cancellation
+
+If a repository returns `context.Canceled` or `context.DeadlineExceeded`, avoid converting it into an unrelated business error.
+
+The caller may need to distinguish a cancelled request from a failed business operation. Preserve the original context error whenever possible.
+
+---
+
+## 7. Testing Services with Fakes
+
+A service should be testable without connecting to a real database. Since it depends on interfaces, tests can provide fake implementations that return controlled data and errors.
+
+A fake is a lightweight implementation used to simulate a dependency. It can keep data in memory, record method calls, or return a configured failure.
+
+### Why Use Fakes?
+
+Fakes help test the service's behavior in isolation.
+
+For example, a test can verify that:
+
+- An unavailable product is rejected.
+- Insufficient stock prevents order creation.
+- A valid order is saved.
+- A repository failure is returned correctly.
+- The service passes the expected values to its dependencies.
+
+These tests are usually faster and easier to understand than tests that require a real database.
+
+### Example Fake Repository
+
+```go
+type FakeProductRepository struct {
+Product Product
+Err error
+}
+
+func (f *FakeProductRepository) GetByID(
+ctx context.Context,
+id int64,
+) (Product, error) {
+if f.Err != nil {
+return Product{}, f.Err
+}
+
+if f.Product.ID != id {
+return Product{}, ErrProductNotFound
+}
+
+return f.Product, nil
+}
+```
+
+The fake returns a configured product or error. A test can change its fields to simulate different situations without changing the service implementation.
+
+### Test the Business Behavior
+
+A useful service test should verify outcomes rather than implementation details.
+
+For example, when stock is insufficient, assert that the service returns `ErrInsufficientStock`. If the service must not save an order in that situation, use a fake order repository that records whether `Create` was called.
+
+Avoid testing every line of the repository or handler through service tests. Each layer should have tests focused on its own responsibilities.
+
+---
+
+## 8. Service Size and the God Service Warning
+
+A service should represent a coherent application responsibility. It should not become a giant object that handles every feature in the backend.
+
+A common anti-pattern is a `UserService` containing registration, authentication, profile management, email delivery, billing, reporting, file uploads, and unrelated administration operations.
+
+This is sometimes called a god service. It becomes difficult to understand because unrelated workflows share one large component.
+
+### Signs of a God Service
+
+Watch for these warning signs:
+
+- Hundreds of unrelated methods in one service.
+- Many dependencies that are used by only one or two methods.
+- Changes to one feature frequently break another feature.
+- Constructors require a large number of unrelated dependencies.
+- Tests need complicated setup for simple operations.
+- Business logic is difficult to locate.
+
+### Split by Use Case or Responsibility
+
+Instead of one large service, divide responsibilities into focused services.
+
+```text
+internal/
+└── service/
+├── user_service.go
+├── auth_service.go
+├── profile_service.go
+├── order_service.go
+└── payment_service.go
+```
+
+An authentication service can handle login and registration workflows, while a profile service manages profile operations.
+
+The correct boundaries depend on the business domain. Do not create a separate service for every small function simply to keep files short.
+
+### Avoid Excessive Splitting
+
+Too many tiny services can create unnecessary indirection. A service that only forwards one method to one repository without adding application behavior may not need to exist.
+
+Group related operations together when they share a clear responsibility. Split them when their dependencies, business rules, or reasons for changing are meaningfully different.
+
+---
+
+## 9. Complete Small Example
+
+This example builds a small order application using a service layer, repository interfaces, and in-memory implementations.
+
+It demonstrates how a handler-independent service validates input, retrieves a product, checks stock, creates an order, and returns a useful result.
+
+The application uses only the Go standard library and can run without an external database.
+
+### Project Structure
+
+```text
+service-demo/
+├── go.mod
+├── main.go
+└── internal/
+├── domain/
+│ └── order.go
+├── service/
+│ └── order_service.go
+└── memory/
+└── repositories.go
+```
+
+### Initialize the Project
+
+Run:
+
+```bash
+mkdir service-demo
+cd service-demo
+
+go mod init example.com/service-demo
+
+mkdir -p internal/domain
+mkdir -p internal/service
+mkdir -p internal/memory
+```
+
+### Domain Types
+
+Create `internal/domain/order.go`:
+
+```go
+package domain
+
+import "errors"
+
+var (
+ErrInvalidOrder = errors.New("invalid order")
+ErrProductNotFound = errors.New("product not found")
+ErrProductUnavailable = errors.New("product unavailable")
+ErrInsufficientStock = errors.New("insufficient stock")
+ErrOrderNotFound = errors.New("order not found")
+)
+
+type Product struct {
+ID int64
+Name string
+Price int64
+Stock int
+Active bool
+}
+
+type Order struct {
+ID int64
+ProductID int64
+Quantity int
+Total int64
+}
+```
+
+The example uses integer prices to avoid floating-point arithmetic for money. In a real application, define the currency and smallest unit clearly, such as cents or paisa.
+
+### Service Layer
+
+Create `internal/service/order_service.go`:
+
+```go
+package service
+
+import (
+"context"
+"fmt"
+
+"example.com/service-demo/internal/domain"
+)
+
+type ProductRepository interface {
+GetByID(
+ctx context.Context,
+id int64,
+) (domain.Product, error)
+}
+
+type OrderRepository interface {
+Create(
+ctx context.Context,
+order domain.Order,
+) (domain.Order, error)
+}
+
+type InventoryRepository interface {
+ReduceStock(
+ctx context.Context,
+productID int64,
+quantity int,
+) error
+}
+
+type CreateOrderInput struct {
+ProductID int64
+Quantity int
+}
+
+type CreateOrderOutput struct {
+OrderID int64
+Total int64
+Status string
+}
+
+type OrderService struct {
+products ProductRepository
+orders OrderRepository
+inventory InventoryRepository
+}
+
+func NewOrderService(
+products ProductRepository,
+orders OrderRepository,
+inventory InventoryRepository,
+) *OrderService {
+return &OrderService{
+products: products,
+orders: orders,
+inventory: inventory,
+}
+}
+
+func (s *OrderService) CreateOrder(
+ctx context.Context,
+input CreateOrderInput,
+) (CreateOrderOutput, error) {
+if err := ctx.Err(); err != nil {
+return CreateOrderOutput{}, err
+}
+
+if input.ProductID <= 0 || input.Quantity <= 0 {
+return CreateOrderOutput{}, domain.ErrInvalidOrder
+}
+
+product, err := s.products.GetByID(ctx, input.ProductID)
+if err != nil {
+return CreateOrderOutput{}, fmt.Errorf(
+"get product: %w",
+err,
+)
+}
+
+if !product.Active {
+return CreateOrderOutput{}, domain.ErrProductUnavailable
+}
+
+if product.Stock < input.Quantity {
+return CreateOrderOutput{}, domain.ErrInsufficientStock
+}
+
+order := domain.Order{
+ProductID: product.ID,
+Quantity: input.Quantity,
+Total: product.Price * int64(input.Quantity),
+}
+
+created, err := s.orders.Create(ctx, order)
+if err != nil {
+return CreateOrderOutput{}, fmt.Errorf(
+"save order: %w",
+err,
+)
+}
+
+err = s.inventory.ReduceStock(
+ctx,
+product.ID,
+input.Quantity,
+)
+if err != nil {
+return CreateOrderOutput{}, fmt.Errorf(
+"reduce inventory: %w",
+err,
+)
+}
+
+return CreateOrderOutput{
+OrderID: created.ID,
+Total: created.Total,
+Status: "created",
+}, nil
+}
+```
+
+The service defines the interfaces it needs and coordinates all three dependencies. It does not know how products, orders, or inventory are stored.
+
+This simplified example performs order creation before inventory reduction without a shared transaction. In production, these operations should be coordinated transactionally when they share a database and must succeed together.
+
+### In-Memory Repositories
+
+Create `internal/memory/repositories.go`:
+
+```go
+package memory
+
+import (
+"context"
+"sync"
+
+"example.com/service-demo/internal/domain"
+)
+
+type ProductRepository struct {
+mu sync.RWMutex
+products map[int64]domain.Product
+}
+
+func NewProductRepository() *ProductRepository {
+return &ProductRepository{
+products: map[int64]domain.Product{
+1: {
+ID: 1,
+Name: "Keyboard",
+Price: 5000,
+Stock: 10,
+Active: true,
+},
+},
+}
+}
+
+func (r *ProductRepository) GetByID(
+ctx context.Context,
+id int64,
+) (domain.Product, error) {
+if err := ctx.Err(); err != nil {
+return domain.Product{}, err
+}
+
+r.mu.RLock()
+defer r.mu.RUnlock()
+
+product, exists := r.products[id]
+if !exists {
+return domain.Product{}, domain.ErrProductNotFound
+}
+
+return product, nil
+}
+
+type OrderRepository struct {
+mu sync.Mutex
+orders map[int64]domain.Order
+nextID int64
+}
+
+func NewOrderRepository() *OrderRepository {
+return &OrderRepository{
+orders: make(map[int64]domain.Order),
+nextID: 1,
+}
+}
+
+func (r *OrderRepository) Create(
+ctx context.Context,
+order domain.Order,
+) (domain.Order, error) {
+if err := ctx.Err(); err != nil {
+return domain.Order{}, err
+}
+
+r.mu.Lock()
+defer r.mu.Unlock()
+
+order.ID = r.nextID
+r.nextID++
+
+r.orders[order.ID] = order
+
+return order, nil
+}
+
+type InventoryRepository struct {
+mu sync.Mutex
+products map[int64]*domain.Product
+}
+
+func NewInventoryRepository(
+products map[int64]*domain.Product,
+) *InventoryRepository {
+return &InventoryRepository{
+products: products,
+}
+}
+
+func (r *InventoryRepository) ReduceStock(
+ctx context.Context,
+productID int64,
+quantity int,
+) error {
+if err := ctx.Err(); err != nil {
+return err
+}
+
+r.mu.Lock()
+defer r.mu.Unlock()
+
+product, exists := r.products[productID]
+if !exists {
+return domain.ErrProductNotFound
+}
+
+if product.Stock < quantity {
+return domain.ErrInsufficientStock
+}
+
+product.Stock -= quantity
+
+return nil
+}
+```
+
+The example demonstrates the repository interfaces, but the product and inventory repositories do not share the same underlying map. Therefore, this setup is suitable for demonstrating service wiring, not for guaranteeing consistent inventory across multiple requests.
+
+A production implementation should use one shared persistence model and a transaction or another consistency strategy.
+
+### Application Entry Point
+
+Create `main.go`:
 
 ```go
 package main
 
-import "fmt"
+import (
+"context"
+"errors"
+"fmt"
+
+"example.com/service-demo/internal/domain"
+"example.com/service-demo/internal/memory"
+"example.com/service-demo/internal/service"
+)
 
 func main() {
-	fmt.Println("Hello from Service Layer")
+products := memory.NewProductRepository()
+orders := memory.NewOrderRepository()
+
+inventoryProducts := map[int64]*domain.Product{
+1: {
+ID: 1,
+Name: "Keyboard",
+Price: 5000,
+Stock: 10,
+Active: true,
+},
+}
+
+inventory := memory.NewInventoryRepository(
+inventoryProducts,
+)
+
+orderService := service.NewOrderService(
+products,
+orders,
+inventory,
+)
+
+result, err := orderService.CreateOrder(
+context.Background(),
+service.CreateOrderInput{
+ProductID: 1,
+Quantity: 2,
+},
+)
+
+if err != nil {
+if errors.Is(err, domain.ErrInsufficientStock) {
+fmt.Println("Not enough stock")
+return
+}
+
+fmt.Println("Order failed:", err)
+return
+}
+
+fmt.Printf("Order created successfully\n")
+fmt.Printf("Order ID: %d\n", result.OrderID)
+fmt.Printf("Total: %d\n", result.Total)
+fmt.Printf("Status: %s\n", result.Status)
 }
 ```
 
-## Next Steps
+### Run the Application
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying service layer to a small project.
+From the project root:
+
+```bash
+gofmt -w .
+go run .
+```
+
+Expected output:
+
+```text
+Order created successfully
+Order ID: 1
+Total: 10000
+Status: created
+```
+
+### What Happens?
+
+The application creates concrete repositories and injects them into the order service. The service validates the input, retrieves the product, checks availability, calculates the total, saves the order, and reduces stock.
+
+The `main` function is responsible for connecting dependencies. It does not contain the business workflow itself.
+
+This is dependency injection in its simplest form: the service receives the dependencies it needs instead of constructing them internally.
+
+### Verify the Project
+
+Run:
+
+```bash
+go test ./...
+go vet ./...
+```
+
+The project should compile successfully. Since this example does not include test files, Go reports that the packages have no test files.
+
+---
+
+## 10. Common Mistakes
+
+### 1. Putting Business Logic in HTTP Handlers
+
+Handlers should translate HTTP requests into service calls. Moving workflows into handlers makes business logic difficult to reuse from background jobs, command-line tools, and other transports.
+
+### 2. Making Services Depend on HTTP
+
+A service should not accept `http.ResponseWriter` or `*http.Request`. Use context and application-specific input and output types so the service remains independent of HTTP.
+
+### 3. Making Services Perform SQL Queries Directly
+
+Direct database access couples application workflows to persistence details. Use repository interfaces to separate the service from database implementations.
+
+### 4. Creating One Giant Service
+
+A service that handles unrelated business areas becomes difficult to maintain and test. Split it around coherent use cases and responsibilities.
+
+### 5. Ignoring Context
+
+Not passing context to dependencies can prevent cancellation and deadlines from reaching database or network operations. Accept context in service methods and propagate it to context-aware dependencies.
+
+### 6. Swallowing Errors
+
+Returning success after a repository operation fails can leave the application in an inconsistent state. Return meaningful errors and preserve their original causes when wrapping them.
+
+### 7. Testing Only Through HTTP
+
+HTTP integration tests are useful, but they are not a replacement for focused service tests. Test business workflows directly with fake dependencies to isolate their behavior.
+
+### 8. Overusing Interfaces and Input Structs
+
+Abstractions are useful when they clarify dependencies or make behavior easier to test. Avoid creating interfaces and data types that add complexity without representing a meaningful boundary.
+
+---
+
+## 11. Practice Exercises
+
+### Exercise 1: Add an Order Status Rule
+
+Extend the order workflow with a rule that prevents orders for inactive products.
+
+Requirements:
+
+- Add an `Active` field to the product model if it does not already exist.
+- Return `ErrProductUnavailable` when the product is inactive.
+- Make sure the order repository is not called when the product is inactive.
+- Write a service test for this behavior.
+
+### Exercise 2: Add Customer Validation
+
+Extend the order service so every order requires a valid customer.
+
+Requirements:
+
+- Define a `CustomerRepository` interface.
+- Add `CustomerID` to `CreateOrderInput`.
+- Retrieve the customer before creating the order.
+- Return a meaningful error when the customer does not exist.
+- Use a fake customer repository in tests.
+
+### Exercise 3: Test Repository Failure
+
+Test how the service behaves when saving an order fails.
+
+Requirements:
+
+- Create a fake order repository that returns a configured error.
+- Call `CreateOrder`.
+- Verify that the service returns an error.
+- Use `errors.Is` to check that the original error is preserved.
+- Confirm that the service does not report a successful order.
+
+### Solutions
+
+#### Solution 1: Test Inactive Products
+
+A fake product repository can return a product with `Active` set to false. The service should stop before calling the order repository.
+
+Example test:
+
+```go
+func TestInactiveProductCannotBeOrdered(t *testing.T) {
+products := &FakeProductRepository{
+Product: domain.Product{
+ID: 1,
+Name: "Keyboard",
+Price: 5000,
+Stock: 10,
+Active: false,
+},
+}
+
+orders := &FakeOrderRepository{}
+inventory := &FakeInventoryRepository{}
+
+service := NewOrderService(
+products,
+orders,
+inventory,
+)
+
+_, err := service.CreateOrder(
+context.Background(),
+CreateOrderInput{
+ProductID: 1,
+Quantity: 1,
+},
+)
+
+if !errors.Is(err, domain.ErrProductUnavailable) {
+t.Fatalf(
+"expected ErrProductUnavailable, got %v",
+err,
+)
+}
+
+if orders.Called {
+t.Fatal("order repository should not be called")
+}
+}
+```
+
+The fake order repository should expose a `Called` field and set it to true inside its `Create` method. This lets the test verify that the workflow stopped at the correct point.
+
+#### Solution 2: Validate the Customer
+
+Define a customer repository interface:
+
+```go
+type CustomerRepository interface {
+GetByID(
+ctx context.Context,
+id int64,
+) (Customer, error)
+}
+```
+
+Add the customer identifier to the input:
+
+```go
+type CreateOrderInput struct {
+CustomerID int64
+ProductID int64
+Quantity int
+}
+```
+
+Inject the customer repository into the service and retrieve the customer before creating the order. If retrieval fails, return the error without saving the order.
+
+The test should use a fake customer repository that returns a configured customer or `ErrCustomerNotFound`.
+
+#### Solution 3: Preserve Repository Errors
+
+Create a fake order repository that returns a known error:
+
+```go
+var errStorageUnavailable = errors.New("storage unavailable")
+
+type FakeOrderRepository struct {
+Called bool
+Err error
+}
+
+func (f *FakeOrderRepository) Create(
+ctx context.Context,
+order domain.Order,
+) (domain.Order, error) {
+f.Called = true
+
+if f.Err != nil {
+return domain.Order{}, f.Err
+}
+
+return order, nil
+}
+```
+
+Configure it with `errStorageUnavailable` and call the service. The service should wrap and return the error.
+
+Verify the original cause:
+
+```go
+if !errors.Is(err, errStorageUnavailable) {
+t.Fatalf(
+"expected storage error, got %v",
+err,
+)
+}
+```
+
+This confirms that error wrapping preserves the original failure and that callers can inspect it without relying on error strings.
+
+---
+
+## Summary
+
+The service layer coordinates application workflows and keeps business logic separate from HTTP handling and database persistence.
+
+Key points to remember:
+
+- Handlers translate HTTP requests and responses.
+- Services coordinate use cases and enforce application-level business rules.
+- Repositories handle data persistence and retrieval.
+- Services should depend on interfaces rather than concrete database implementations.
+- Use dedicated input and output types when they make service contracts clearer.
+- Coordinate multiple repositories through services.
+- Use transactions when multiple database operations must succeed or fail together.
+- Pass context through service methods and their dependencies.
+- Wrap errors with `%w` and preserve meaningful application errors.
+- Test services with fakes to verify business behavior independently.
+- Keep services focused and avoid creating god services.
+
+The main principle is to make each layer responsible for one clear part of the application. A well-designed service layer keeps business workflows understandable, reusable, and independent of the transport and storage technologies.

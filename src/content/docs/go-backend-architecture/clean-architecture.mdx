@@ -1,36 +1,1421 @@
 ---
 title: "Clean Architecture"
-description: "Learn about clean architecture in Go."
 order: 4
 section: "Go - Backend Architecture"
-slug: "clean-architecture"
+description: "Learn how to apply clean architecture in Go backends using domain entities, use cases, interfaces, and infrastructure adapters to build maintainable and testable applications."
 ---
 
-## Overview
+Imagine managing a hospital. Doctors focus on treating patients, receptionists manage appointments, and accountants handle payments. The hospital may use different computers, software, or administrative systems, but changing those tools should not change how doctors make medical decisions.
 
-Clean Architecture fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Software applications face a similar challenge. Business rules should not depend on which database, HTTP framework, or external service the application uses.
 
-## Key Concepts
+Clean Architecture helps achieve this separation. It organizes software around business rules and ensures that external technologies can change without forcing major changes to the core application.
 
-- Understand the core idea behind clean architecture.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is Clean Architecture?
+
+Clean Architecture is a software design approach that separates business logic from external technologies.
+
+The central idea is simple: your application's most important business rules should not depend on databases, HTTP frameworks, user interfaces, or external services.
+
+For example, consider an e-commerce application.
+
+Its business logic might include:
+
+- Calculating order totals.
+- Checking whether an order is valid.
+- Applying discount rules.
+- Determining whether an order can be cancelled.
+
+These rules should work regardless of whether the application uses PostgreSQL, MongoDB, or an in-memory database.
+
+Clean Architecture organizes an application into layers with different responsibilities.
+
+A simplified representation looks like this:
+
+```text
+Frameworks and Drivers
+HTTP, Database, External APIs
+|
+v
+Interface Adapters
+Handlers, Controllers, Repositories
+|
+v
+Use Cases
+Application Business Logic
+|
+v
+Entities / Domain
+Core Business Rules
+```
+
+The inner layers contain the most important application logic.
+
+The outer layers contain implementation details and infrastructure.
+
+The defining principle is that dependencies point inward.
+
+---
+
+## 2. Understanding the Dependency Rule
+
+The dependency rule is the foundation of Clean Architecture.
+
+It states that source code dependencies should point toward the inner layers, never toward the outer layers.
+
+For example:
+
+- HTTP handlers can depend on application use cases.
+- Use cases can depend on domain entities.
+- Database implementations can depend on interfaces defined by the application.
+- Domain entities should not depend on HTTP frameworks or database drivers.
+
+Consider this dependency structure:
+
+```text
+HTTP Handler
+|
+v
+Create Order Use Case
+|
+v
+Order Entity
+
+Postgres Repository
+|
+v
+Repository Interface
+defined by the application
+```
+
+The database implementation knows how to satisfy the application's repository contract.
+
+However, the application does not need to know that PostgreSQL exists.
+
+### Why does this matter?
+
+Imagine replacing PostgreSQL with another database.
+
+If your business logic directly contains database-specific operations, changing the database can require modifying many application components.
+
+With Clean Architecture, you can replace the database adapter while keeping the domain and use case logic unchanged.
+
+The same principle applies to HTTP frameworks, payment providers, email services, and other infrastructure.
+
+**Important:** Dependency direction refers to code dependencies and imports, not the direction in which data travels during execution.
+
+A request may travel from an HTTP handler to a use case and then to a repository implementation. However, the use case depends on an interface rather than the concrete database implementation.
+
+---
+
+## 3. Understanding Entities and the Domain Layer
+
+The domain layer contains the core business concepts and rules of your application.
+
+These concepts are often represented through entities and value objects.
+
+An entity represents something important to the business, usually with an identity.
+
+For example, an e-commerce application might contain:
+
+- User.
+- Product.
+- Order.
+- Payment.
+- Inventory.
+
+A product could contain its identity, name, and price.
+
+**File: internal/domain/product.go**
+
+```go
+package domain
+
+import "errors"
+
+type Product struct {
+ID string
+Name string
+Price int64
+}
+
+func NewProduct(id, name string, price int64) (Product, error) {
+if id == "" {
+return Product{}, errors.New("product ID is required")
+}
+
+if name == "" {
+return Product{}, errors.New("product name is required")
+}
+
+if price <= 0 {
+return Product{}, errors.New("price must be positive")
+}
+
+return Product{
+ID: id,
+Name: name,
+Price: price,
+}, nil
+}
+```
+
+The constructor protects the domain from invalid product data.
+
+Notice that the domain package does not import `net/http`, `database/sql`, or any external package.
+
+It only contains business-related information and rules.
+
+### Entities vs Value Objects
+
+An entity has an identity that distinguishes it from other instances.
+
+For example, two products may have the same name and price but different IDs.
+
+A value object represents a value defined by its attributes rather than a unique identity.
+
+For example, a money value might contain an amount and currency. Two money values with identical attributes can be considered equivalent.
+
+You do not need to create separate entity and value-object types for every application concept. Introduce them when they make business rules clearer.
+
+---
+
+## 4. Understanding Use Cases
+
+The use case layer describes what the application does.
+
+A use case represents a specific application operation or workflow.
+
+Examples include:
+
+- Register a user.
+- Create an order.
+- Cancel an order.
+- Transfer money.
+- Update product information.
+
+Use cases coordinate domain entities and external dependencies to complete an operation.
+
+For example, creating an order might require:
+
+1. Receiving the requested product ID and quantity.
+2. Retrieving the product.
+3. Validating the quantity.
+4. Calculating the total.
+5. Saving the order.
+6. Returning the created order.
+
+The use case should not know whether the request originated from an HTTP API, a command-line program, or a background worker.
+
+It should also avoid directly executing database queries.
+
+### A simple use case
+
+**File: internal/usecase/create_order.go**
+
+```go
+package usecase
+
+import (
+"errors"
+
+"example.com/shop/internal/domain"
+)
+
+type ProductReader interface {
+GetProduct(id string) (domain.Product, error)
+}
+
+type OrderRepository interface {
+Save(order domain.Order) error
+}
+
+type CreateOrderInput struct {
+ProductID string
+Quantity int
+}
+
+type CreateOrder struct {
+products ProductReader
+orders OrderRepository
+}
+
+func NewCreateOrder(
+products ProductReader,
+orders OrderRepository,
+) *CreateOrder {
+return &CreateOrder{
+products: products,
+orders: orders,
+}
+}
+
+func (uc *CreateOrder) Execute(input CreateOrderInput) (domain.Order, error) {
+if input.Quantity <= 0 {
+return domain.Order{}, errors.New("quantity must be positive")
+}
+
+product, err := uc.products.GetProduct(input.ProductID)
+if err != nil {
+return domain.Order{}, err
+}
+
+order := domain.Order{
+ProductID: product.ID,
+Quantity: input.Quantity,
+Total: product.Price * int64(input.Quantity),
+}
+
+if err := uc.orders.Save(order); err != nil {
+return domain.Order{}, err
+}
+
+return order, nil
+}
+```
+
+This example introduces interfaces for the external operations required by the use case.
+
+The use case depends on the behavior it needs rather than concrete database implementations.
+
+---
+
+## 5. Understanding Interface Adapters
+
+Interface adapters connect external communication mechanisms to the application's inner layers.
+
+They translate data between external formats and application-specific structures.
+
+Common interface adapters include:
+
+- HTTP handlers.
+- Controllers.
+- Database repositories.
+- Request and response mappers.
+- External API adapters.
+
+For example, an HTTP client sends JSON containing a product ID and quantity.
+
+The handler converts that JSON into a `CreateOrderInput` and calls the use case.
+
+The use case returns a domain order, and the handler converts it into an HTTP response.
+
+### Example HTTP handler
+
+**File: internal/handler/order.go**
+
+```go
+package handler
+
+import (
+"encoding/json"
+"net/http"
+
+"example.com/shop/internal/usecase"
+)
+
+type OrderHandler struct {
+createOrder *usecase.CreateOrder
+}
+
+func NewOrderHandler(uc *usecase.CreateOrder) *OrderHandler {
+return &OrderHandler{
+createOrder: uc,
+}
+}
+
+func (h *OrderHandler) Create(w http.ResponseWriter, r *http.Request) {
+var input usecase.CreateOrderInput
+
+if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+http.Error(w, "invalid request", http.StatusBadRequest)
+return
+}
+
+order, err := h.createOrder.Execute(input)
+if err != nil {
+http.Error(w, err.Error(), http.StatusBadRequest)
+return
+}
+
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(http.StatusCreated)
+
+json.NewEncoder(w).Encode(order)
+}
+```
+
+The handler knows about HTTP and JSON, but it does not implement order business rules.
+
+This makes it possible to introduce another adapter, such as a command-line interface, without changing the use case.
+
+---
+
+## 6. Understanding Frameworks and Drivers
+
+The outermost layer contains infrastructure and technologies used by the application.
+
+These are implementation details rather than business rules.
+
+Examples include:
+
+- PostgreSQL and MySQL.
+- HTTP servers and routers.
+- Redis.
+- External payment APIs.
+- Email providers.
+- File storage systems.
+- Message brokers.
+
+In a Go backend, this layer commonly contains database connections, repository implementations, server initialization, and external service clients.
+
+For example, a PostgreSQL repository implements an interface required by the application.
+
+**File: internal/adapter/postgres/order.go**
+
+```go
+package postgres
+
+import (
+"database/sql"
+
+"example.com/shop/internal/domain"
+)
+
+type OrderRepository struct {
+db *sql.DB
+}
+
+func NewOrderRepository(db *sql.DB) *OrderRepository {
+return &OrderRepository{
+db: db,
+}
+}
+
+func (r *OrderRepository) Save(order domain.Order) error {
+_, err := r.db.Exec(
+`INSERT INTO orders (product_id, quantity, total)
+VALUES ($1, $2, $3)`,
+order.ProductID,
+order.Quantity,
+order.Total,
+)
+
+return err
+}
+```
+
+The repository knows about SQL and the database.
+
+The use case does not.
+
+This is the separation Clean Architecture tries to achieve.
+
+---
+
+## 7. Understanding Ports and Adapters
+
+Ports and adapters are closely related to Clean Architecture.
+
+A port describes how the application communicates with something outside its core.
+
+An adapter provides a concrete implementation of that communication.
+
+### Ports
+
+Ports are usually represented by interfaces.
+
+For example, an order use case may need two capabilities:
+
+- Retrieve product information.
+- Save an order.
+
+These capabilities can be expressed as interfaces:
+
+```go
+type ProductReader interface {
+GetProduct(id string) (domain.Product, error)
+}
+
+type OrderRepository interface {
+Save(order domain.Order) error
+}
+```
+
+These interfaces describe what the application needs.
+
+They do not describe how those operations are implemented.
+
+### Adapters
+
+Adapters implement the required behavior.
+
+For example:
+
+```text
+ProductReader
+|
+| implemented by
+v
+PostgresProductRepository
+
+OrderRepository
+|
+| implemented by
+v
+PostgresOrderRepository
+```
+
+You could also create an in-memory repository for testing.
+
+Both implementations satisfy the same interface.
+
+### Primary and secondary adapters
+
+Ports and adapters are sometimes explained using two categories.
+
+**Primary adapters** initiate application operations.
+
+Examples:
+
+- HTTP handlers.
+- CLI commands.
+- Message consumers.
+
+**Secondary adapters** provide capabilities required by the application.
+
+Examples:
+
+- Database repositories.
+- Email clients.
+- Payment gateway clients.
+
+The distinction helps explain how external systems interact with application logic.
+
+However, you do not need to create separate directories for primary and secondary adapters in every project.
+
+---
+
+## 8. A Practical Go Project Structure
+
+Clean Architecture is a set of dependency principles, not a mandatory folder structure.
+
+For a medium-sized Go backend, a practical structure might look like this:
+
+```text
+shop-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── domain/
+│ │ ├── product.go
+│ │ └── order.go
+│ ├── usecase/
+│ │ └── create_order.go
+│ ├── handler/
+│ │ └── order.go
+│ └── adapter/
+│ ├── memory/
+│ │ └── repository.go
+│ └── postgres/
+│ └── order.go
+├── go.mod
+└── README.md
+```
+
+Each directory has a clear responsibility.
+
+- `domain/`: Contains core business types and rules.
+- `usecase/`: Contains application workflows.
+- `handler/`: Converts HTTP requests into application operations.
+- `adapter/`: Implements external dependencies.
+- `cmd/api/`: Initializes dependencies and starts the application.
+
+You can also organize by feature when an application has several independent business capabilities.
+
+For example, `internal/order/` could contain its own domain, use cases, handlers, and adapters.
+
+The best structure is the one that keeps dependencies clear without creating unnecessary complexity.
+
+---
+
+## 9. Complete Example: Clean Architecture in Go
+
+Now build a small application that creates orders using Clean Architecture principles.
+
+The application will contain:
+
+- A domain package for order information.
+- A use case for creating orders.
+- An in-memory adapter for storing orders.
+- An HTTP handler for receiving requests.
+- A composition root for connecting everything.
+
+The example uses only Go's standard library.
+
+### Project structure
+
+```text
+clean-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── domain/
+│ │ └── order.go
+│ ├── usecase/
+│ │ └── create_order.go
+│ ├── adapter/
+│ │ └── memory/
+│ │ └── order.go
+│ └── handler/
+│ └── order.go
+└── go.mod
+```
+
+Initialize the project:
+
+```bash
+mkdir clean-api
+cd clean-api
+
+go mod init example.com/clean-api
+
+mkdir -p cmd/api
+mkdir -p internal/domain
+mkdir -p internal/usecase
+mkdir -p internal/adapter/memory
+mkdir -p internal/handler
+```
+
+### Step 1: Create the domain entity
+
+The domain package defines what an order represents and protects its basic business invariants.
+
+**File: internal/domain/order.go**
+
+```go
+package domain
+
+import "errors"
+
+type Order struct {
+Product string `json:"product"`
+Quantity int `json:"quantity"`
+Total int64 `json:"total"`
+}
+
+func NewOrder(product string, quantity int, price int64) (Order, error) {
+if product == "" {
+return Order{}, errors.New("product is required")
+}
+
+if quantity <= 0 {
+return Order{}, errors.New("quantity must be positive")
+}
+
+if price <= 0 {
+return Order{}, errors.New("price must be positive")
+}
+
+return Order{
+Product: product,
+Quantity: quantity,
+Total: price * int64(quantity),
+}, nil
+}
+```
+
+The domain entity does not know anything about HTTP or database operations.
+
+Its job is to represent valid business information.
+
+### Step 2: Create the use case
+
+The use case coordinates the order creation process.
+
+**File: internal/usecase/create_order.go**
+
+```go
+package usecase
+
+import (
+"errors"
+
+"example.com/clean-api/internal/domain"
+)
+
+type OrderRepository interface {
+Save(order domain.Order) error
+}
+
+type CreateOrderInput struct {
+Product string
+Quantity int
+Price int64
+}
+
+type CreateOrder struct {
+repository OrderRepository
+}
+
+func NewCreateOrder(repository OrderRepository) *CreateOrder {
+return &CreateOrder{
+repository: repository,
+}
+}
+
+func (uc *CreateOrder) Execute(input CreateOrderInput) (domain.Order, error) {
+order, err := domain.NewOrder(
+input.Product,
+input.Quantity,
+input.Price,
+)
+if err != nil {
+return domain.Order{}, err
+}
+
+if err := uc.repository.Save(order); err != nil {
+return domain.Order{}, err
+}
+
+return order, nil
+}
+```
+
+The use case depends on the repository interface.
+
+It does not know whether orders are saved in memory, PostgreSQL, or another storage system.
+
+### Step 3: Create the repository adapter
+
+The in-memory repository implements the interface required by the use case.
+
+**File: internal/adapter/memory/order.go**
+
+```go
+package memory
+
+import (
+"sync"
+
+"example.com/clean-api/internal/domain"
+)
+
+type OrderRepository struct {
+mu sync.Mutex
+orders []domain.Order
+}
+
+func NewOrderRepository() *OrderRepository {
+return &OrderRepository{
+orders: make([]domain.Order, 0),
+}
+}
+
+func (r *OrderRepository) Save(order domain.Order) error {
+r.mu.Lock()
+defer r.mu.Unlock()
+
+r.orders = append(r.orders, order)
+
+return nil
+}
+```
+
+The mutex protects the in-memory slice from concurrent access.
+
+The repository implementation is an infrastructure detail. Replacing it should not require changing the domain or use case.
+
+### Step 4: Create the HTTP handler
+
+The handler converts incoming JSON into a use case input and returns the result.
+
+**File: internal/handler/order.go**
+
+```go
+package handler
+
+import (
+"encoding/json"
+"net/http"
+
+"example.com/clean-api/internal/usecase"
+)
+
+type OrderHandler struct {
+createOrder *usecase.CreateOrder
+}
+
+func NewOrderHandler(uc *usecase.CreateOrder) *OrderHandler {
+return &OrderHandler{
+createOrder: uc,
+}
+}
+
+type createOrderRequest struct {
+Product string `json:"product"`
+Quantity int `json:"quantity"`
+Price int64 `json:"price"`
+}
+
+func (h *OrderHandler) Create(w http.ResponseWriter, r *http.Request) {
+var request createOrderRequest
+
+if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+http.Error(w, "invalid JSON", http.StatusBadRequest)
+return
+}
+
+input := usecase.CreateOrderInput{
+Product: request.Product,
+Quantity: request.Quantity,
+Price: request.Price,
+}
+
+order, err := h.createOrder.Execute(input)
+if err != nil {
+http.Error(w, err.Error(), http.StatusBadRequest)
+return
+}
+
+w.Header().Set("Content-Type", "application/json")
+w.WriteHeader(http.StatusCreated)
+
+json.NewEncoder(w).Encode(order)
+}
+```
+
+The handler knows about JSON and HTTP status codes.
+
+It does not calculate order totals or store data directly.
+
+### Step 5: Connect the application
+
+The composition root creates the dependencies and connects the layers.
+
+**File: cmd/api/main.go**
 
 ```go
 package main
 
-import "fmt"
+import (
+"log"
+"net/http"
+
+"example.com/clean-api/internal/adapter/memory"
+"example.com/clean-api/internal/handler"
+"example.com/clean-api/internal/usecase"
+)
 
 func main() {
-	fmt.Println("Hello from Clean Architecture")
+repository := memory.NewOrderRepository()
+
+createOrder := usecase.NewCreateOrder(repository)
+
+orderHandler := handler.NewOrderHandler(createOrder)
+
+mux := http.NewServeMux()
+
+mux.HandleFunc("POST /orders", orderHandler.Create)
+
+log.Println("Server running on :8080")
+
+if err := http.ListenAndServe(":8080", mux); err != nil {
+log.Fatal(err)
+}
 }
 ```
 
-## Next Steps
+Notice that `main.go` is responsible for connecting implementations.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying clean architecture to a small project.
+The use case does not construct its own repository, and the handler does not construct its own service.
+
+### Step 6: Run the application
+
+From the project root:
+
+```bash
+go run ./cmd/api
+```
+
+Expected terminal output:
+
+```text
+Server running on :8080
+```
+
+Open another terminal and send a request:
+
+```bash
+curl -X POST http://localhost:8080/orders \
+-H "Content-Type: application/json" \
+-d '{"product":"Laptop","quantity":2,"price":75000}'
+```
+
+Expected output:
+
+```json
+{
+"product": "Laptop",
+"quantity": 2,
+"total": 150000
+}
+```
+
+Try an invalid request:
+
+```bash
+curl -i -X POST http://localhost:8080/orders \
+-H "Content-Type: application/json" \
+-d '{"product":"Laptop","quantity":0,"price":75000}'
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+
+quantity must be positive
+```
+
+This application demonstrates the separation between domain rules, application workflows, external adapters, and HTTP communication.
+
+---
+
+## 10. Testing Benefits of Clean Architecture
+
+One of the biggest benefits of Clean Architecture is that application logic can be tested without starting a database or HTTP server.
+
+Because the use case depends on an interface, you can provide a simple fake implementation during testing.
+
+For example, test order creation using an in-memory test repository.
+
+**File: internal/usecase/create_order_test.go**
+
+```go
+package usecase
+
+import (
+"testing"
+
+"example.com/clean-api/internal/domain"
+)
+
+type fakeOrderRepository struct {
+saved domain.Order
+}
+
+func (f *fakeOrderRepository) Save(order domain.Order) error {
+f.saved = order
+return nil
+}
+
+func TestCreateOrder(t *testing.T) {
+repository := &fakeOrderRepository{}
+
+useCase := NewCreateOrder(repository)
+
+result, err := useCase.Execute(CreateOrderInput{
+Product: "Laptop",
+Quantity: 2,
+Price: 75000,
+})
+
+if err != nil {
+t.Fatal(err)
+}
+
+if result.Total != 150000 {
+t.Fatalf("expected total 150000, got %d", result.Total)
+}
+
+if repository.saved.Product != "Laptop" {
+t.Fatalf("expected Laptop, got %s", repository.saved.Product)
+}
+}
+```
+
+Run the test:
+
+```bash
+go test ./...
+```
+
+Expected output:
+
+```text
+? example.com/clean-api/cmd/api [no test files]
+? example.com/clean-api/internal/adapter/memory [no test files]
+? example.com/clean-api/internal/domain [no test files]
+? example.com/clean-api/internal/handler [no test files]
+ok example.com/clean-api/internal/usecase
+```
+
+The important point is that the test does not need PostgreSQL, an HTTP server, or any external dependency.
+
+You can test the use case directly using a fake repository.
+
+### What should you test?
+
+Different layers require different testing approaches.
+
+- **Domain tests:** Verify business rules and valid or invalid domain objects.
+- **Use case tests:** Verify application workflows using fake dependencies.
+- **Adapter tests:** Verify database queries and external integrations.
+- **Handler tests:** Verify HTTP requests, responses, and status codes.
+
+Go's standard library provides the `testing` and `net/http/httptest` packages for these tasks.
+
+---
+
+## 11. When Clean Architecture Is Overkill
+
+Clean Architecture provides useful boundaries, but it also introduces additional concepts and code.
+
+A small application may not benefit from having separate packages, interfaces, adapters, and use case types for every operation.
+
+For example, a simple API with one endpoint that returns a health status probably does not need:
+
+- Separate domain entities.
+- Multiple repository interfaces.
+- Dedicated use case packages.
+- Several adapter implementations.
+- Complex dependency injection.
+
+A simple HTTP handler may be enough.
+
+### When should you use it?
+
+Clean Architecture becomes more useful when:
+
+- Business rules are complex.
+- Multiple external systems are involved.
+- The application has several business workflows.
+- Database or infrastructure implementations may change.
+- Independent testing is important.
+- Multiple interfaces access the same business operations.
+- The application is expected to grow significantly.
+
+### When should you keep things simple?
+
+Avoid introducing the full architecture when:
+
+- The application has very little business logic.
+- There is only one simple data operation.
+- Additional abstractions do not improve testing or maintainability.
+- Developers spend more time maintaining architecture than implementing functionality.
+
+You can adopt the dependency rule without implementing every architectural concept.
+
+For many Go backends, a domain package, a small use case layer, and a few infrastructure interfaces provide enough separation.
+
+---
+
+## 12. Common Mistakes
+
+### 1. Allowing Domain Logic to Depend on Frameworks
+
+Importing HTTP frameworks, database drivers, or external services into the domain package creates unnecessary coupling.
+
+**Solution:** Keep domain entities independent of infrastructure and external technologies.
+
+### 2. Putting All Business Logic Inside HTTP Handlers
+
+Handlers that calculate prices, validate complex rules, and execute database operations become difficult to test and reuse.
+
+**Solution:** Move application workflows into use cases and business rules into the domain.
+
+### 3. Making Use Cases Depend on Concrete Repositories
+
+If a use case directly depends on a PostgreSQL repository, replacing the database becomes more difficult.
+
+**Solution:** Define a small interface for the required behavior and inject its implementation.
+
+### 4. Creating Interfaces for Everything
+
+An interface for every struct or function increases complexity without necessarily improving flexibility.
+
+**Solution:** Create interfaces when they establish a meaningful dependency boundary or provide a real testing benefit.
+
+### 5. Confusing Dependency Direction with Request Flow
+
+Developers sometimes assume that because HTTP requests travel toward the database, the use case must import the database package.
+
+**Solution:** Separate runtime execution flow from source-code dependencies. Use cases should depend on abstractions rather than infrastructure implementations.
+
+### 6. Creating Too Many Architectural Layers
+
+Adding separate packages for every small operation can make simple code unnecessarily difficult to navigate.
+
+**Solution:** Introduce only the boundaries needed to keep responsibilities and dependencies clear.
+
+### 7. Exposing Database Models Directly to the Domain
+
+Using database-specific models throughout the application makes the domain dependent on persistence details.
+
+**Solution:** Keep domain types independent and map database records to domain objects inside repository adapters when necessary.
+
+### 8. Putting Application Initialization Inside Use Cases
+
+If use cases create database connections or initialize HTTP servers, they become responsible for infrastructure setup.
+
+**Solution:** Keep dependency construction inside `main.go` or dedicated initialization components.
+
+---
+
+## 13. Practice Exercises
+
+Use these exercises to understand how Clean Architecture works in real Go applications.
+
+### Exercise 1: Build a User Registration Use Case
+
+Create a small user registration application.
+
+Requirements:
+
+- Create a user domain entity.
+- Validate that the username is not empty.
+- Define a user repository interface.
+- Create a registration use case.
+- Implement an in-memory repository.
+- Test registration without using a database.
+
+Expected behavior:
+
+```text
+Username: siam
+Registration successful
+```
+
+Also test that an empty username is rejected.
+
+### Exercise 2: Add a Payment Adapter
+
+Extend a simple order application with payment processing.
+
+Requirements:
+
+- Define a `PaymentProcessor` interface.
+- Create a payment use case or extend an existing order use case.
+- Implement a fake payment adapter.
+- Keep payment infrastructure outside the domain package.
+- Inject the payment implementation through a constructor.
+
+Your application should be able to use a different payment implementation without modifying its core business rules.
+
+### Exercise 3: Design a Clean Architecture Project
+
+Design a Go backend for a task management application.
+
+Requirements:
+
+- Create domain entities for users and tasks.
+- Define use cases for creating, updating, and completing tasks.
+- Define repository interfaces.
+- Design HTTP handlers.
+- Create a database adapter directory.
+- Explain the dependency direction between the packages.
+
+Do not implement the entire application. Focus on identifying responsibilities and dependencies.
+
+### Solutions
+
+Try completing the exercises before reviewing these solutions.
+
+#### Solution 1: User Registration Use Case
+
+**File: internal/domain/user.go**
+
+```go
+package domain
+
+import "errors"
+
+type User struct {
+Username string
+}
+
+func NewUser(username string) (User, error) {
+if username == "" {
+return User{}, errors.New("username is required")
+}
+
+return User{
+Username: username,
+}, nil
+}
+```
+
+**File: internal/usecase/register_user.go**
+
+```go
+package usecase
+
+import "example.com/user-api/internal/domain"
+
+type UserRepository interface {
+Save(user domain.User) error
+}
+
+type RegisterUser struct {
+repository UserRepository
+}
+
+func NewRegisterUser(repository UserRepository) *RegisterUser {
+return &RegisterUser{
+repository: repository,
+}
+}
+
+func (uc *RegisterUser) Execute(username string) error {
+user, err := domain.NewUser(username)
+if err != nil {
+return err
+}
+
+return uc.repository.Save(user)
+}
+```
+
+**File: internal/adapter/memory/user.go**
+
+```go
+package memory
+
+import "example.com/user-api/internal/domain"
+
+type UserRepository struct {
+users []domain.User
+}
+
+func NewUserRepository() *UserRepository {
+return &UserRepository{}
+}
+
+func (r *UserRepository) Save(user domain.User) error {
+r.users = append(r.users, user)
+return nil
+}
+```
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+
+"example.com/user-api/internal/adapter/memory"
+"example.com/user-api/internal/usecase"
+)
+
+func main() {
+repository := memory.NewUserRepository()
+
+registerUser := usecase.NewRegisterUser(repository)
+
+if err := registerUser.Execute("siam"); err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Username: siam")
+fmt.Println("Registration successful")
+}
+```
+
+Run:
+
+```bash
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Username: siam
+Registration successful
+```
+
+The use case can be tested independently by injecting a fake repository.
+
+#### Solution 2: Add a Payment Adapter
+
+Define the payment behavior as an application interface.
+
+**File: internal/usecase/payment.go**
+
+```go
+package usecase
+
+type PaymentProcessor interface {
+Pay(amount int64) error
+}
+
+type ProcessPayment struct {
+processor PaymentProcessor
+}
+
+func NewProcessPayment(processor PaymentProcessor) *ProcessPayment {
+return &ProcessPayment{
+processor: processor,
+}
+}
+
+func (uc *ProcessPayment) Execute(amount int64) error {
+if amount <= 0 {
+return ErrInvalidAmount
+}
+
+return uc.processor.Pay(amount)
+}
+```
+
+Define the validation error:
+
+**File: internal/usecase/errors.go**
+
+```go
+package usecase
+
+import "errors"
+
+var ErrInvalidAmount = errors.New("amount must be positive")
+```
+
+Implement a fake payment adapter.
+
+**File: internal/adapter/memory/payment.go**
+
+```go
+package memory
+
+type PaymentAdapter struct {
+PaidAmount int64
+}
+
+func (p *PaymentAdapter) Pay(amount int64) error {
+p.PaidAmount = amount
+return nil
+}
+```
+
+Connect the components:
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+
+"example.com/payment-api/internal/adapter/memory"
+"example.com/payment-api/internal/usecase"
+)
+
+func main() {
+adapter := &memory.PaymentAdapter{}
+
+payment := usecase.NewProcessPayment(adapter)
+
+if err := payment.Execute(5000); err != nil {
+log.Fatal(err)
+}
+
+fmt.Println("Payment successful")
+fmt.Println("Amount:", adapter.PaidAmount)
+}
+```
+
+Run:
+
+```bash
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Payment successful
+Amount: 5000
+```
+
+A real payment provider can later replace the fake adapter while preserving the same application interface.
+
+#### Solution 3: Task Management Architecture
+
+One possible project structure:
+
+```text
+task-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── domain/
+│ │ ├── user.go
+│ │ └── task.go
+│ ├── usecase/
+│ │ ├── create_task.go
+│ │ ├── update_task.go
+│ │ └── complete_task.go
+│ ├── handler/
+│ │ └── task.go
+│ └── adapter/
+│ └── postgres/
+│ ├── user.go
+│ └── task.go
+└── go.mod
+```
+
+Responsibilities:
+
+- Domain contains user and task business entities.
+- Use cases coordinate task creation, updating, and completion.
+- Handlers receive HTTP requests and return responses.
+- PostgreSQL adapters implement repository interfaces.
+- `main.go` initializes the database, constructs dependencies, registers routes, and starts the server.
+
+A suitable dependency direction is:
+
+```text
+HTTP Handler
+|
+v
+Use Cases
+|
+v
+Domain
+
+PostgreSQL Adapter
+|
+v
+Interfaces defined by Use Cases
+```
+
+The domain remains independent of HTTP and PostgreSQL.
+
+This allows the application to replace its HTTP adapter or database implementation without rewriting its core business rules.
+
+---
+
+## Summary
+
+- Clean Architecture separates business logic from external technologies such as databases, HTTP frameworks, and third-party services.
+- The dependency rule requires source-code dependencies to point inward toward the application's core.
+- Entities and domain objects represent important business concepts and enforce business rules.
+- Use cases implement application workflows such as creating orders or registering users.
+- Interface adapters translate between external formats and application-specific structures.
+- Frameworks and drivers contain infrastructure implementations such as databases, HTTP servers, and external API clients.
+- Ports define the behavior required by the application, while adapters provide concrete implementations.
+- Go interfaces and constructor-based dependency injection make Clean Architecture practical without requiring external frameworks.
+- Independent use case testing becomes easier because infrastructure dependencies can be replaced with fake implementations.
+- Clean Architecture is most useful when applications have meaningful business complexity and multiple external dependencies.
+- Avoid unnecessary interfaces, excessive packages, and architectural layers that do not provide real value.

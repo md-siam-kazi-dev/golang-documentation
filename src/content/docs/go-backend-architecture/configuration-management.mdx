@@ -1,36 +1,1792 @@
 ---
 title: "Configuration Management"
-description: "Learn about configuration management in Go."
 order: 8
 section: "Go - Backend Architecture"
-slug: "configuration-management"
+description: "Learn how to manage, validate, and safely inject environment-specific configuration into Go backend applications."
 ---
 
-## Overview
+Imagine running the same restaurant in three different locations. The menu and cooking process remain the same, but each location has a different address, phone number, and supplier. You would not rewrite the entire restaurant's operating instructions for every location. Instead, you would keep the common instructions unchanged and provide each location with its own settings.
 
-Configuration Management fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Backend applications work in a similar way. Your application code should remain consistent across development, staging, and production, while settings such as database URLs, server ports, log levels, and API credentials change between environments.
 
-## Key Concepts
+Configuration management is the process of loading, organizing, validating, and providing these settings to an application. In Go, you can build a simple and reliable configuration system using the standard library.
 
-- Understand the core idea behind configuration management.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is Configuration Management?
+
+Configuration is information that controls how an application behaves without changing its source code.
+
+For example, a Go API might need the following settings:
+
+- HTTP server port.
+- Database connection URL.
+- Application environment.
+- Log level.
+- Request timeout.
+- External service credentials.
+- Whether a feature is enabled.
+
+These values should not be scattered throughout your application.
+
+Consider this example:
 
 ```go
 package main
 
-import "fmt"
+import (
+"log"
+"net/http"
+)
 
 func main() {
-	fmt.Println("Hello from Configuration Management")
+http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+w.Write([]byte("Hello"))
+})
+
+log.Fatal(http.ListenAndServe(":8080", nil))
 }
 ```
 
-## Next Steps
+The server port is hardcoded as `8080`. This is acceptable for a quick demonstration, but it becomes inconvenient when different environments require different ports.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying configuration management to a small project.
+A better approach is to make the port configurable.
+
+```go
+package main
+
+import (
+"log"
+"net/http"
+"os"
+)
+
+func main() {
+port := os.Getenv("PORT")
+
+if port == "" {
+port = "8080"
+}
+
+http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+w.Write([]byte("Hello"))
+})
+
+log.Fatal(http.ListenAndServe(":"+port, nil))
+}
+```
+
+Now the application can use a different port without modifying its source code.
+
+Configuration management becomes especially important when an application has:
+
+- Multiple deployment environments.
+- Database and external service connections.
+- Authentication secrets.
+- Background workers.
+- Multiple application modules.
+- Automated deployment pipelines.
+
+The goal is to separate application behavior from environment-specific settings.
+
+## 2. Environment Variables in Go
+
+Environment variables are values provided to a process by its operating system or deployment environment.
+
+They are commonly used for backend configuration because they allow deployment platforms to provide different settings without modifying application code.
+
+For example:
+
+```bash
+PORT=8080
+APP_ENV=development
+LOG_LEVEL=debug
+DATABASE_URL=postgres://localhost:5432/myapp
+```
+
+Go provides environment variable functions through the `os` package.
+
+### 2.1 Reading Variables with os.Getenv
+
+The simplest way to read an environment variable is `os.Getenv`.
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func main() {
+port := os.Getenv("PORT")
+
+fmt.Println("Port:", port)
+}
+```
+
+Run:
+
+```bash
+PORT=8080 go run main.go
+```
+
+Expected output:
+
+```text
+Port: 8080
+```
+
+If the environment variable does not exist, `os.Getenv` returns an empty string.
+
+```go
+port := os.Getenv("PORT")
+
+if port == "" {
+fmt.Println("PORT is not configured")
+}
+```
+
+However, an empty string does not tell you whether the variable was missing or explicitly set to an empty value.
+
+That distinction matters when an empty value is valid or when you need to report missing configuration accurately.
+
+### 2.2 Reading Variables with os.LookupEnv
+
+Use `os.LookupEnv` when you need to know whether an environment variable exists.
+
+It returns two values:
+
+- The variable's value.
+- A boolean indicating whether the variable exists.
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+)
+
+func main() {
+value, exists := os.LookupEnv("APP_ENV")
+
+if !exists {
+fmt.Println("APP_ENV does not exist")
+return
+}
+
+fmt.Println("Environment:", value)
+}
+```
+
+Run:
+
+```bash
+APP_ENV=development go run main.go
+```
+
+Expected output:
+
+```text
+Environment: development
+```
+
+Compare the two functions:
+
+| Function | Behavior |
+|---|---|
+| `os.Getenv` | Returns the value or an empty string |
+| `os.LookupEnv` | Returns the value and whether the variable exists |
+
+For configuration systems, `LookupEnv` is often more useful because it allows you to distinguish missing variables from explicitly empty values.
+
+### 2.3 Setting Environment Variables
+
+You can set environment variables directly in your terminal.
+
+Linux and macOS:
+
+```bash
+export PORT=8080
+export APP_ENV=development
+
+go run main.go
+```
+
+You can also provide variables for a single command:
+
+```bash
+PORT=8080 APP_ENV=development go run main.go
+```
+
+For a Windows PowerShell terminal:
+
+```powershell
+$env:PORT = "8080"
+$env:APP_ENV = "development"
+
+go run main.go
+```
+
+The application reads these values when it runs.
+
+Changing an environment variable in a terminal does not automatically update the environment of an already-running process.
+
+---
+
+## 3. Creating a Typed Config Struct
+
+Reading environment variables directly throughout an application creates unnecessary dependencies on the operating system.
+
+For example, imagine that your HTTP handler reads the database URL directly:
+
+```go
+func handleRequest(w http.ResponseWriter, r *http.Request) {
+databaseURL := os.Getenv("DATABASE_URL")
+
+// Use databaseURL
+}
+```
+
+A service might read another variable, while a repository reads a third. Configuration becomes scattered and difficult to test.
+
+Instead, load configuration once and store it in a typed struct.
+
+A struct gives your application a single place to access its settings.
+
+### 3.1 Define the Config Struct
+
+Create a project:
+
+```bash
+mkdir configuration-demo
+cd configuration-demo
+
+go mod init example.com/configuration-demo
+```
+
+Create `internal/config/config.go`:
+
+```go
+package config
+
+type Config struct {
+AppEnv string
+Port string
+DatabaseURL string
+LogLevel string
+}
+```
+
+This struct represents the configuration required by the application.
+
+Each field has a specific purpose:
+
+| Field | Purpose |
+|---|---|
+| `AppEnv` | Identifies the running environment |
+| `Port` | Controls the HTTP server port |
+| `DatabaseURL` | Provides the database connection string |
+| `LogLevel` | Controls logging verbosity |
+
+The configuration package owns the process of loading and validating these values.
+
+Other packages should receive the completed configuration rather than independently reading environment variables.
+
+### 3.2 Load Configuration
+
+Create `internal/config/load.go`:
+
+```go
+package config
+
+import (
+"fmt"
+"os"
+)
+
+func Load() (Config, error) {
+cfg := Config{
+AppEnv: getEnv("APP_ENV", "development"),
+Port: getEnv("PORT", "8080"),
+DatabaseURL: os.Getenv("DATABASE_URL"),
+LogLevel: getEnv("LOG_LEVEL", "info"),
+}
+
+if cfg.DatabaseURL == "" {
+return Config{}, fmt.Errorf("DATABASE_URL is required")
+}
+
+return cfg, nil
+}
+
+func getEnv(key, fallback string) string {
+value, exists := os.LookupEnv(key)
+
+if !exists || value == "" {
+return fallback
+}
+
+return value
+}
+```
+
+The `Load` function creates a complete configuration object.
+
+It uses defaults for optional settings and checks that the database URL is present.
+
+Notice that the database URL does not have a fallback. It is required, so the application should not start without it.
+
+### 3.3 Why Use a Separate Load Function?
+
+The `Load` function provides a clear boundary between your application and the operating system.
+
+Without this boundary, multiple packages might independently call `os.Getenv`.
+
+With it, only the configuration package needs to understand how environment variables are loaded.
+
+The rest of the application works with ordinary Go values.
+
+This makes configuration easier to:
+
+- Validate before starting the application.
+- Test without launching the entire backend.
+- Pass into constructors.
+- Replace with test-specific values.
+- Extend when new settings are required.
+
+---
+
+## 4. Defaults and Configuration Validation
+
+Not every configuration value needs to be mandatory.
+
+Some settings have sensible defaults, while others must be explicitly provided.
+
+For example:
+
+| Setting | Required? | Default |
+|---|---|---|
+| `APP_ENV` | No | `development` |
+| `PORT` | No | `8080` |
+| `DATABASE_URL` | Yes | None |
+| `LOG_LEVEL` | No | `info` |
+
+A good configuration system should make these decisions explicit.
+
+### 4.1 Required Configuration
+
+A required setting must be available before the application can start.
+
+A database connection URL is a common example.
+
+```go
+databaseURL := os.Getenv("DATABASE_URL")
+
+if databaseURL == "" {
+return Config{}, fmt.Errorf("DATABASE_URL is required")
+}
+```
+
+Returning an error is better than allowing the application to start with an unusable database configuration.
+
+The caller can then stop startup and display a useful error.
+
+### 4.2 Optional Configuration with Defaults
+
+Optional settings can use fallback values.
+
+```go
+func getEnv(key, fallback string) string {
+value, exists := os.LookupEnv(key)
+
+if !exists || value == "" {
+return fallback
+}
+
+return value
+}
+```
+
+For example:
+
+```go
+port := getEnv("PORT", "8080")
+```
+
+If `PORT` is missing or empty, the application uses `8080`.
+
+Defaults should be sensible and documented. They should not silently replace important production credentials or security settings.
+
+### 4.3 Validate Numeric Configuration
+
+Environment variables are strings, even when they represent numbers.
+
+For example, a port or timeout must be converted before it can be used as a number.
+
+Use `strconv.Atoi` for integer conversion.
+
+Update `internal/config/config.go`:
+
+```go
+package config
+
+type Config struct {
+AppEnv string
+Port int
+DatabaseURL string
+LogLevel string
+}
+```
+
+Update `internal/config/load.go`:
+
+```go
+package config
+
+import (
+"fmt"
+"os"
+"strconv"
+)
+
+func Load() (Config, error) {
+portValue := getEnv("PORT", "8080")
+
+port, err := strconv.Atoi(portValue)
+if err != nil {
+return Config{}, fmt.Errorf("invalid PORT: %w", err)
+}
+
+cfg := Config{
+AppEnv: getEnv("APP_ENV", "development"),
+Port: port,
+DatabaseURL: os.Getenv("DATABASE_URL"),
+LogLevel: getEnv("LOG_LEVEL", "info"),
+}
+
+if cfg.DatabaseURL == "" {
+return Config{}, fmt.Errorf("DATABASE_URL is required")
+}
+
+if cfg.Port < 1 || cfg.Port > 65535 {
+return Config{}, fmt.Errorf("PORT must be between 1 and 65535")
+}
+
+return cfg, nil
+}
+
+func getEnv(key, fallback string) string {
+value, exists := os.LookupEnv(key)
+
+if !exists || value == "" {
+return fallback
+}
+
+return value
+}
+```
+
+Now the application rejects invalid port values.
+
+For example:
+
+```bash
+PORT=hello DATABASE_URL=postgres://localhost/myapp go run .
+```
+
+Expected output:
+
+```text
+invalid PORT: strconv.Atoi: parsing "hello": invalid syntax
+```
+
+The exact error text may vary slightly with the Go version.
+
+### 4.4 Validate Allowed Values
+
+Some configuration values should accept only a known set of options.
+
+For example, an application environment might support:
+
+- `development`
+- `staging`
+- `production`
+
+Add validation:
+
+```go
+func validateEnvironment(value string) error {
+switch value {
+case "development", "staging", "production":
+return nil
+default:
+return fmt.Errorf("invalid APP_ENV: %s", value)
+}
+}
+```
+
+Call it inside `Load`:
+
+```go
+if err := validateEnvironment(cfg.AppEnv); err != nil {
+return Config{}, err
+}
+```
+
+You can apply the same approach to log levels and other settings.
+
+Validation should happen before application components begin accepting requests.
+
+---
+
+## 5. Failing Fast During Application Startup
+
+Failing fast means detecting a critical configuration problem immediately rather than allowing the application to run in an invalid state.
+
+For example, if a production API requires a database URL, starting without one is usually pointless.
+
+The application should report the problem and stop.
+
+Create `cmd/api/main.go`:
+
+```go
+package main
+
+import (
+"log"
+
+"example.com/configuration-demo/internal/config"
+)
+
+func main() {
+cfg, err := config.Load()
+if err != nil {
+log.Fatalf("configuration error: %v", err)
+}
+
+log.Printf("Starting application on port %d", cfg.Port)
+}
+```
+
+Run without a database URL:
+
+```bash
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+configuration error: DATABASE_URL is required
+exit status 1
+```
+
+Run with the required value:
+
+```bash
+DATABASE_URL=postgres://localhost:5432/myapp go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Starting application on port 8080
+```
+
+The application uses the default port because no `PORT` variable was provided.
+
+### 5.1 Why Validate Before Dependency Initialization?
+
+Imagine initializing your database, HTTP server, and background workers before checking whether required configuration exists.
+
+If validation fails later, the application may have already allocated resources or started background processes.
+
+A cleaner startup sequence is:
+
+1. Load configuration.
+2. Validate configuration.
+3. Initialize infrastructure.
+4. Initialize repositories and services.
+5. Initialize HTTP handlers.
+6. Start the server.
+
+This keeps startup predictable and makes failures easier to diagnose.
+
+Do not hide configuration errors by silently replacing missing required values with arbitrary defaults.
+
+---
+
+## 6. Handling Secrets Securely
+
+Backend applications often need sensitive configuration values.
+
+Examples include:
+
+- Database passwords.
+- JWT signing keys.
+- API keys.
+- SMTP passwords.
+- Cloud service credentials.
+- Encryption keys.
+
+These values are called secrets because unauthorized access could compromise your application or its users.
+
+### 6.1 Never Commit Secrets
+
+Do not write real credentials directly into Go source code.
+
+Avoid this:
+
+```go
+const databaseURL = "postgres://admin:real-password@db.example.com/myapp"
+```
+
+Anyone who can access the source code may also access the credential.
+
+Instead, read the value from the environment:
+
+```go
+databaseURL := os.Getenv("DATABASE_URL")
+```
+
+Keep local environment files out of version control.
+
+A `.gitignore` file might contain:
+
+```gitignore
+.env
+.env.*
+!.env.example
+```
+
+This ignores local environment files while allowing a safe example file to be committed.
+
+### 6.2 Use an Example Environment File
+
+Create `.env.example`:
+
+```env
+APP_ENV=development
+PORT=8080
+DATABASE_URL=
+LOG_LEVEL=debug
+JWT_SECRET=
+```
+
+This file documents the variables developers need to configure.
+
+It must not contain real passwords, API keys, or signing secrets.
+
+A developer can create a private local `.env` file based on the example, but Go's standard library does not automatically load `.env` files.
+
+If you choose to use a third-party dotenv package later, clearly separate that convenience from the production secret-management strategy.
+
+### 6.3 Never Log Secrets
+
+Logging configuration values can accidentally expose credentials.
+
+Avoid:
+
+```go
+log.Printf("Database URL: %s", cfg.DatabaseURL)
+```
+
+A database URL often contains a username and password.
+
+Instead, log non-sensitive information:
+
+```go
+log.Printf(
+"Starting application in %s mode on port %d",
+cfg.AppEnv,
+cfg.Port,
+)
+```
+
+You should also avoid printing the entire configuration struct if it contains secrets.
+
+### 6.4 Use Secret Management in Production
+
+Production secrets should be provided through a secure deployment mechanism.
+
+Depending on your infrastructure, this might include:
+
+- A cloud provider's secret manager.
+- A container platform's secret facility.
+- Protected deployment environment variables.
+- A dedicated secrets-management service.
+
+Access should be restricted to the processes and people that actually need each secret.
+
+Rotate credentials when they are exposed or when your security policy requires rotation.
+
+Remember that environment variables are not automatically encrypted secret storage. They are a delivery mechanism, and their security depends on the operating system, hosting platform, deployment process, and access controls.
+
+---
+
+## 7. Configuration Files
+
+Environment variables are common for backend applications, but configuration files can also be useful.
+
+A configuration file stores settings in a structured format such as:
+
+- JSON.
+- YAML.
+- TOML.
+
+For example, a JSON configuration file might look like this:
+
+```json
+{
+"app_env": "development",
+"port": 8080,
+"log_level": "debug"
+}
+```
+
+Go's standard library includes the `encoding/json` package for reading JSON files.
+
+Example:
+
+```go
+package main
+
+import (
+"encoding/json"
+"fmt"
+"os"
+)
+
+type Config struct {
+AppEnv string `json:"app_env"`
+Port int `json:"port"`
+LogLevel string `json:"log_level"`
+}
+
+func main() {
+file, err := os.Open("config.json")
+if err != nil {
+panic(err)
+}
+defer file.Close()
+
+var cfg Config
+
+if err := json.NewDecoder(file).Decode(&cfg); err != nil {
+panic(err)
+}
+
+fmt.Println("Environment:", cfg.AppEnv)
+fmt.Println("Port:", cfg.Port)
+fmt.Println("Log level:", cfg.LogLevel)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Environment: development
+Port: 8080
+Log level: debug
+```
+
+This example demonstrates reading a JSON configuration file. A production application should also validate the decoded values and handle file permissions and errors appropriately.
+
+### 7.1 When Should You Use Configuration Files?
+
+Configuration files are useful when settings are structured, numerous, or shared across related components.
+
+For example, a local development environment might use a JSON file for:
+
+- Feature flags.
+- Development-only settings.
+- Local service endpoints.
+- Non-sensitive application preferences.
+
+Environment variables are often more convenient for deployment-specific settings and secrets.
+
+You can combine both approaches, but define clear precedence rules.
+
+A common approach is:
+
+1. Load non-sensitive defaults from a configuration file.
+2. Override deployment-specific values with environment variables.
+3. Validate the final configuration.
+4. Pass the completed configuration into the application.
+
+Never commit production secrets inside a configuration file.
+
+---
+
+## 8. Managing Development, Staging, and Production
+
+Most backend applications run in multiple environments.
+
+Each environment has a different purpose, and each may require different configuration values.
+
+### 8.1 Development
+
+Development is the environment used while building and testing features.
+
+Typical settings include:
+
+```env
+APP_ENV=development
+PORT=8080
+LOG_LEVEL=debug
+DATABASE_URL=postgres://localhost:5432/myapp_dev
+```
+
+Development often uses:
+
+- Local databases.
+- Detailed logs.
+- Test accounts.
+- Debugging tools.
+- Development-only services.
+
+Do not assume that development credentials are safe for production.
+
+### 8.2 Staging
+
+Staging is designed to behave similarly to production.
+
+It is useful for testing a release before deploying it to real users.
+
+Example:
+
+```env
+APP_ENV=staging
+PORT=8080
+LOG_LEVEL=info
+DATABASE_URL=postgres://staging-host:5432/myapp_staging
+```
+
+Staging should use separate credentials and infrastructure from production.
+
+It should not accidentally send real emails, charge real payment methods, or modify production data during tests.
+
+### 8.3 Production
+
+Production is the environment that serves real users.
+
+Example:
+
+```env
+APP_ENV=production
+PORT=8080
+LOG_LEVEL=warn
+DATABASE_URL=<SECRET_FROM_DEPLOYMENT_PLATFORM>
+```
+
+Production settings should be supplied securely by the deployment platform.
+
+Common production considerations include:
+
+- Restricting debug output.
+- Using production database credentials.
+- Enabling appropriate security controls.
+- Avoiding development-only endpoints.
+- Keeping secrets out of logs.
+- Configuring realistic timeouts.
+
+The same application binary should ideally run in all three environments. Only its external configuration should change.
+
+### 8.4 Avoid Environment-Specific Source Code
+
+Avoid maintaining separate application implementations for each environment.
+
+For example:
+
+```go
+if appEnv == "development" {
+// Start development implementation.
+} else {
+// Start production implementation.
+}
+```
+
+Some environment-dependent behavior is legitimate, but large differences can make the application difficult to maintain and test.
+
+Prefer using the same application components with different validated configuration values.
+
+---
+
+## 9. Passing Configuration Explicitly Instead of Using Globals
+
+A global configuration variable may appear convenient.
+
+For example:
+
+```go
+package config
+
+var Current Config
+```
+
+Other packages could access `config.Current` from anywhere.
+
+However, this creates hidden dependencies.
+
+A service might depend on configuration without showing that dependency in its constructor. Tests may also interfere with each other when they modify shared global state.
+
+A better approach is explicit dependency injection.
+
+### 9.1 Pass Configuration to Constructors
+
+Suppose your HTTP server needs a port and an application environment.
+
+Define the server:
+
+```go
+package server
+
+import (
+"fmt"
+"net/http"
+
+"example.com/configuration-demo/internal/config"
+)
+
+type Server struct {
+port int
+env string
+}
+
+func New(cfg config.Config) *Server {
+return &Server{
+port: cfg.Port,
+env: cfg.AppEnv,
+}
+}
+
+func (s *Server) Start() error {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+fmt.Fprintf(w, "Running in %s mode", s.env)
+})
+
+address := fmt.Sprintf(":%d", s.port)
+
+return http.ListenAndServe(address, mux)
+}
+```
+
+The server receives configuration through its constructor.
+
+It does not need to know how environment variables are loaded.
+
+### 9.2 Wire Dependencies in main
+
+Update `cmd/api/main.go`:
+
+```go
+package main
+
+import (
+"log"
+
+"example.com/configuration-demo/internal/config"
+"example.com/configuration-demo/internal/server"
+)
+
+func main() {
+cfg, err := config.Load()
+if err != nil {
+log.Fatalf("configuration error: %v", err)
+}
+
+appServer := server.New(cfg)
+
+log.Printf("Starting application on port %d", cfg.Port)
+
+if err := appServer.Start(); err != nil {
+log.Fatalf("server error: %v", err)
+}
+}
+```
+
+The `main` function acts as the composition root.
+
+It loads configuration and passes it to the components that need it.
+
+This follows the dependency injection principle: dependencies are provided from outside instead of being secretly created or retrieved by individual components.
+
+### 9.3 Pass Only What a Component Needs
+
+Passing the entire configuration struct to every package is not always ideal.
+
+For example, a logging component might only need the log level.
+
+You can define a smaller configuration type:
+
+```go
+package logger
+
+type Config struct {
+Level string
+}
+
+func New(cfg Config) *Logger {
+return &Logger{
+level: cfg.Level,
+}
+}
+```
+
+Then construct it using the main configuration:
+
+```go
+appLogger := logger.New(logger.Config{
+Level: cfg.LogLevel,
+})
+```
+
+This keeps component dependencies explicit and limited.
+
+For small applications, passing the main `Config` struct is often perfectly reasonable. As an application grows, smaller configuration types can make package boundaries clearer.
+
+---
+
+## 10. Complete Example: A Configurable Go API
+
+Now combine the concepts into a small runnable application.
+
+The example will:
+
+- Read environment variables.
+- Apply defaults.
+- Validate required configuration.
+- Validate the HTTP port.
+- Pass configuration explicitly.
+- Start an HTTP server.
+- Avoid logging secrets.
+
+### 10.1 Project Structure
+
+```text
+configuration-demo/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── config/
+│ │ └── config.go
+│ └── server/
+│ └── server.go
+├── .env.example
+├── .gitignore
+└── go.mod
+```
+
+Initialize the project:
+
+```bash
+mkdir configuration-demo
+cd configuration-demo
+
+go mod init example.com/configuration-demo
+```
+
+### 10.2 Configuration Package
+
+Create `internal/config/config.go`:
+
+```go
+package config
+
+import (
+"fmt"
+"os"
+"strconv"
+)
+
+type Config struct {
+AppEnv string
+Port int
+DatabaseURL string
+LogLevel string
+}
+
+func Load() (Config, error) {
+portValue := getEnv("PORT", "8080")
+
+port, err := strconv.Atoi(portValue)
+if err != nil {
+return Config{}, fmt.Errorf("invalid PORT: %w", err)
+}
+
+cfg := Config{
+AppEnv: getEnv("APP_ENV", "development"),
+Port: port,
+DatabaseURL: os.Getenv("DATABASE_URL"),
+LogLevel: getEnv("LOG_LEVEL", "info"),
+}
+
+if cfg.DatabaseURL == "" {
+return Config{}, fmt.Errorf("DATABASE_URL is required")
+}
+
+if cfg.Port < 1 || cfg.Port > 65535 {
+return Config{}, fmt.Errorf("PORT must be between 1 and 65535")
+}
+
+if err := validateEnvironment(cfg.AppEnv); err != nil {
+return Config{}, err
+}
+
+if err := validateLogLevel(cfg.LogLevel); err != nil {
+return Config{}, err
+}
+
+return cfg, nil
+}
+
+func getEnv(key, fallback string) string {
+value, exists := os.LookupEnv(key)
+
+if !exists || value == "" {
+return fallback
+}
+
+return value
+}
+
+func validateEnvironment(value string) error {
+switch value {
+case "development", "staging", "production":
+return nil
+default:
+return fmt.Errorf("invalid APP_ENV: %s", value)
+}
+}
+
+func validateLogLevel(value string) error {
+switch value {
+case "debug", "info", "warn", "error":
+return nil
+default:
+return fmt.Errorf("invalid LOG_LEVEL: %s", value)
+}
+}
+```
+
+This package is responsible for loading and validating application configuration.
+
+It does not start the server or initialize the database.
+
+### 10.3 HTTP Server
+
+Create `internal/server/server.go`:
+
+```go
+package server
+
+import (
+"fmt"
+"net/http"
+
+"example.com/configuration-demo/internal/config"
+)
+
+type Server struct {
+port int
+env string
+}
+
+func New(cfg config.Config) *Server {
+return &Server{
+port: cfg.Port,
+env: cfg.AppEnv,
+}
+}
+
+func (s *Server) Start() error {
+mux := http.NewServeMux()
+
+mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+fmt.Fprintf(w, "Go API is running in %s mode", s.env)
+})
+
+mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+w.WriteHeader(http.StatusOK)
+fmt.Fprintln(w, "OK")
+})
+
+address := fmt.Sprintf(":%d", s.port)
+
+return http.ListenAndServe(address, mux)
+}
+```
+
+The server only receives the configuration it needs.
+
+It does not call `os.Getenv` or know anything about configuration loading.
+
+### 10.4 Application Entry Point
+
+Create `cmd/api/main.go`:
+
+```go
+package main
+
+import (
+"log"
+
+"example.com/configuration-demo/internal/config"
+"example.com/configuration-demo/internal/server"
+)
+
+func main() {
+cfg, err := config.Load()
+if err != nil {
+log.Fatalf("configuration error: %v", err)
+}
+
+appServer := server.New(cfg)
+
+log.Printf(
+"Starting API in %s mode on port %d",
+cfg.AppEnv,
+cfg.Port,
+)
+
+if err := appServer.Start(); err != nil {
+log.Fatalf("server error: %v", err)
+}
+}
+```
+
+The entry point loads configuration, creates the server, and starts it.
+
+This is a small example of clean application startup.
+
+### 10.5 Example Environment File
+
+Create `.env.example`:
+
+```env
+APP_ENV=development
+PORT=8080
+DATABASE_URL=
+LOG_LEVEL=debug
+```
+
+Create `.gitignore`:
+
+```gitignore
+.env
+.env.*
+!.env.example
+```
+
+The example file documents the required settings without exposing real credentials.
+
+Remember that the Go application shown here reads operating-system environment variables. It does not automatically parse `.env` files.
+
+### 10.6 Run the Application
+
+Run:
+
+```bash
+DATABASE_URL=postgres://localhost:5432/myapp_dev go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Starting API in development mode on port 8080
+```
+
+Open another terminal and test the root endpoint:
+
+```bash
+curl http://localhost:8080/
+```
+
+Expected response:
+
+```text
+Go API is running in development mode
+```
+
+Test the health endpoint:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected response:
+
+```text
+OK
+```
+
+### 10.7 Run with Production Configuration
+
+You can provide different values without changing the source code:
+
+```bash
+APP_ENV=production \
+PORT=9000 \
+LOG_LEVEL=warn \
+DATABASE_URL=postgres://localhost:5432/myapp_prod \
+go run ./cmd/api
+```
+
+Expected output:
+
+```text
+Starting API in production mode on port 9000
+```
+
+The application now listens on port `9000` and identifies its environment as production.
+
+The database URL is required and validated for presence, but this example does not establish a database connection or verify that the URL points to a reachable database.
+
+That validation belongs to the database initialization layer.
+
+---
+
+## 11. Testing Configuration
+
+Configuration loading should be tested independently from the HTTP server.
+
+Go's standard library provides the `testing` package and functions for temporarily setting environment variables.
+
+Create `internal/config/config_test.go`:
+
+```go
+package config
+
+import "testing"
+
+func TestLoadWithDefaults(t *testing.T) {
+t.Setenv("APP_ENV", "")
+t.Setenv("PORT", "")
+t.Setenv("DATABASE_URL", "postgres://localhost/myapp")
+t.Setenv("LOG_LEVEL", "")
+
+cfg, err := Load()
+if err != nil {
+t.Fatalf("Load() returned an error: %v", err)
+}
+
+if cfg.AppEnv != "development" {
+t.Errorf("expected development, got %s", cfg.AppEnv)
+}
+
+if cfg.Port != 8080 {
+t.Errorf("expected port 8080, got %d", cfg.Port)
+}
+
+if cfg.LogLevel != "info" {
+t.Errorf("expected info, got %s", cfg.LogLevel)
+}
+}
+
+func TestLoadRequiresDatabaseURL(t *testing.T) {
+t.Setenv("APP_ENV", "development")
+t.Setenv("PORT", "8080")
+t.Setenv("DATABASE_URL", "")
+t.Setenv("LOG_LEVEL", "info")
+
+_, err := Load()
+if err == nil {
+t.Fatal("expected an error for missing DATABASE_URL")
+}
+}
+
+func TestLoadRejectsInvalidPort(t *testing.T) {
+t.Setenv("APP_ENV", "development")
+t.Setenv("PORT", "invalid")
+t.Setenv("DATABASE_URL", "postgres://localhost/myapp")
+t.Setenv("LOG_LEVEL", "info")
+
+_, err := Load()
+if err == nil {
+t.Fatal("expected an error for invalid PORT")
+}
+}
+
+func TestLoadRejectsInvalidEnvironment(t *testing.T) {
+t.Setenv("APP_ENV", "unknown")
+t.Setenv("PORT", "8080")
+t.Setenv("DATABASE_URL", "postgres://localhost/myapp")
+t.Setenv("LOG_LEVEL", "info")
+
+_, err := Load()
+if err == nil {
+t.Fatal("expected an error for invalid APP_ENV")
+}
+}
+```
+
+Run the tests:
+
+```bash
+go test ./...
+```
+
+Expected output:
+
+```text
+? example.com/configuration-demo/cmd/api [no test files]
+? example.com/configuration-demo/internal/server [no test files]
+ok example.com/configuration-demo/internal/config
+```
+
+The exact package output and timing may vary.
+
+### 11.1 Why Use t.Setenv?
+
+The `t.Setenv` method temporarily sets an environment variable for a test and restores its previous value when the test finishes.
+
+This helps prevent configuration tests from depending on whatever environment variables happen to exist on your computer.
+
+Tests that modify environment variables should not run in parallel with other tests that rely on the same process environment.
+
+---
+
+## 12. Common Mistakes
+
+### Mistake 1: Hardcoding Secrets in Source Code
+
+Hardcoding database passwords or API keys exposes sensitive information to anyone with access to the repository.
+
+**Better approach:** Read secrets from a secure deployment mechanism and never commit real credentials.
+
+### Mistake 2: Reading Environment Variables Everywhere
+
+Calling `os.Getenv` in handlers, services, and repositories creates hidden dependencies.
+
+It also makes testing more difficult because individual components depend directly on the process environment.
+
+**Better approach:** Load configuration once and pass the required values through constructors.
+
+### Mistake 3: Starting Without Required Configuration
+
+If the application requires a database URL but silently accepts an empty value, it may fail later in an unrelated part of the application.
+
+**Better approach:** Validate required configuration before initializing application dependencies.
+
+### Mistake 4: Using Defaults for Security-Critical Values
+
+Providing a predictable default JWT secret or database password can create serious security problems.
+
+**Better approach:** Require security-critical secrets and fail startup when they are missing.
+
+### Mistake 5: Logging the Entire Config Struct
+
+Configuration objects may contain database credentials and signing keys.
+
+Printing the entire struct can expose secrets in application logs.
+
+**Better approach:** Log only safe, explicitly selected fields.
+
+### Mistake 6: Treating Every Environment the Same
+
+Development may need detailed logs and local services, while production requires stricter operational and security settings.
+
+**Better approach:** Use validated environment-specific values while keeping the application implementation consistent.
+
+### Mistake 7: Assuming os.Getenv Detects Missing Values
+
+`os.Getenv` returns an empty string both when a variable is missing and when it exists with an empty value.
+
+**Better approach:** Use `os.LookupEnv` when the distinction matters.
+
+### Mistake 8: Forgetting to Validate Numeric Values
+
+Environment variables are strings. A value such as `PORT=hello` cannot be used as a valid port.
+
+**Better approach:** Convert values using `strconv` and validate their allowed ranges.
+
+### Mistake 9: Assuming a .env File Loads Automatically
+
+Go's standard library does not automatically read `.env` files.
+
+Creating one does not make its values available to the process.
+
+**Better approach:** Set environment variables through your shell or deployment platform, or deliberately add a dotenv library for local development.
+
+### Mistake 10: Using Global Configuration Everywhere
+
+Global configuration creates hidden dependencies and shared mutable state.
+
+**Better approach:** Pass configuration explicitly through constructors and keep each component's requirements clear.
+
+---
+
+## 13. Practice Exercises
+
+### Exercise 1: Build a Basic Configuration Loader
+
+Create a configuration package with these fields:
+
+- `AppName`
+- `Port`
+- `Environment`
+- `Debug`
+
+Requirements:
+
+- Read all values from environment variables.
+- Use `my-api` as the default application name.
+- Use `8080` as the default port.
+- Use `development` as the default environment.
+- Convert `DEBUG` into a boolean.
+- Reject invalid port values.
+
+Run your application with different environment variables and verify that the configuration changes.
+
+### Exercise 2: Add Required Secrets and Validation
+
+Extend your configuration system with:
+
+- `DATABASE_URL`
+- `JWT_SECRET`
+- `LOG_LEVEL`
+
+Requirements:
+
+- Require `DATABASE_URL`.
+- Require `JWT_SECRET`.
+- Reject an empty JWT secret.
+- Allow only `debug`, `info`, `warn`, and `error` log levels.
+- Never print secret values.
+- Return descriptive errors when configuration is invalid.
+
+Write tests for missing secrets and invalid log levels.
+
+### Exercise 3: Inject Configuration into an HTTP Server
+
+Build a small HTTP server that receives a configuration struct through its constructor.
+
+Requirements:
+
+- Load configuration in `main`.
+- Pass the HTTP port into the server.
+- Pass the application environment into the server.
+- Add a root endpoint that returns the environment.
+- Add a health endpoint.
+- Write a test for the configuration loader.
+
+Do not call `os.Getenv` from the server package.
+
+### Solutions
+
+#### Solution 1: Basic Configuration Loader
+
+Create `config.go`:
+
+```go
+package config
+
+import (
+"fmt"
+"os"
+"strconv"
+)
+
+type Config struct {
+AppName string
+Port int
+Environment string
+Debug bool
+}
+
+func Load() (Config, error) {
+portValue := getEnv("PORT", "8080")
+
+port, err := strconv.Atoi(portValue)
+if err != nil {
+return Config{}, fmt.Errorf("invalid PORT: %w", err)
+}
+
+if port < 1 || port > 65535 {
+return Config{}, fmt.Errorf("PORT must be between 1 and 65535")
+}
+
+debug, err := strconv.ParseBool(getEnv("DEBUG", "false"))
+if err != nil {
+return Config{}, fmt.Errorf("invalid DEBUG: %w", err)
+}
+
+return Config{
+AppName: getEnv("APP_NAME", "my-api"),
+Port: port,
+Environment: getEnv("APP_ENV", "development"),
+Debug: debug,
+}, nil
+}
+
+func getEnv(key, fallback string) string {
+value, exists := os.LookupEnv(key)
+
+if !exists || value == "" {
+return fallback
+}
+
+return value
+}
+```
+
+Example:
+
+```bash
+APP_NAME=cartznz-api PORT=9000 DEBUG=true go run .
+```
+
+The resulting configuration uses the application name `cartznz-api`, port `9000`, and debug mode enabled.
+
+#### Solution 2: Required Secrets and Validation
+
+Add the following fields to your configuration:
+
+```go
+type Config struct {
+DatabaseURL string
+JWTSecret string
+LogLevel string
+}
+```
+
+Validate them during loading:
+
+```go
+func validateSecrets(cfg Config) error {
+if cfg.DatabaseURL == "" {
+return fmt.Errorf("DATABASE_URL is required")
+}
+
+if cfg.JWTSecret == "" {
+return fmt.Errorf("JWT_SECRET is required")
+}
+
+switch cfg.LogLevel {
+case "debug", "info", "warn", "error":
+return nil
+default:
+return fmt.Errorf("invalid LOG_LEVEL: %s", cfg.LogLevel)
+}
+}
+```
+
+Call the validation function before returning the completed configuration:
+
+```go
+if err := validateSecrets(cfg); err != nil {
+return Config{}, err
+}
+```
+
+Do not print `cfg.JWTSecret` or `cfg.DatabaseURL` in error messages or application logs.
+
+#### Solution 3: Inject Configuration into an HTTP Server
+
+A simple server can receive only the values it needs:
+
+```go
+package server
+
+import (
+"fmt"
+"net/http"
+)
+
+type Server struct {
+port int
+env string
+}
+
+func New(port int, env string) *Server {
+return &Server{
+port: port,
+env: env,
+}
+}
+
+func (s *Server) Handler() http.Handler {
+mux := http.NewServeMux()
+
+mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+fmt.Fprintf(w, "Running in %s mode", s.env)
+})
+
+mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+w.WriteHeader(http.StatusOK)
+fmt.Fprintln(w, "OK")
+})
+
+return mux
+}
+
+func (s *Server) Start() error {
+address := fmt.Sprintf(":%d", s.port)
+
+return http.ListenAndServe(address, s.Handler())
+}
+```
+
+Wire it in `main.go`:
+
+```go
+package main
+
+import (
+"log"
+
+"example.com/configuration-demo/internal/config"
+"example.com/configuration-demo/internal/server"
+)
+
+func main() {
+cfg, err := config.Load()
+if err != nil {
+log.Fatalf("configuration error: %v", err)
+}
+
+app := server.New(cfg.Port, cfg.AppEnv)
+
+log.Printf("Starting server on port %d", cfg.Port)
+
+if err := app.Start(); err != nil {
+log.Fatalf("server error: %v", err)
+}
+}
+```
+
+The server does not know where its configuration came from. It simply receives the values it needs, making it easier to test and reuse.
+
+---
+
+## Summary
+
+Configuration management separates application behavior from environment-specific settings. It allows the same Go backend to run in development, staging, and production without changing its source code.
+
+Key concepts:
+
+- Use `os.Getenv` to read environment variables.
+- Use `os.LookupEnv` when you need to know whether a variable exists.
+- Store settings in a typed `Config` struct.
+- Provide sensible defaults for optional configuration.
+- Validate numeric values, allowed options, and required settings.
+- Fail fast when critical configuration is missing or invalid.
+- Never commit or log passwords, API keys, or other secrets.
+- Use configuration files when structured settings are useful.
+- Keep development, staging, and production configurations separate.
+- Load configuration once and pass it explicitly through constructors.
+- Avoid global configuration variables and hidden dependencies.
+- Test configuration loading independently using Go's `testing` package.
+
+A well-designed configuration system makes a backend easier to deploy, test, secure, and maintain as it grows.

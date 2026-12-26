@@ -1,38 +1,2095 @@
 ---
 title: "Logging"
-description: "Learn about logging in Go."
 order: 9
 section: "Go - Backend Architecture"
-slug: "logging"
+description: "Learn how to implement structured logging, request tracing, log levels, and secure observability in Go backend applications."
 ---
 
-Logging is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine managing a busy restaurant. Customers place orders, employees prepare food, payments are processed, and deliveries are completed. If something goes wrong, you need a record of what happened to understand the problem and prevent it from happening again.
 
-## Overview
+A backend application has similar activities. HTTP requests arrive, authentication runs, database queries execute, and services communicate with external systems. Logging records important events so developers and operators can understand application behavior, investigate failures, and monitor production systems.
 
-Logging fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Go provides a structured logging package called `log/slog` in its standard library. It makes it possible to produce readable logs during development and machine-readable JSON logs in production without depending on an external logging library.
 
-## Key Concepts
+---
 
-- Understand the core idea behind logging.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Logging?
 
-## Example
+Logging is the process of recording events that happen while an application runs.
+
+A log entry might describe:
+
+- An application starting.
+- An HTTP request being received.
+- A user failing authentication.
+- A database operation failing.
+- An external service becoming unavailable.
+- A background job completing.
+- An unexpected application error.
+
+For example:
+
+```go
+log.Println("Server started")
+```
+
+This writes a message to the standard logger.
+
+However, a plain message does not provide much information when an application becomes complex.
+
+Consider this message:
+
+```text
+request failed
+```
+
+You do not know which request failed, which endpoint was involved, or what caused the failure.
+
+A more useful log entry contains structured information:
+
+```text
+time=2026-12-26T10:00:00Z level=ERROR msg="request failed" method=GET path=/users status=500
+```
+
+This gives developers more context.
+
+### 1.1 Why Logging Matters
+
+Logging is important because it helps you understand what happened inside an application without attaching a debugger to a running production process.
+
+It is useful for several purposes.
+
+**Debugging**
+
+Logs help identify the source of an error and the operations that happened before it.
+
+**Monitoring**
+
+Logs provide information about application health, failures, and unusual behavior.
+
+**Security investigation**
+
+Security-related events can help investigate suspicious activity, provided sensitive information is not recorded.
+
+**Operational visibility**
+
+Logs help developers understand application startup, shutdown, background jobs, and external service failures.
+
+**Production troubleshooting**
+
+When users report a problem, request-related logs can help you identify what happened.
+
+Logging is not a replacement for metrics or distributed tracing. These observability techniques provide different kinds of information and work best together.
+
+---
+
+## 2. Why Structured Logging?
+
+Traditional logging often writes plain text messages.
+
+For example:
+
+```go
+log.Println("User 42 logged in")
+log.Println("Request failed for /api/users")
+log.Println("Database connection failed")
+```
+
+These messages are readable, but searching and analyzing them becomes difficult when an application generates thousands of log entries.
+
+Structured logging stores information as named fields.
+
+For example:
+
+```go
+logger.Info(
+"user logged in",
+"user_id", 42,
+"method", "password",
+)
+```
+
+The message and its attributes are separate.
+
+A JSON logger might produce:
+
+```json
+{
+"time": "2026-12-26T10:00:00Z",
+"level": "INFO",
+"msg": "user logged in",
+"user_id": 42,
+"method": "password"
+}
+```
+
+The exact timestamp and output formatting depend on the handler and runtime.
+
+### 2.1 Benefits of Structured Logs
+
+Structured logging provides several advantages:
+
+- Fields have consistent names.
+- Log entries can be filtered by attributes.
+- Log aggregation tools can parse JSON.
+- Developers can search by request ID or user ID.
+- Different application components can use consistent fields.
+- Automated monitoring systems can process log data.
+
+For example, a log aggregation system could filter entries using:
+
+```text
+level = ERROR
+```
+
+Or find all events associated with a particular request:
+
+```text
+request_id = "req-123"
+```
+
+The important idea is that structured logs store information in predictable fields instead of requiring tools to interpret arbitrary sentences.
+
+### 2.2 When Should You Use Structured Logging?
+
+Structured logging is particularly useful for:
+
+- REST APIs.
+- Microservices.
+- Background workers.
+- Distributed applications.
+- Production systems.
+- Applications that send logs to centralized platforms.
+
+For small command-line programs, plain text logging may be sufficient. However, using structured logging consistently makes it easier to grow an application without redesigning its logging system later.
+
+---
+
+## 3. Introduction to log/slog
+
+Go introduced the `log/slog` package in Go 1.21.
+
+It provides a standard API for structured logging.
+
+You can use it without installing an external dependency.
+
+Import it like this:
+
+```go
+import "log/slog"
+```
+
+The package provides several important concepts:
+
+- Logger: creates log records.
+- Level: determines the severity of a log entry.
+- Handler: controls how log records are processed and written.
+- Attribute: represents structured information attached to a record.
+
+### 3.1 Basic Logging
+
+The simplest way to use `slog` is through its package-level functions.
+
+Create `main.go`:
 
 ```go
 package main
 
-import "fmt"
+import "log/slog"
 
 func main() {
-	fmt.Println("Hello from Logging")
+slog.Info("Application started")
+slog.Warn("High memory usage")
+slog.Error("Database connection failed")
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying logging to a small project.
+```bash
+go run main.go
+```
+
+Expected output resembles:
+
+```text
+2026/12/26 10:00:00 INFO Application started
+2026/12/26 10:00:00 WARN High memory usage
+2026/12/26 10:00:00 ERROR Database connection failed
+```
+
+The actual timestamp depends on when you run the program.
+
+The package-level logger uses a default handler, which produces human-readable output.
+
+### 3.2 Logging with Attributes
+
+Attributes add context to log messages.
+
+For example:
+
+```go
+package main
+
+import "log/slog"
+
+func main() {
+slog.Info(
+"user registered",
+"user_id", 42,
+"email_domain", "example.com",
+)
+}
+```
+
+Output resembles:
+
+```text
+2026/12/26 10:00:00 INFO user registered user_id=42 email_domain=example.com
+```
+
+Each attribute has a key and a value.
+
+The first value is the attribute name, and the second is the corresponding data.
+
+Use meaningful, consistent names such as:
+
+- `user_id`
+- `request_id`
+- `status`
+- `duration_ms`
+- `method`
+- `path`
+- `error`
+
+Avoid creating different names for the same concept in different packages.
+
+For example, using `request_id` everywhere is better than mixing `requestID`, `req_id`, and `correlation`.
+
+---
+
+## 4. Log Levels
+
+Log levels describe the severity or importance of an event.
+
+Go's `slog` package provides four common levels:
+
+| Level | Purpose |
+|---|---|
+| `Debug` | Detailed information useful during development |
+| `Info` | Normal application events |
+| `Warn` | Unexpected situations that do not necessarily stop the application |
+| `Error` | Failures that require attention |
+
+### 4.1 Debug Level
+
+Debug logs provide detailed information about application behavior.
+
+```go
+slog.Debug(
+"processing order",
+"order_id", 1001,
+)
+```
+
+Examples include:
+
+- Entering a complex processing step.
+- Choosing a particular execution path.
+- Detailed information about a background job.
+- Diagnostic information during development.
+
+Debug logs can become very noisy, so they are usually disabled in production unless temporarily needed.
+
+### 4.2 Info Level
+
+Info logs record normal application events.
+
+```go
+slog.Info(
+"server started",
+"port", 8080,
+)
+```
+
+Examples include:
+
+- Application startup.
+- Application shutdown.
+- Successful background job completion.
+- Important business operations.
+- Configuration of non-sensitive application settings.
+
+Info logs should describe meaningful events rather than every minor internal operation.
+
+### 4.3 Warn Level
+
+Warning logs describe unusual situations that do not necessarily cause an operation to fail.
+
+```go
+slog.Warn(
+"request rate approaching limit",
+"client_id", "client-42",
+)
+```
+
+Examples include:
+
+- A retry being attempted.
+- An optional external service becoming unavailable.
+- An unusual but recoverable condition.
+- A resource approaching a configured limit.
+
+Warnings should not be used for every normal validation failure.
+
+### 4.4 Error Level
+
+Error logs describe failures that prevent an operation from completing successfully.
+
+```go
+slog.Error(
+"failed to save order",
+"error", err,
+"order_id", 1001,
+)
+```
+
+Examples include:
+
+- Database operations failing.
+- External API calls returning unexpected errors.
+- Background jobs failing.
+- Critical application initialization errors.
+
+An error log should contain enough context to investigate the failure without exposing sensitive information.
+
+### 4.5 Choosing the Correct Level
+
+Not every unsuccessful HTTP request is an application error.
+
+For example:
+
+- An invalid request body may be an expected client mistake.
+- An unauthenticated request may be a normal security event.
+- A database outage may be an operational error.
+- A temporary external service failure may be a warning or error depending on its impact.
+
+Choose levels based on operational meaning, not just HTTP status codes.
+
+---
+
+## 5. Creating a Logger with Handlers
+
+A handler determines how a logger processes and outputs log records.
+
+The `log/slog` package includes two built-in handlers:
+
+- `slog.TextHandler`
+- `slog.JSONHandler`
+
+Both implement the handler interface used by `slog.Logger`.
+
+You can create a custom logger and configure its output format.
+
+### 5.1 TextHandler
+
+Text handlers produce readable key-value output.
+
+They are useful during development because developers can quickly inspect messages in a terminal.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+"log/slog"
+"os"
+)
+
+func main() {
+handler := slog.NewTextHandler(
+os.Stdout,
+nil,
+)
+
+logger := slog.New(handler)
+
+logger.Info(
+"server started",
+"port", 8080,
+"environment", "development",
+)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output resembles:
+
+```text
+time=2026-12-26T10:00:00.000Z level=INFO msg="server started" port=8080 environment=development
+```
+
+The exact timestamp and formatting may differ.
+
+### 5.2 JSONHandler
+
+JSON handlers produce machine-readable JSON records.
+
+They are especially useful in production systems where logs are collected by external platforms.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+"log/slog"
+"os"
+)
+
+func main() {
+handler := slog.NewJSONHandler(
+os.Stdout,
+nil,
+)
+
+logger := slog.New(handler)
+
+logger.Info(
+"server started",
+"port", 8080,
+"environment", "production",
+)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output resembles:
+
+```json
+{"time":"2026-12-26T10:00:00.000Z","level":"INFO","msg":"server started","port":8080,"environment":"production"}
+```
+
+Each log entry is a separate JSON object.
+
+This makes it easier for log collection tools to parse and index the fields.
+
+### 5.3 Text vs JSON Handler
+
+| Feature | TextHandler | JSONHandler |
+|---|---|---|
+| Output | Key-value text | JSON |
+| Human readability | High | Good |
+| Machine parsing | Possible, but less convenient | Straightforward |
+| Development | Common choice | Also useful |
+| Production | Possible | Common choice |
+
+Neither handler is automatically more secure.
+
+You must still avoid recording sensitive values and configure access to the log output appropriately.
+
+---
+
+## 6. Configuring Log Levels with HandlerOptions
+
+You can control which log records are written by configuring a handler.
+
+The `slog.HandlerOptions` type provides settings such as:
+
+- `Level`: minimum level to process.
+- `AddSource`: include source file and line information.
+- `ReplaceAttr`: modify or remove selected attributes.
+
+For example, a production application might only record Info and higher levels.
+
+```go
+package main
+
+import (
+"log/slog"
+"os"
+)
+
+func main() {
+options := &slog.HandlerOptions{
+Level: slog.LevelInfo,
+}
+
+handler := slog.NewJSONHandler(
+os.Stdout,
+options,
+)
+
+logger := slog.New(handler)
+
+logger.Debug("debug information")
+logger.Info("application started")
+logger.Warn("unusual condition")
+logger.Error("operation failed")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output contains the Info, Warn, and Error records.
+
+The Debug record is filtered out because it is below the configured minimum level.
+
+### 6.1 Adding Source Information
+
+During development, source information can help locate the code that produced a log entry.
+
+```go
+options := &slog.HandlerOptions{
+Level: slog.LevelDebug,
+AddSource: true,
+}
+```
+
+The output will include source file and line information.
+
+This is useful when debugging, although it adds additional output and processing.
+
+### 6.2 Creating a Reusable Logger
+
+Instead of constructing a logger in multiple packages, create it once during application startup.
+
+For example:
+
+```go
+package logging
+
+import (
+"io"
+"log/slog"
+)
+
+func New(output io.Writer, level slog.Level) *slog.Logger {
+options := &slog.HandlerOptions{
+Level: level,
+}
+
+handler := slog.NewJSONHandler(output, options)
+
+return slog.New(handler)
+}
+```
+
+This function allows the application to choose the output destination and minimum level.
+
+It also makes the logger easier to replace in tests.
+
+---
+
+## 7. Logging with Groups and Attributes
+
+Structured logging becomes more useful when related attributes are organized consistently.
+
+The `slog` package provides attributes and groups for this purpose.
+
+### 7.1 Using slog.Attr
+
+You can explicitly create an attribute using `slog.String`, `slog.Int`, and other typed constructors.
+
+```go
+logger.Info(
+"request completed",
+slog.String("method", "GET"),
+slog.String("path", "/users"),
+slog.Int("status", 200),
+)
+```
+
+Typed attributes make the expected value type clear.
+
+Common constructors include:
+
+- `slog.String`
+- `slog.Int`
+- `slog.Int64`
+- `slog.Bool`
+- `slog.Float64`
+- `slog.Duration`
+- `slog.Time`
+- `slog.Any`
+
+For example:
+
+```go
+logger.Info(
+"job completed",
+slog.Duration("duration", 250*time.Millisecond),
+slog.Bool("successful", true),
+)
+```
+
+This is often clearer than using loosely organized key-value arguments.
+
+### 7.2 Using Groups
+
+Groups organize related attributes under a shared name.
+
+```go
+logger.Info(
+"request completed",
+slog.Group(
+"request",
+slog.String("method", "GET"),
+slog.String("path", "/users"),
+),
+slog.Group(
+"response",
+slog.Int("status", 200),
+),
+)
+```
+
+A JSON handler produces a structure resembling:
+
+```json
+{
+"level": "INFO",
+"msg": "request completed",
+"request": {
+"method": "GET",
+"path": "/users"
+},
+"response": {
+"status": 200
+}
+}
+```
+
+Groups are helpful when an event contains multiple categories of information.
+
+Do not create deeply nested structures without a clear reason. Log fields should remain easy to search and understand.
+
+### 7.3 Adding Persistent Attributes with With
+
+The `With` method creates a logger that automatically includes attributes in every record it produces.
+
+```go
+serviceLogger := logger.With(
+"service", "user-service",
+"version", "1.0.0",
+)
+
+serviceLogger.Info("user created", "user_id", 42)
+serviceLogger.Warn("email delivery delayed", "user_id", 42)
+```
+
+Both entries contain the service and version attributes.
+
+This is useful for adding application-wide or component-specific context.
+
+---
+
+## 8. Contextual Logging with Request IDs
+
+A backend request often passes through several components.
+
+For example:
+
+```text
+HTTP Handler
+|
+v
+Service
+|
+v
+Repository
+|
+v
+Database
+```
+
+If an error occurs in the repository, you may need to connect its log entry with the original HTTP request.
+
+A request ID provides a way to identify related operations.
+
+For example:
+
+```text
+request_id=req-123
+```
+
+Every log entry associated with that request can include the same identifier.
+
+### 8.1 What Is a Request ID?
+
+A request ID is a unique identifier assigned to an individual request.
+
+It helps developers:
+
+- Find all logs related to a request.
+- Connect errors across application layers.
+- Investigate slow requests.
+- Correlate logs from different services when identifiers are propagated correctly.
+
+A request ID is not an authentication credential.
+
+Never use it as proof of a user's identity or authorization.
+
+### 8.2 Store Request IDs in Context
+
+Go's `context.Context` can carry request-scoped information across function calls.
+
+Define a small helper package.
+
+Create `internal/requestid/requestid.go`:
+
+```go
+package requestid
+
+import "context"
+
+type contextKey struct{}
+
+func WithContext(ctx context.Context, id string) context.Context {
+return context.WithValue(ctx, contextKey{}, id)
+}
+
+func FromContext(ctx context.Context) string {
+id, _ := ctx.Value(contextKey{}).(string)
+return id
+}
+```
+
+The private key type avoids collisions with keys defined in unrelated packages.
+
+Use this package to store and retrieve a request ID.
+
+### 8.3 Generate Request IDs
+
+For a small application, Go's `crypto/rand` package can generate random identifiers.
+
+Create `internal/requestid/generate.go`:
+
+```go
+package requestid
+
+import (
+"crypto/rand"
+"encoding/hex"
+)
+
+func New() (string, error) {
+bytes := make([]byte, 16)
+
+if _, err := rand.Read(bytes); err != nil {
+return "", err
+}
+
+return hex.EncodeToString(bytes), nil
+}
+```
+
+The generated identifier contains 32 hexadecimal characters.
+
+It is suitable for request correlation, but it is not intended to replace a formal distributed tracing system.
+
+### 8.4 Use a Request ID in Logging
+
+A handler can retrieve the request ID from context and include it in a log entry.
+
+```go
+func handleRequest(logger *slog.Logger) http.HandlerFunc {
+return func(w http.ResponseWriter, r *http.Request) {
+requestID := requestid.FromContext(r.Context())
+
+logger.Info(
+"handling request",
+"request_id", requestID,
+"path", r.URL.Path,
+)
+
+w.Write([]byte("Hello"))
+}
+}
+```
+
+Now the request ID connects the handler's log entry with other logs that use the same context.
+
+For larger applications, you can build a logger from the request context or pass a request-scoped logger to the service layer.
+
+Avoid storing a mutable global request ID because concurrent requests would overwrite each other's values.
+
+---
+
+## 9. Request Logging Middleware
+
+Middleware is a function that wraps an HTTP handler and performs work before or after the handler executes.
+
+Request logging middleware is useful because it records information about HTTP requests in one central place.
+
+Instead of adding logging code to every endpoint, you can wrap the entire HTTP router.
+
+A useful request log might include:
+
+- Request ID.
+- HTTP method.
+- Request path.
+- Response status.
+- Request duration.
+
+### 9.1 Measuring Request Duration
+
+Go provides `time.Now` and `time.Since` for measuring elapsed time.
+
+```go
+start := time.Now()
+
+// Execute request handler.
+
+duration := time.Since(start)
+```
+
+The duration can be attached to the log entry:
+
+```go
+logger.Info(
+"request completed",
+"duration", time.Since(start),
+)
+```
+
+Using `slog.Duration` is another option when constructing typed attributes.
+
+### 9.2 Capturing the HTTP Status Code
+
+An HTTP response writer does not provide a direct method for retrieving the final status code after a handler finishes.
+
+You can wrap `http.ResponseWriter` and record when a status is written.
+
+Create `internal/middleware/status.go`:
+
+```go
+package middleware
+
+import "net/http"
+
+type statusWriter struct {
+http.ResponseWriter
+status int
+}
+
+func newStatusWriter(w http.ResponseWriter) *statusWriter {
+return &statusWriter{
+ResponseWriter: w,
+status: http.StatusOK,
+}
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+w.status = status
+w.ResponseWriter.WriteHeader(status)
+}
+```
+
+The wrapper starts with status `200 OK` because a handler that writes a response body without explicitly calling `WriteHeader` implicitly sends that status.
+
+This basic wrapper is sufficient for the simple handlers in this lesson.
+
+More advanced middleware may also need to preserve optional interfaces such as `http.Flusher`, `http.Hijacker`, and `http.Pusher`, or use a carefully designed response-writer wrapper.
+
+### 9.3 Implementing the Middleware
+
+Create `internal/middleware/logging.go`:
+
+```go
+package middleware
+
+import (
+"log/slog"
+"net/http"
+"time"
+
+"example.com/logging-demo/internal/requestid"
+)
+
+func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
+return func(next http.Handler) http.Handler {
+return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+start := time.Now()
+
+requestID, err := requestid.New()
+if err != nil {
+logger.Error(
+"failed to generate request ID",
+"error", err,
+)
+
+http.Error(
+w,
+"Internal Server Error",
+http.StatusInternalServerError,
+)
+return
+}
+
+ctx := requestid.WithContext(r.Context(), requestID)
+r = r.WithContext(ctx)
+
+wrapped := newStatusWriter(w)
+
+next.ServeHTTP(wrapped, r)
+
+duration := time.Since(start)
+
+logger.Info(
+"request completed",
+"request_id", requestID,
+"method", r.Method,
+"path", r.URL.Path,
+"status", wrapped.status,
+"duration", duration,
+)
+})
+}
+}
+```
+
+The middleware:
+
+1. Records the request start time.
+2. Generates a request ID.
+3. Adds the ID to the request context.
+4. Wraps the response writer.
+5. Executes the next handler.
+6. Measures request duration.
+7. Writes a structured log entry.
+
+If request ID generation fails, the middleware returns an internal server error instead of processing the request without the identifier.
+
+### 9.4 Understand Middleware Execution
+
+Middleware wraps another handler.
+
+For example:
+
+```go
+handler := middleware.Logging(logger)(router)
+```
+
+When a request arrives, the logging middleware runs first.
+
+It then calls the router through `next.ServeHTTP`.
+
+When the router finishes, execution returns to the middleware, which records the response status and duration.
+
+This makes middleware a useful place for cross-cutting concerns such as:
+
+- Request logging.
+- Authentication.
+- Rate limiting.
+- CORS.
+- Recovery from panics.
+- Request IDs.
+
+Each middleware should have a clear responsibility.
+
+---
+
+## 10. Logging Errors Correctly
+
+Errors are important log information, but logging them without context can make debugging difficult.
+
+For example:
+
+```go
+logger.Error("operation failed")
+```
+
+This tells you that something failed, but not what operation was involved.
+
+A better approach is:
+
+```go
+logger.Error(
+"failed to create user",
+"error", err,
+"operation", "create_user",
+)
+```
+
+You can also include relevant identifiers when they are safe to record.
+
+### 10.1 Preserve Error Context
+
+When returning errors between application layers, use `%w` with `fmt.Errorf`.
+
+```go
+func createUser() error {
+if err := saveUser(); err != nil {
+return fmt.Errorf("create user: %w", err)
+}
+
+return nil
+}
+```
+
+The caller can log the final error:
+
+```go
+if err := createUser(); err != nil {
+logger.Error(
+"user creation failed",
+"error", err,
+)
+}
+```
+
+This preserves the underlying error while adding useful context.
+
+### 10.2 Avoid Logging the Same Error Everywhere
+
+A common mistake is logging an error in every layer where it passes.
+
+For example:
+
+```text
+repository: database insert failed
+service: user creation failed
+handler: request failed
+main: operation failed
+```
+
+One underlying failure can generate several nearly identical error records.
+
+This makes production logs noisy and can make one incident appear to be multiple failures.
+
+A better strategy is to return errors with useful context through application layers and log them at the boundary where they are handled.
+
+However, some layers may legitimately log independent operational events, such as retry attempts or failed background tasks.
+
+The goal is to avoid redundant logging, not to prohibit logging in lower-level components.
+
+---
+
+## 11. What Should Never Be Logged?
+
+Logs are often stored in centralized systems, copied between environments, and accessed by multiple operational tools.
+
+For that reason, logging must be treated as a security concern.
+
+Never log sensitive values such as:
+
+- Plain-text passwords.
+- Password reset tokens.
+- JWT access tokens.
+- Refresh tokens.
+- Session cookies.
+- Database passwords.
+- Private API keys.
+- Encryption keys.
+- Payment card security codes.
+- Sensitive personal information without a justified and protected use.
+
+### 11.1 Never Log Passwords
+
+Avoid:
+
+```go
+logger.Info(
+"login attempt",
+"email", email,
+"password", password,
+)
+```
+
+Passwords must never appear in application logs.
+
+Even failed login attempts should not record submitted passwords.
+
+A safer event might be:
+
+```go
+logger.Warn(
+"login failed",
+"user_id", userID,
+"reason", "invalid_credentials",
+)
+```
+
+Only include the user identifier if it is appropriate under your privacy and security requirements.
+
+### 11.2 Never Log Authentication Tokens
+
+Avoid:
+
+```go
+logger.Info(
+"request received",
+"authorization", r.Header.Get("Authorization"),
+)
+```
+
+Authorization headers may contain bearer tokens.
+
+Instead, record safe request information:
+
+```go
+logger.Info(
+"request received",
+"method", r.Method,
+"path", r.URL.Path,
+)
+```
+
+Do not assume that a value is safe simply because it is not called a password.
+
+### 11.3 Be Careful with Request Bodies
+
+Request bodies may contain:
+
+- Login credentials.
+- Personal information.
+- Payment information.
+- Private messages.
+- Account recovery details.
+
+Logging the entire request body can expose sensitive data.
+
+Prefer logging specific, non-sensitive metadata rather than recording every field.
+
+For example, record the operation name and a safe internal identifier instead of the full JSON request.
+
+### 11.4 Protect Logs Themselves
+
+Even properly designed logs can contain sensitive operational information.
+
+Use appropriate controls:
+
+- Restrict log access.
+- Encrypt log storage and transmission where appropriate.
+- Define retention periods.
+- Protect exported log files.
+- Avoid exposing logs through public endpoints.
+- Review third-party log collection permissions.
+
+Good logging requires both careful event design and secure log storage.
+
+---
+
+## 12. Choosing Log Levels in Production
+
+Production logs should provide enough information to investigate incidents without generating unnecessary noise.
+
+A practical starting point is:
+
+| Environment | Suggested Minimum Level |
+|---|---|
+| Development | Debug |
+| Staging | Info |
+| Production | Info or Warn |
+
+The right level depends on the application's operational needs and log volume.
+
+### 12.1 Development Logging
+
+During development, Debug logs are useful for understanding application behavior.
+
+You may also enable source information:
+
+```go
+options := &slog.HandlerOptions{
+Level: slog.LevelDebug,
+AddSource: true,
+}
+```
+
+This makes detailed diagnostic information available while developing features.
+
+### 12.2 Production Logging
+
+In production, start with a sensible minimum level.
+
+For example:
+
+```go
+options := &slog.HandlerOptions{
+Level: slog.LevelInfo,
+}
+```
+
+This records Info, Warn, and Error events while filtering Debug records.
+
+A production application may temporarily enable Debug logging during an investigation, but this should be controlled carefully.
+
+### 12.3 Configure Levels from Environment Variables
+
+You can connect the logging system to the configuration package.
+
+For example:
+
+```go
+func parseLogLevel(value string) slog.Level {
+switch value {
+case "debug":
+return slog.LevelDebug
+case "warn":
+return slog.LevelWarn
+case "error":
+return slog.LevelError
+default:
+return slog.LevelInfo
+}
+}
+```
+
+Then construct the logger:
+
+```go
+level := parseLogLevel(cfg.LogLevel)
+
+handler := slog.NewJSONHandler(
+os.Stdout,
+&slog.HandlerOptions{
+Level: level,
+},
+)
+
+logger := slog.New(handler)
+```
+
+This allows deployment configuration to control the minimum log level.
+
+If the configuration loader already validates allowed log levels, parsing can safely rely on those validated values.
+
+---
+
+## 13. Complete Example: Structured Logging in a Go API
+
+Now combine structured logging, request IDs, middleware, and environment-based log levels into one small application.
+
+The example uses only the Go standard library.
+
+It will include:
+
+- A reusable JSON logger.
+- Configurable log levels.
+- Request ID generation.
+- Request-scoped context.
+- Middleware for status and duration.
+- HTTP endpoints.
+- Secure logging practices.
+
+### 13.1 Project Structure
+
+```text
+logging-demo/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── config/
+│ │ └── config.go
+│ ├── logging/
+│ │ └── logger.go
+│ ├── middleware/
+│ │ ├── logging.go
+│ │ └── status.go
+│ └── requestid/
+│ ├── generate.go
+│ └── requestid.go
+└── go.mod
+```
+
+Initialize the project:
+
+```bash
+mkdir logging-demo
+cd logging-demo
+
+go mod init example.com/logging-demo
+```
+
+### 13.2 Configuration
+
+Create `internal/config/config.go`:
+
+```go
+package config
+
+import (
+"fmt"
+"os"
+"strconv"
+)
+
+type Config struct {
+AppEnv string
+Port int
+LogLevel string
+}
+
+func Load() (Config, error) {
+portValue := getEnv("PORT", "8080")
+
+port, err := strconv.Atoi(portValue)
+if err != nil {
+return Config{}, fmt.Errorf("invalid PORT: %w", err)
+}
+
+if port < 1 || port > 65535 {
+return Config{}, fmt.Errorf("PORT must be between 1 and 65535")
+}
+
+cfg := Config{
+AppEnv: getEnv("APP_ENV", "development"),
+Port: port,
+LogLevel: getEnv("LOG_LEVEL", "debug"),
+}
+
+if err := validateEnvironment(cfg.AppEnv); err != nil {
+return Config{}, err
+}
+
+if err := validateLogLevel(cfg.LogLevel); err != nil {
+return Config{}, err
+}
+
+return cfg, nil
+}
+
+func getEnv(key, fallback string) string {
+value, exists := os.LookupEnv(key)
+
+if !exists || value == "" {
+return fallback
+}
+
+return value
+}
+
+func validateEnvironment(value string) error {
+switch value {
+case "development", "staging", "production":
+return nil
+default:
+return fmt.Errorf("invalid APP_ENV: %s", value)
+}
+}
+
+func validateLogLevel(value string) error {
+switch value {
+case "debug", "info", "warn", "error":
+return nil
+default:
+return fmt.Errorf("invalid LOG_LEVEL: %s", value)
+}
+}
+```
+
+The configuration package validates the environment and logging level before the application starts.
+
+### 13.3 Logger Package
+
+Create `internal/logging/logger.go`:
+
+```go
+package logging
+
+import (
+"io"
+"log/slog"
+)
+
+func New(output io.Writer, level slog.Level) *slog.Logger {
+options := &slog.HandlerOptions{
+Level: level,
+AddSource: false,
+}
+
+handler := slog.NewJSONHandler(output, options)
+
+return slog.New(handler)
+}
+
+func ParseLevel(value string) slog.Level {
+switch value {
+case "debug":
+return slog.LevelDebug
+case "warn":
+return slog.LevelWarn
+case "error":
+return slog.LevelError
+default:
+return slog.LevelInfo
+}
+}
+```
+
+The logger package separates logger construction from the application entry point.
+
+The output destination and minimum level can be changed without modifying the HTTP handlers.
+
+### 13.4 Request ID Package
+
+Create `internal/requestid/requestid.go`:
+
+```go
+package requestid
+
+import "context"
+
+type contextKey struct{}
+
+func WithContext(ctx context.Context, id string) context.Context {
+return context.WithValue(ctx, contextKey{}, id)
+}
+
+func FromContext(ctx context.Context) string {
+id, _ := ctx.Value(contextKey{}).(string)
+return id
+}
+```
+
+Create `internal/requestid/generate.go`:
+
+```go
+package requestid
+
+import (
+"crypto/rand"
+"encoding/hex"
+)
+
+func New() (string, error) {
+bytes := make([]byte, 16)
+
+if _, err := rand.Read(bytes); err != nil {
+return "", err
+}
+
+return hex.EncodeToString(bytes), nil
+}
+```
+
+The request ID is generated independently for each incoming request.
+
+### 13.5 Response Status Wrapper
+
+Create `internal/middleware/status.go`:
+
+```go
+package middleware
+
+import "net/http"
+
+type statusWriter struct {
+http.ResponseWriter
+status int
+}
+
+func newStatusWriter(w http.ResponseWriter) *statusWriter {
+return &statusWriter{
+ResponseWriter: w,
+status: http.StatusOK,
+}
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+w.status = status
+w.ResponseWriter.WriteHeader(status)
+}
+```
+
+The wrapper captures the response status for the request log.
+
+This simple version is designed for the example's handlers. Production middleware that supports streaming or upgraded connections should preserve the optional interfaces required by those handlers.
+
+### 13.6 Logging Middleware
+
+Create `internal/middleware/logging.go`:
+
+```go
+package middleware
+
+import (
+"log/slog"
+"net/http"
+"time"
+
+"example.com/logging-demo/internal/requestid"
+)
+
+func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
+return func(next http.Handler) http.Handler {
+return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+start := time.Now()
+
+id, err := requestid.New()
+if err != nil {
+logger.Error(
+"request ID generation failed",
+"error", err,
+)
+
+http.Error(
+w,
+"Internal Server Error",
+http.StatusInternalServerError,
+)
+return
+}
+
+ctx := requestid.WithContext(r.Context(), id)
+r = r.WithContext(ctx)
+
+wrapped := newStatusWriter(w)
+
+next.ServeHTTP(wrapped, r)
+
+logger.Info(
+"request completed",
+slog.String("request_id", id),
+slog.String("method", r.Method),
+slog.String("path", r.URL.Path),
+slog.Int("status", wrapped.status),
+slog.Duration("duration", time.Since(start)),
+)
+})
+}
+}
+```
+
+The middleware creates one request ID and records the final response information.
+
+It does not log authorization headers, cookies, or request bodies.
+
+### 13.7 HTTP Server
+
+Create `internal/server.go`:
+
+```go
+package internal
+
+import (
+"fmt"
+"log/slog"
+"net/http"
+
+"example.com/logging-demo/internal/middleware"
+"example.com/logging-demo/internal/requestid"
+)
+
+func NewServer(port int, logger *slog.Logger) *http.Server {
+mux := http.NewServeMux()
+
+mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+id := requestid.FromContext(r.Context())
+
+logger.Info(
+"handling home request",
+"request_id", id,
+)
+
+fmt.Fprintln(w, "Welcome to the Go API")
+})
+
+mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+w.WriteHeader(http.StatusOK)
+fmt.Fprintln(w, "OK")
+})
+
+handler := middleware.Logging(logger)(mux)
+
+return &http.Server{
+Addr: fmt.Sprintf(":%d", port),
+Handler: handler,
+}
+}
+```
+
+The home handler retrieves the request ID from context and includes it in its own log entry.
+
+The middleware records the final response status and duration using the same identifier.
+
+### 13.8 Application Entry Point
+
+Create `cmd/api/main.go`:
+
+```go
+package main
+
+import (
+"log"
+"log/slog"
+"os"
+
+"example.com/logging-demo/internal"
+"example.com/logging-demo/internal/config"
+applogging "example.com/logging-demo/internal/logging"
+)
+
+func main() {
+cfg, err := config.Load()
+if err != nil {
+log.Fatalf("configuration error: %v", err)
+}
+
+level := applogging.ParseLevel(cfg.LogLevel)
+
+logger := applogging.New(os.Stdout, level)
+
+logger = logger.With(
+"service", "go-api",
+"environment", cfg.AppEnv,
+)
+
+slog.SetDefault(logger)
+
+logger.Info("application starting")
+
+server := internal.NewServer(cfg.Port, logger)
+
+logger.Info(
+"HTTP server listening",
+"port", cfg.Port,
+)
+
+if err := server.ListenAndServe(); err != nil {
+if err != http.ErrServerClosed {
+logger.Error(
+"HTTP server stopped unexpectedly",
+"error", err,
+)
+
+os.Exit(1)
+}
+}
+}
+```
+
+Add the missing `net/http` import:
+
+```go
+import (
+"log"
+"log/slog"
+"net/http"
+"os"
+
+"example.com/logging-demo/internal"
+"example.com/logging-demo/internal/config"
+applogging "example.com/logging-demo/internal/logging"
+)
+```
+
+The standard `log` package is used only for configuration failure before the structured logger is initialized. After initialization, the application uses `slog`.
+
+The `slog.SetDefault` call also makes the configured logger available through package-level `slog` functions.
+
+### 13.9 Run the Application
+
+Run:
+
+```bash
+APP_ENV=development \
+PORT=8080 \
+LOG_LEVEL=debug \
+go run ./cmd/api
+```
+
+Expected startup output resembles:
+
+```json
+{"time":"2026-12-26T10:00:00Z","level":"INFO","msg":"application starting","service":"go-api","environment":"development"}
+{"time":"2026-12-26T10:00:00Z","level":"INFO","msg":"HTTP server listening","service":"go-api","environment":"development","port":8080}
+```
+
+Open another terminal:
+
+```bash
+curl http://localhost:8080/
+```
+
+Expected response:
+
+```text
+Welcome to the Go API
+```
+
+The application produces log records resembling:
+
+```json
+{"time":"2026-12-26T10:00:05Z","level":"INFO","msg":"handling home request","service":"go-api","environment":"development","request_id":"a1b2c3d4"}
+{"time":"2026-12-26T10:00:05Z","level":"INFO","msg":"request completed","service":"go-api","environment":"development","request_id":"a1b2c3d4","method":"GET","path":"/","status":200,"duration":120000}
+```
+
+The example request ID is illustrative. Actual generated identifiers are longer.
+
+The duration value is represented as a duration in nanoseconds by the default JSON encoding.
+
+Test the health endpoint:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected response:
+
+```text
+OK
+```
+
+### 13.10 Run with Production Log Settings
+
+Stop the development process and run:
+
+```bash
+APP_ENV=production \
+PORT=9000 \
+LOG_LEVEL=info \
+go run ./cmd/api
+```
+
+The application now listens on port `9000` and filters Debug messages.
+
+The same application code works in both environments. Only the configuration changes.
+
+### 13.11 Important Production Improvements
+
+The example demonstrates the core logging architecture, but a production application should consider additional operational details.
+
+**Graceful shutdown**
+
+Use `http.Server.Shutdown` with a timeout so the application can stop accepting requests and finish active work.
+
+**Panic recovery**
+
+Add carefully designed recovery middleware so an unexpected handler panic does not terminate the entire server process.
+
+**Request ID propagation**
+
+If requests pass between services, propagate a validated request ID or tracing context through outbound requests.
+
+**Response writer compatibility**
+
+Use a wrapper that preserves optional HTTP interfaces if your application supports streaming, server-sent events, or WebSocket upgrades.
+
+**Log collection**
+
+Send standard output to a managed logging platform or container logging system rather than building a custom log storage service prematurely.
+
+**Retention and access**
+
+Configure retention, access permissions, and secure transport for centralized logs.
+
+These improvements build on the same structured logging foundation.
+
+---
+
+## 14. Common Mistakes
+
+### Mistake 1: Using Only Plain Text Messages
+
+Messages such as `request failed` provide little information and are difficult to filter automatically.
+
+**Better approach:** Use structured attributes such as request ID, method, path, status, and duration.
+
+### Mistake 2: Logging at the Wrong Level
+
+Recording every routine event as an Error makes genuine incidents harder to identify.
+
+**Better approach:** Use Debug for detailed diagnostics, Info for normal events, Warn for unusual conditions, and Error for failures.
+
+### Mistake 3: Logging Passwords and Tokens
+
+Credentials and authentication tokens can expose user accounts and infrastructure if logs are accessed by unauthorized people.
+
+**Better approach:** Never log passwords, tokens, cookies, private keys, or other secrets.
+
+### Mistake 4: Creating a New Logger Everywhere
+
+Constructing unrelated loggers in every package can produce inconsistent output and configuration.
+
+**Better approach:** Create a configured logger during startup and inject it into components that need it.
+
+### Mistake 5: Forgetting Request IDs
+
+Without a request ID, logs from different concurrent requests can be difficult to distinguish.
+
+**Better approach:** Generate a request ID in middleware, store it in context, and include it in related log entries.
+
+### Mistake 6: Logging the Same Error Multiple Times
+
+Logging one error in the repository, service, handler, and main function creates unnecessary noise.
+
+**Better approach:** Add error context while returning it, then log it at an appropriate handling boundary.
+
+### Mistake 7: Logging Every Request Body
+
+Request bodies may contain passwords, tokens, personal information, or payment details.
+
+**Better approach:** Record safe metadata and specific non-sensitive fields instead of logging complete payloads.
+
+### Mistake 8: Enabling Debug Logs Permanently in Production
+
+Detailed logs can create excessive volume and expose information that should not be routinely collected.
+
+**Better approach:** Use an appropriate production log level and enable Debug temporarily when there is a justified operational need.
+
+### Mistake 9: Ignoring Logging Middleware Limitations
+
+A simple response writer wrapper may not preserve interfaces used by streaming or upgraded HTTP connections.
+
+**Better approach:** Understand the handlers your application supports and use a compatible response writer wrapper.
+
+### Mistake 10: Treating Logs as a Replacement for Monitoring
+
+Logs explain individual events, but they do not automatically provide reliable metrics such as request rates, error rates, or latency distributions.
+
+**Better approach:** Combine structured logs with metrics, health checks, and distributed tracing where appropriate.
+
+---
+
+## 15. Practice Exercises
+
+### Exercise 1: Build a Structured Logger
+
+Create a logging package using `log/slog`.
+
+Requirements:
+
+- Use `slog.NewJSONHandler`.
+- Write output to standard output.
+- Support Debug, Info, Warn, and Error levels.
+- Include a service name in every log entry.
+- Add a function that converts a string log level into `slog.Level`.
+
+Test the logger by recording application startup and a failed operation.
+
+### Exercise 2: Build Request Logging Middleware
+
+Create HTTP middleware that records:
+
+- Request ID.
+- HTTP method.
+- Request path.
+- Response status.
+- Request duration.
+
+Requirements:
+
+- Generate a unique request ID using `crypto/rand`.
+- Store the ID in request context.
+- Capture the final response status.
+- Use structured `slog` attributes.
+- Never record authorization headers or request bodies.
+
+Test the middleware with a successful endpoint and an endpoint that returns an error status.
+
+### Exercise 3: Add Logging to an Application
+
+Build a small Go API with a configuration package, logger package, and HTTP server.
+
+Requirements:
+
+- Load `APP_ENV`, `PORT`, and `LOG_LEVEL` from environment variables.
+- Validate configuration before starting.
+- Use Debug in development and Info in production.
+- Inject the logger into the server.
+- Add a health endpoint.
+- Record request IDs and durations.
+- Never log passwords or tokens.
+
+Run the application with different environments and verify that the configured log level changes the output.
+
+### Solutions
+
+#### Solution 1: Structured Logger
+
+Create `internal/logging/logger.go`:
+
+```go
+package logging
+
+import (
+"io"
+"log/slog"
+)
+
+func ParseLevel(value string) slog.Level {
+switch value {
+case "debug":
+return slog.LevelDebug
+case "warn":
+return slog.LevelWarn
+case "error":
+return slog.LevelError
+default:
+return slog.LevelInfo
+}
+}
+
+func New(output io.Writer, level slog.Level) *slog.Logger {
+handler := slog.NewJSONHandler(
+output,
+&slog.HandlerOptions{
+Level: level,
+},
+)
+
+return slog.New(handler).With(
+"service",
+"my-api",
+)
+}
+```
+
+Use it in `main.go`:
+
+```go
+package main
+
+import (
+"log/slog"
+"os"
+
+"example.com/logging-demo/internal/logging"
+)
+
+func main() {
+logger := logging.New(
+os.Stdout,
+slog.LevelDebug,
+)
+
+logger.Info("application started")
+logger.Debug("debugging enabled")
+logger.Error("example operation failed")
+}
+```
+
+Every entry contains the service attribute because it was added using `With`.
+
+#### Solution 2: Request Logging Middleware
+
+A basic implementation can combine request ID generation, context, and response status tracking.
+
+```go
+package middleware
+
+import (
+"log/slog"
+"net/http"
+"time"
+
+"example.com/logging-demo/internal/requestid"
+)
+
+func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
+return func(next http.Handler) http.Handler {
+return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+start := time.Now()
+
+id, err := requestid.New()
+if err != nil {
+logger.Error("request ID generation failed", "error", err)
+http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+return
+}
+
+r = r.WithContext(
+requestid.WithContext(r.Context(), id),
+)
+
+wrapped := newStatusWriter(w)
+
+next.ServeHTTP(wrapped, r)
+
+logger.Info(
+"request completed",
+"request_id", id,
+"method", r.Method,
+"path", r.URL.Path,
+"status", wrapped.status,
+"duration", time.Since(start),
+)
+})
+}
+}
+```
+
+The `statusWriter` and request ID helpers are the same small components introduced earlier.
+
+#### Solution 3: Application Integration
+
+Create the logger during application startup:
+
+```go
+level := logging.ParseLevel(cfg.LogLevel)
+
+logger := logging.New(
+os.Stdout,
+level,
+)
+
+logger.Info(
+"application starting",
+"environment", cfg.AppEnv,
+"port", cfg.Port,
+)
+```
+
+Pass it into the server:
+
+```go
+server := internal.NewServer(
+cfg.Port,
+logger,
+)
+```
+
+Wrap the HTTP router with request logging middleware:
+
+```go
+handler := middleware.Logging(logger)(mux)
+```
+
+This keeps configuration loading, logger creation, and dependency wiring in the application entry point.
+
+The server and middleware receive their dependencies explicitly rather than constructing global loggers or reading environment variables themselves.
+
+---
+
+## Summary
+
+Logging records important application events and helps developers understand backend behavior, investigate failures, and operate production systems.
+
+Key concepts:
+
+- Structured logging stores information in named fields instead of arbitrary messages.
+- Go's `log/slog` package provides standard structured logging.
+- Log levels include Debug, Info, Warn, and Error.
+- `slog.TextHandler` produces readable key-value output.
+- `slog.JSONHandler` produces machine-readable JSON.
+- `slog.HandlerOptions` controls minimum levels and source information.
+- Attributes and groups organize useful context.
+- `logger.With` adds persistent fields to log entries.
+- Request IDs connect related events across application layers.
+- Context carries request-scoped information.
+- HTTP middleware can record request method, path, status, and duration.
+- Errors should include useful context without being logged redundantly.
+- Never log passwords, tokens, cookies, database credentials, or other secrets.
+- Production logging should balance operational visibility with security and log volume.
+- Combine logs with metrics, health checks, and tracing for better observability.
+
+A well-designed logging system makes a Go backend easier to debug, monitor, secure, and maintain.

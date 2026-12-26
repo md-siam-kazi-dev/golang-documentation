@@ -1,36 +1,2261 @@
 ---
 title: "Scalable Backend Design"
-description: "Learn about scalable backend design in Go."
 order: 12
 section: "Go - Backend Architecture"
-slug: "scalable-backend-design"
+description: "Learn how to design scalable Go backends using stateless services, load balancing, database optimization, caching, background workers, rate limiting, and observability."
 ---
 
-## Overview
+Imagine a small restaurant with one chef, one cashier, and a few tables. When only a handful of customers arrive, everything works smoothly. But when hundreds of customers arrive, the restaurant becomes slow because the same people and equipment must handle every order.
 
-Scalable Backend Design fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A backend application faces the same problem. As users, requests, and data grow, the application must handle more work without becoming unreliable or unnecessarily expensive.
 
-## Key Concepts
+Scalable backend design is about preparing an application to handle increasing demand. It involves more than adding servers: database performance, caching, background processing, rate limiting, graceful shutdown, and observability all contribute to scalability.
 
-- Understand the core idea behind scalable backend design.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is Backend Scalability?
+
+Scalability is a system's ability to handle increasing workloads while maintaining acceptable performance and reliability.
+
+A backend might initially handle 100 requests per minute. Later, it may need to handle 10,000 requests per minute without significantly increasing response times or experiencing failures.
+
+There are two important concepts:
+
+- **Performance:** How quickly and efficiently the system handles a particular workload.
+- **Scalability:** How well the system handles increasing workloads by using additional resources or improving its architecture.
+
+A fast application is not necessarily scalable. For example, an application might respond quickly with ten users but become extremely slow when thousands of users access it simultaneously.
+
+### Important Scalability Goals
+
+A scalable backend should aim for:
+
+- Predictable response times.
+- Efficient resource utilization.
+- Reliable database access.
+- Controlled memory and CPU consumption.
+- Safe handling of traffic spikes.
+- Independent scaling of components where necessary.
+- Graceful recovery from failures.
+
+Scalability does not mean building a complicated distributed system from the beginning. It means identifying the actual limits of an application and improving them when necessary.
+
+---
+
+## 2. Vertical vs Horizontal Scaling
+
+There are two common ways to increase the capacity of a backend.
+
+### Vertical Scaling
+
+Vertical scaling means increasing the resources of an existing server.
+
+For example:
+
+- Increase CPU cores.
+- Increase RAM.
+- Use faster storage.
+- Upgrade network capacity.
+
+Suppose your Go API runs on a server with 2 CPU cores and 4 GB RAM. You could upgrade it to 8 CPU cores and 16 GB RAM.
+
+
+**Advantages:**
+
+- Simple to implement.
+- No need to distribute application traffic.
+- Easier deployment and debugging.
+- Existing application architecture may remain unchanged.
+
+**Disadvantages:**
+
+- Hardware upgrades have limits.
+- Larger servers can become expensive.
+- A single server remains a potential failure point.
+- Scaling may require downtime.
+
+Vertical scaling is often a reasonable first step for a small application.
+
+### Horizontal Scaling
+
+Horizontal scaling means adding more servers or application instances.
+
+Instead of running one Go API instance, you might run four instances behind a load balancer.
+
+
+**Advantages:**
+
+- Capacity can grow by adding instances.
+- Traffic can be distributed.
+- Individual instances can fail without necessarily stopping the entire service.
+- Different application components can scale independently.
+
+**Disadvantages:**
+
+- Requires traffic distribution.
+- Application instances should avoid local-only shared state.
+- Deployment and monitoring become more complex.
+- Database capacity can become the next bottleneck.
+
+### Comparison
+
+| Feature | Vertical scaling | Horizontal scaling |
+|---|---|---|
+| Approach | Upgrade one machine | Add more machines |
+| Complexity | Usually lower | Usually higher |
+| Capacity | Limited by machine | Can grow across machines |
+| Failure handling | Single-machine risk | Multiple instances can improve resilience |
+| Shared state | Often simpler | Requires coordination |
+| Typical use | Early growth | Larger workloads |
+
+Neither approach is universally better. Many production systems use both.
+
+Start by understanding the workload, then choose the simplest approach that meets the application's requirements.
+
+---
+
+## 3. Stateless Services
+
+Stateless service design is one of the most important foundations of horizontal scalability.
+
+A stateless application instance does not depend on its own local memory or filesystem to remember information required by future requests.
+
+For example, imagine a user logs in through server A. Their next request might reach server B because a load balancer distributes traffic.
+
+If server A stores the login session only in its local memory, server B may not recognize the user.
+
+This creates a problem when adding more instances.
+
+### Stateful vs Stateless
+
+A stateful application keeps important request-related state inside an individual instance.
+
+A stateless application stores shared state in an external system, such as:
+
+- PostgreSQL.
+- Redis.
+- A shared session store.
+- Object storage.
+- A dedicated authentication service.
+
+The application instances can then process requests independently.
+
+### Example of Local State
 
 ```go
 package main
 
-import "fmt"
+import (
+"net/http"
+"sync"
+)
 
-func main() {
-	fmt.Println("Hello from Scalable Backend Design")
+var (
+mu sync.Mutex
+sessions = make(map[string]string)
+)
+
+func login(w http.ResponseWriter, r *http.Request) {
+mu.Lock()
+sessions["session-123"] = "user-101"
+mu.Unlock()
+
+w.Write([]byte("logged in"))
 }
 ```
 
-## Next Steps
+This example stores sessions in process memory.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying scalable backend design to a small project.
+It works for a single instance, but another instance cannot access the same map. A restart also destroys the session data.
+
+A mutex protects concurrent access inside one process. It does not synchronize memory between different servers.
+
+### Better Approach
+
+Store shared session data in a database or distributed cache.
+
+For example:
+
+```text
+Client
+|
+v
+Go API Instance A ----+
+|
+Go API Instance B ----+---- Redis Session Store
+|
+Go API Instance C ----+
+```
+
+All instances can access the same session store.
+
+Another approach is to use signed access tokens that can be verified independently by each instance. Token revocation and refresh-token management may still require shared persistent state.
+
+### Stateless Does Not Mean No State
+
+A backend can be stateless at the application-instance level while still using databases, sessions, and caches.
+
+The important principle is that one instance should not be the only place where essential shared application state exists.
+
+---
+
+## 4. Load Balancing Basics
+
+A load balancer distributes incoming requests across multiple backend instances.
+
+Instead of clients communicating with one server directly, they communicate with a load balancer that forwards requests to available instances.
+
+
+A typical architecture:
+
+```text
+Clients
+|
+v
+Load Balancer
+|
++---------+---------+
+| | |
+v v v
+Go API A Go API B Go API C
+| | |
++---------+---------+
+|
+v
+PostgreSQL
+```
+
+### Common Load Balancing Algorithms
+
+**Round Robin**
+
+Requests are distributed sequentially across available servers.
+
+Example:
+
+```text
+Request 1 -> Server A
+Request 2 -> Server B
+Request 3 -> Server C
+Request 4 -> Server A
+```
+
+**Least Connections**
+
+The load balancer sends requests to the server with the fewest active connections.
+
+This can be useful when requests have different processing times.
+
+**Weighted Round Robin**
+
+Servers receive traffic according to assigned weights.
+
+For example, a server with more CPU capacity may receive more requests than a smaller server.
+
+### Health Checks
+
+A load balancer should avoid sending requests to unhealthy instances.
+
+A health check periodically asks each instance whether it is ready to receive traffic.
+
+Two useful concepts are:
+
+- **Liveness:** Is the application process alive?
+- **Readiness:** Is the application ready to handle requests?
+
+A process might be alive but not ready because it has not established a database connection or completed initialization.
+
+Health checks should reflect actual application requirements without making every temporary dependency problem trigger unnecessary restarts.
+
+### Reverse Proxy and Load Balancer
+
+A reverse proxy receives client requests and forwards them to backend services.
+
+A load balancer distributes requests across multiple available targets.
+
+Tools such as Nginx, HAProxy, and cloud load balancers can provide both capabilities.
+
+You do not need to implement a load balancer inside your Go application. Usually, a dedicated infrastructure component handles this responsibility.
+
+---
+
+## 5. Database Scaling
+
+The database is often one of the first bottlenecks in a growing backend.
+
+Adding more API instances does not automatically increase database capacity. In fact, additional application instances may create more simultaneous database connections and queries.
+
+Database scaling should begin with query efficiency and connection management.
+
+### 5.1 Database Indexes
+
+An index helps the database locate rows without scanning an entire table for every query.
+
+Imagine a users table containing millions of records.
+
+Without an appropriate index, finding a user by email might require examining many rows.
+
+Create an index:
+
+```sql
+CREATE UNIQUE INDEX idx_users_email
+ON users(email);
+```
+
+Now the database can use the index when searching for an email.
+
+For example:
+
+```sql
+SELECT id, email
+FROM users
+WHERE email = 'user@example.com';
+```
+
+Indexes are especially useful for frequently filtered, joined, or sorted columns.
+
+However, indexes have costs:
+
+- They consume storage.
+- Inserts and updates must maintain them.
+- Too many indexes can slow write operations.
+- The database optimizer may choose not to use an index.
+
+Measure query performance before adding indexes.
+
+Use `EXPLAIN` to inspect a query plan and `EXPLAIN ANALYZE` to execute the query and inspect actual execution behavior.
+
+### 5.2 Connection Pooling
+
+Opening a new database connection for every request is expensive.
+
+Go's `database/sql` package provides connection pooling through `*sql.DB`.
+
+A single `*sql.DB` can manage multiple underlying connections.
+
+Example:
+
+File: `database.go`
+
+```go
+package main
+
+import (
+"context"
+"database/sql"
+"fmt"
+"time"
+
+_ "github.com/lib/pq"
+)
+
+func openDatabase(
+dsn string,
+) (*sql.DB, error) {
+db, err := sql.Open("postgres", dsn)
+if err != nil {
+return nil, fmt.Errorf("open database: %w", err)
+}
+
+db.SetMaxOpenConns(25)
+db.SetMaxIdleConns(10)
+db.SetConnMaxLifetime(30 * time.Minute)
+db.SetConnMaxIdleTime(5 * time.Minute)
+
+ctx, cancel := context.WithTimeout(
+context.Background(),
+5*time.Second,
+)
+defer cancel()
+
+if err := db.PingContext(ctx); err != nil {
+db.Close()
+return nil, fmt.Errorf("ping database: %w", err)
+}
+
+return db, nil
+}
+```
+
+The PostgreSQL driver in this example is an external dependency:
+
+```bash
+go get github.com/lib/pq
+```
+
+`sql.Open` initializes the database handle and does not necessarily establish a network connection immediately. `PingContext` checks whether the database is reachable.
+
+### Configure the Pool Carefully
+
+Important settings include:
+
+| Method | Purpose |
+|---|---|
+| SetMaxOpenConns | Maximum number of open connections |
+| SetMaxIdleConns | Maximum number of idle connections |
+| SetConnMaxLifetime | Maximum connection lifetime |
+| SetConnMaxIdleTime | Maximum time an idle connection remains available |
+
+A pool that is too small can cause requests to wait for connections. A pool that is too large can overload PostgreSQL.
+
+Remember that connection limits apply across application instances.
+
+For example, four instances with 25 maximum open connections each can potentially request up to 100 database connections.
+
+Choose pool sizes based on the database's capacity and the number of application instances.
+
+### 5.3 Read Replicas
+
+A read replica is a database server that receives replicated data from a primary database.
+
+A common architecture:
+
+```text
+Go API
+|
++------+------+
+| |
+v v
+Primary DB Read Replica
+Writes Reads
+|
++------------>
+Replication
+```
+
+The primary database handles writes. Read replicas handle selected read queries.
+
+This can reduce read pressure on the primary database.
+
+However, replicas often use asynchronous replication. A recent write might not immediately appear on a replica.
+
+This is called replication lag.
+
+For example, after updating a user's profile, a subsequent read from a replica might briefly return the old profile.
+
+Use the primary database for operations that require immediate read-after-write consistency.
+
+### 5.4 Database Optimization Order
+
+A practical optimization order is:
+
+1. Identify slow queries.
+2. Inspect query plans.
+3. Add appropriate indexes.
+4. Avoid unnecessary queries.
+5. Select only required columns.
+6. Use pagination for large result sets.
+7. Configure connection pooling.
+8. Consider read replicas when read pressure justifies them.
+
+Do not introduce database replicas before understanding the actual database bottleneck.
+
+---
+
+## 6. Caching Layers
+
+Caching stores frequently accessed data in a faster location so the application does not repeatedly perform expensive operations.
+
+For example, a product catalog may be requested thousands of times while changing only occasionally.
+
+Instead of querying PostgreSQL for every request, the application can cache product data.
+
+### Common Caching Layers
+
+**Application Memory Cache**
+
+Stores data inside a single Go process.
+
+Advantages:
+
+- Very fast access.
+- No network request.
+- Simple for small applications.
+
+Disadvantages:
+
+- Each instance has its own cache.
+- Data disappears when the process restarts.
+- Cache invalidation becomes difficult across instances.
+
+**Distributed Cache**
+
+Stores data in a shared system such as Redis.
+
+Advantages:
+
+- Multiple API instances can share cached data.
+- Cache data can survive individual API restarts.
+- Supports expiration and more advanced data structures.
+
+Disadvantages:
+
+- Requires network communication.
+- Adds infrastructure.
+- Cache failures need to be handled.
+
+**CDN Cache**
+
+A Content Delivery Network can cache static files and selected HTTP responses near users.
+
+It is particularly useful for images, stylesheets, JavaScript files, and cacheable public content.
+
+### Cache-Aside Pattern
+
+Cache-aside is a common caching strategy.
+
+The application:
+
+1. Checks the cache.
+2. Returns cached data if available.
+3. Queries the database if the cache misses.
+4. Stores the result in the cache.
+5. Returns the result.
+
+```text
+Client
+|
+v
+Go API
+|
+v
+Cache Lookup
+|
++---- Cache Hit ----> Return Data
+|
++---- Cache Miss
+|
+v
+PostgreSQL
+|
+v
+Update Cache
+|
+v
+Return Data
+```
+
+### Example: Simple In-Memory Cache
+
+File: `cache.go`
+
+```go
+package main
+
+import (
+"sync"
+"time"
+)
+
+type cacheItem struct {
+value string
+expiresAt time.Time
+}
+
+type Cache struct {
+mu sync.RWMutex
+items map[string]cacheItem
+}
+
+func NewCache() *Cache {
+return &Cache{
+items: make(map[string]cacheItem),
+}
+}
+
+func (c *Cache) Set(
+key string,
+value string,
+ttl time.Duration,
+) {
+c.mu.Lock()
+defer c.mu.Unlock()
+
+c.items[key] = cacheItem{
+value: value,
+expiresAt: time.Now().Add(ttl),
+}
+}
+
+func (c *Cache) Get(
+key string,
+) (string, bool) {
+c.mu.RLock()
+item, ok := c.items[key]
+c.mu.RUnlock()
+
+if !ok {
+return "", false
+}
+
+if time.Now().After(item.expiresAt) {
+c.mu.Lock()
+delete(c.items, key)
+c.mu.Unlock()
+
+return "", false
+}
+
+return item.value, true
+}
+
+func (c *Cache) Delete(key string) {
+c.mu.Lock()
+defer c.mu.Unlock()
+
+delete(c.items, key)
+}
+```
+
+This cache demonstrates basic concurrency safety and expiration.
+
+It is intentionally small. A production cache may also need maximum capacity, eviction policies, cleanup, metrics, and protection against many simultaneous cache misses for the same key.
+
+### Cache Invalidation
+
+Caching introduces a consistency problem.
+
+Suppose a product price changes in PostgreSQL, but the cache still contains the old price.
+
+The application must decide when and how to invalidate or update cached data.
+
+Common strategies include:
+
+- Time-to-live expiration.
+- Explicit deletion after a successful write.
+- Updating the cache after a successful write.
+- Event-driven invalidation.
+- Versioned cache keys.
+
+A cache should never become the only authoritative source for important business data unless the system is specifically designed around that behavior.
+
+### Cache Stampede
+
+A cache stampede occurs when many requests attempt to load the same missing or expired value simultaneously.
+
+All requests may hit the database, creating unnecessary load.
+
+Possible solutions include:
+
+- Request coalescing.
+- Short randomized expiration windows.
+- Background refresh.
+- Stale-while-revalidate strategies.
+
+Caching improves scalability only when its consistency and failure behavior are designed carefully.
+
+---
+
+## 7. Queues and Background Workers
+
+Not every operation needs to finish before an HTTP response is returned.
+
+Imagine a user places an order. The application may need to:
+
+- Save the order.
+- Send a confirmation email.
+- Generate an invoice.
+- Notify a warehouse.
+- Update analytics.
+
+The order should not necessarily wait for every external operation to finish.
+
+Background processing moves suitable work outside the request-response path.
+
+### What Is a Queue?
+
+A queue stores tasks until workers are ready to process them.
+
+```text
+Client
+|
+v
+Go API
+|
++---- Save Order
+|
++---- Publish Job
+|
+v
+Job Queue
+|
++-----+-----+
+| |
+v v
+Worker A Worker B
+| |
+v v
+Send Email Generate Invoice
+```
+
+The API can respond after the critical operation and durable job publication have succeeded.
+
+Workers process the queued tasks independently.
+
+### Common Queue Technologies
+
+Examples include:
+
+- Redis-backed queues.
+- RabbitMQ.
+- Apache Kafka.
+- Amazon SQS.
+- Google Cloud Pub/Sub.
+
+These systems have different delivery, ordering, persistence, and scaling characteristics.
+
+A simple Go channel can demonstrate worker concurrency inside one process, but it is not a durable distributed queue.
+
+### In-Process Background Worker Example
+
+File: `worker.go`
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"sync"
+)
+
+type Job struct {
+ID int
+Payload string
+}
+
+func worker(
+ctx context.Context,
+id int,
+jobs <-chan Job,
+wg *sync.WaitGroup,
+) {
+defer wg.Done()
+
+for {
+select {
+case <-ctx.Done():
+return
+
+case job, ok := <-jobs:
+if !ok {
+return
+}
+
+fmt.Printf(
+"Worker %d processing job %d: %s\n",
+id,
+job.ID,
+job.Payload,
+)
+}
+}
+}
+
+func main() {
+ctx, cancel := context.WithCancel(
+context.Background(),
+)
+defer cancel()
+
+jobs := make(chan Job, 10)
+
+var wg sync.WaitGroup
+
+for i := 1; i <= 2; i++ {
+wg.Add(1)
+
+go worker(
+ctx,
+i,
+jobs,
+&wg,
+)
+}
+
+jobs <- Job{
+ID: 1,
+Payload: "send confirmation email",
+}
+
+jobs <- Job{
+ID: 2,
+Payload: "generate invoice",
+}
+
+close(jobs)
+wg.Wait()
+}
+```
+
+Run it:
+
+```bash
+go run worker.go
+```
+
+Expected output:
+
+```text
+Worker 1 processing job 1: send confirmation email
+Worker 2 processing job 2: generate invoice
+```
+
+Worker scheduling can vary, so the exact worker number assigned to each job is not guaranteed.
+
+### Production Worker Considerations
+
+A production background worker needs more than a channel.
+
+Consider:
+
+- Durable job storage.
+- Retry policies.
+- Dead-letter queues.
+- Idempotent job processing.
+- Timeouts.
+- Worker concurrency limits.
+- Graceful shutdown.
+- Monitoring of queue depth and processing failures.
+
+A job may be delivered more than once. Therefore, important operations should be idempotent or protected by deduplication.
+
+For example, processing the same payment notification twice should not charge the customer twice.
+
+### Transactional Outbox Pattern
+
+A common reliability problem occurs when an application writes an order to PostgreSQL but fails before publishing its job to a queue.
+
+The order exists, but the background operation never happens.
+
+The transactional outbox pattern solves this by storing both the business change and an event record in the same database transaction.
+
+A separate publisher reads pending outbox records and sends them to the queue.
+
+This avoids relying on two independent operations succeeding at exactly the same time.
+
+---
+
+## 8. Rate Limiting
+
+Rate limiting controls how frequently a client can make requests.
+
+Without rate limiting, one client can consume excessive CPU, database connections, memory, or external API capacity.
+
+Rate limiting is useful for:
+
+- Login endpoints.
+- Registration endpoints.
+- Password reset requests.
+- Public APIs.
+- Expensive search operations.
+- Payment and notification endpoints.
+
+### Common Rate Limiting Algorithms
+
+**Fixed Window**
+
+Counts requests inside fixed time intervals.
+
+For example, a client may be allowed 100 requests per minute.
+
+The limitation is that requests can cluster around window boundaries.
+
+**Sliding Window**
+
+Tracks requests over a moving time interval.
+
+It provides more consistent limits but may require more tracking.
+
+**Token Bucket**
+
+Tokens are added to a bucket at a fixed rate. Each request consumes a token.
+
+A client can temporarily exceed the average request rate while tokens remain available, but the bucket limits the burst size.
+
+### In-Memory Token Bucket Example
+
+File: `rate_limiter.go`
+
+```go
+package main
+
+import (
+"sync"
+"time"
+)
+
+type Limiter struct {
+mu sync.Mutex
+tokens float64
+capacity float64
+refillRate float64
+lastRefill time.Time
+}
+
+func NewLimiter(
+capacity int,
+refillRate float64,
+) *Limiter {
+return &Limiter{
+tokens: float64(capacity),
+capacity: float64(capacity),
+refillRate: refillRate,
+lastRefill: time.Now(),
+}
+}
+
+func (l *Limiter) Allow() bool {
+l.mu.Lock()
+defer l.mu.Unlock()
+
+now := time.Now()
+
+elapsed := now.Sub(l.lastRefill).Seconds()
+
+l.tokens += elapsed * l.refillRate
+
+if l.tokens > l.capacity {
+l.tokens = l.capacity
+}
+
+l.lastRefill = now
+
+if l.tokens < 1 {
+return false
+}
+
+l.tokens--
+
+return true
+}
+```
+
+This limiter allows a limited burst and replenishes tokens over time.
+
+### Protect an Endpoint
+
+```go
+func RateLimit(
+limiter *Limiter,
+next http.Handler,
+) http.Handler {
+return http.HandlerFunc(func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+if !limiter.Allow() {
+w.Header().Set("Retry-After", "1")
+
+http.Error(
+w,
+"rate limit exceeded",
+http.StatusTooManyRequests,
+)
+return
+}
+
+next.ServeHTTP(w, r)
+})
+}
+```
+
+A limiter instance can be shared by handlers inside one Go process.
+
+However, each application instance would have a separate in-memory limit. For consistent limits across multiple servers, use a shared store or an infrastructure-level rate limiter.
+
+### Rate Limiting by Client
+
+Real applications usually apply limits using a carefully chosen identity:
+
+- Authenticated user ID.
+- API key.
+- Client IP address.
+- Organization or account ID.
+- Endpoint-specific policy.
+
+Be careful when using forwarded IP headers. Trust them only when they are supplied by a trusted reverse proxy that removes or overwrites untrusted client values.
+
+---
+
+## 9. Graceful Shutdown
+
+A backend should not abruptly terminate while processing requests.
+
+Graceful shutdown allows the application to stop accepting new work and gives existing operations time to finish.
+
+This is especially important during deployments, server restarts, and container termination.
+
+### Normal Shutdown
+
+A typical graceful shutdown process:
+
+1. Receive an operating system termination signal.
+2. Stop accepting new HTTP requests.
+3. Wait for active requests to complete.
+4. Stop background workers.
+5. Close database connections.
+6. Exit the application.
+
+Go's `http.Server.Shutdown` supports graceful HTTP server shutdown.
+
+### Example
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"context"
+"errors"
+"log"
+"net/http"
+"os"
+"os/signal"
+"syscall"
+"time"
+)
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/health", func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.WriteHeader(http.StatusOK)
+w.Write([]byte("ok"))
+})
+
+server := &http.Server{
+Addr: ":8080",
+Handler: mux,
+ReadHeaderTimeout: 5 * time.Second,
+}
+
+serverErrors := make(chan error, 1)
+
+go func() {
+log.Println("server listening on :8080")
+
+err := server.ListenAndServe()
+
+if err != nil && !errors.Is(
+err,
+http.ErrServerClosed,
+) {
+serverErrors <- err
+return
+}
+
+serverErrors <- nil
+}()
+
+signalCtx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+syscall.SIGTERM,
+)
+defer stop()
+
+select {
+case err := <-serverErrors:
+if err != nil {
+log.Fatal(err)
+}
+return
+
+case <-signalCtx.Done():
+log.Println("shutdown signal received")
+}
+
+shutdownCtx, cancel := context.WithTimeout(
+context.Background(),
+10*time.Second,
+)
+defer cancel()
+
+if err := server.Shutdown(shutdownCtx); err != nil {
+log.Printf("graceful shutdown failed: %v", err)
+
+if closeErr := server.Close(); closeErr != nil {
+log.Printf("forced close failed: %v", closeErr)
+}
+}
+
+log.Println("server stopped")
+}
+```
+
+Run it:
+
+```bash
+go run main.go
+```
+
+Expected startup output:
+
+```text
+server listening on :8080
+```
+
+Press `Ctrl+C`.
+
+Expected shutdown output:
+
+```text
+shutdown signal received
+server stopped
+```
+
+Exact log timing may vary.
+
+### Why Use a Timeout?
+
+A shutdown timeout prevents the application from waiting indefinitely for requests that never finish.
+
+When the timeout expires, the application should use an appropriate forced-close strategy and report incomplete shutdown.
+
+### Database Cleanup
+
+After the HTTP server has stopped accepting requests and active handlers have finished, close the database pool:
+
+```go
+if err := db.Close(); err != nil {
+log.Printf("close database: %v", err)
+}
+```
+
+The actual shutdown order matters.
+
+Do not close the database while active HTTP handlers or workers still need it.
+
+### Background Worker Shutdown
+
+Workers should also receive cancellation signals and finish or safely abandon work according to their delivery guarantees.
+
+For durable queues, unfinished jobs should remain available for another worker rather than disappearing during shutdown.
+
+---
+
+## 10. Observability: Logs, Metrics, and Health Checks
+
+As a backend grows, developers cannot understand its behavior by looking only at HTTP responses.
+
+Observability helps explain what is happening inside a running application.
+
+Three important components are logs, metrics, and traces.
+
+### 10.1 Structured Logging
+
+Logs record events that happen inside the application.
+
+Useful information includes:
+
+- Request ID.
+- HTTP method.
+- Route.
+- Response status.
+- Request duration.
+- Error details.
+- Relevant user or operation identifiers.
+
+Go's standard library provides `log/slog` for structured logging.
+
+File: `logging.go`
+
+```go
+package main
+
+import (
+"log/slog"
+"os"
+)
+
+func main() {
+logger := slog.New(
+slog.NewJSONHandler(
+os.Stdout,
+&slog.HandlerOptions{
+Level: slog.LevelInfo,
+},
+),
+)
+
+logger.Info(
+"server started",
+"port", 8080,
+"environment", "development",
+)
+
+logger.Error(
+"database connection failed",
+"operation", "database_ping",
+)
+}
+```
+
+Run it:
+
+```bash
+go run logging.go
+```
+
+Expected output resembles:
+
+```json
+{"time":"2026-12-26T09:00:00+06:00","level":"INFO","msg":"server started","port":8080,"environment":"development"}
+{"time":"2026-12-26T09:00:00+06:00","level":"ERROR","msg":"database connection failed","operation":"database_ping"}
+```
+
+Timestamps will differ.
+
+Never log passwords, access tokens, refresh tokens, or sensitive personal information.
+
+### 10.2 Metrics
+
+Metrics are numerical measurements collected over time.
+
+Common backend metrics include:
+
+| Metric | What it tells you |
+|---|---|
+| Request rate | How many requests arrive |
+| Error rate | How often requests fail |
+| Response latency | How long requests take |
+| CPU usage | Processor consumption |
+| Memory usage | Memory consumption |
+| Database connections | Connection pool utilization |
+| Queue depth | Number of pending jobs |
+| Cache hit rate | How often cache lookups succeed |
+
+Latency is often measured using percentiles.
+
+For example:
+
+- p50: Half of requests complete within this duration.
+- p95: 95 percent of requests complete within this duration.
+- p99: 99 percent of requests complete within this duration.
+
+Average latency alone can hide slow requests that affect a smaller percentage of users.
+
+Metrics systems such as Prometheus can collect application metrics, while Grafana can visualize them.
+
+### 10.3 Distributed Tracing
+
+A request may travel through multiple services:
+
+```text
+API Gateway
+|
+v
+Go API
+|
+v
+Order Service
+|
+v
+Payment Service
+|
+v
+PostgreSQL
+```
+
+If the request takes several seconds, it may be difficult to identify which component caused the delay.
+
+Distributed tracing records the journey of a request across services.
+
+A trace contains spans representing individual operations.
+
+OpenTelemetry is a widely used instrumentation framework for collecting traces, metrics, and related telemetry.
+
+Tracing becomes particularly useful when a backend is distributed across multiple services.
+
+### 10.4 Health Checks
+
+Health endpoints help infrastructure systems understand whether an application is running and ready.
+
+A basic health handler:
+
+```go
+func Health(w http.ResponseWriter, r *http.Request) {
+w.Header().Set(
+"Content-Type",
+"application/json",
+)
+
+w.WriteHeader(http.StatusOK)
+w.Write([]byte(`{"status":"ok"}`))
+}
+```
+
+A readiness endpoint can check required dependencies:
+
+```go
+func Readiness(
+db *sql.DB,
+) http.HandlerFunc {
+return func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+ctx, cancel := context.WithTimeout(
+r.Context(),
+2*time.Second,
+)
+defer cancel()
+
+if err := db.PingContext(ctx); err != nil {
+http.Error(
+w,
+"database unavailable",
+http.StatusServiceUnavailable,
+)
+return
+}
+
+w.WriteHeader(http.StatusOK)
+w.Write([]byte("ready"))
+}
+}
+```
+
+The health endpoint can report whether the process is alive. The readiness endpoint can report whether the application is ready to handle traffic.
+
+Avoid making liveness checks depend on every external service. A temporary database problem should not necessarily cause an orchestrator to restart every application instance simultaneously.
+
+---
+
+## 11. Bottlenecks and Measuring Before Optimizing
+
+A bottleneck is a component that limits the performance or capacity of the entire system.
+
+A backend may have plenty of CPU capacity but still be slow because PostgreSQL queries take too long.
+
+Another backend may have a fast database but become slow because every request performs expensive image processing.
+
+Adding more application servers will not necessarily solve either problem.
+
+### Common Bottlenecks
+
+**CPU Bottleneck**
+
+Symptoms:
+
+- High CPU usage.
+- Slow request processing.
+- Expensive computation.
+- Large JSON transformations.
+
+Possible improvements:
+
+- Optimize algorithms.
+- Reduce unnecessary computation.
+- Profile CPU usage.
+- Move suitable expensive work to background workers.
+
+**Memory Bottleneck**
+
+Symptoms:
+
+- High memory consumption.
+- Frequent garbage collection.
+- Out-of-memory failures.
+- Large in-memory caches.
+
+Possible improvements:
+
+- Reduce unnecessary allocations.
+- Limit cache size.
+- Process large datasets in batches.
+- Avoid retaining unused objects.
+
+**Database Bottleneck**
+
+Symptoms:
+
+- Slow queries.
+- Connection pool exhaustion.
+- High database CPU usage.
+- Long transaction durations.
+
+Possible improvements:
+
+- Inspect query plans.
+- Add suitable indexes.
+- Reduce unnecessary queries.
+- Tune connection pools.
+- Consider read replicas when appropriate.
+
+**Network Bottleneck**
+
+Symptoms:
+
+- High request latency.
+- Large response payloads.
+- Slow external services.
+- Connection timeouts.
+
+Possible improvements:
+
+- Reduce response sizes.
+- Use compression where appropriate.
+- Apply caching.
+- Avoid unnecessary external calls.
+
+### Measure First
+
+Do not optimize based only on assumptions.
+
+Go provides built-in profiling support through `runtime/pprof` and the `net/http/pprof` package.
+
+A development-only profiling endpoint can be registered using:
+
+```go
+import (
+"net/http"
+_ "net/http/pprof"
+)
+
+func main() {
+go func() {
+http.ListenAndServe(
+"localhost:6060",
+nil,
+)
+}()
+
+// Start the main application server here.
+}
+```
+
+This exposes profiling endpoints on localhost.
+
+Do not expose profiling endpoints publicly without strict access controls. They can reveal sensitive information and consume resources.
+
+You can collect a CPU profile:
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/profile
+```
+
+You can inspect memory usage:
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/heap
+```
+
+For an interactive profile session, useful commands include:
+
+```text
+top
+list functionName
+web
+```
+
+Profiling helps identify where time and memory are actually being spent.
+
+### A Practical Optimization Workflow
+
+1. Establish a baseline under a representative workload.
+2. Identify the slowest or most expensive component.
+3. Collect metrics and profiles.
+4. Make one targeted change.
+5. Run the same workload again.
+6. Compare performance and resource usage.
+7. Keep the change only if it provides a measurable benefit without unacceptable tradeoffs.
+
+Optimization should be driven by evidence.
+
+---
+
+## 12. Complete Example: A Small Scalable Go API
+
+Now combine several scalability concepts into one runnable application.
+
+This example demonstrates:
+
+- Multiple requests handled by Go's HTTP server.
+- Stateless request handling.
+- In-memory caching.
+- Rate limiting.
+- Health and readiness endpoints.
+- Structured logging.
+- Graceful shutdown.
+
+It does not implement a distributed cache, durable queue, load balancer, or production database. Those require external infrastructure and are intentionally kept separate from this small example.
+
+### Project Structure
+
+```text
+scalable-api/
+├── go.mod
+├── main.go
+├── cache.go
+├── limiter.go
+└── handler.go
+```
+
+Create the project:
+
+```bash
+mkdir scalable-api
+cd scalable-api
+
+go mod init example.com/scalable-api
+```
+
+### Step 1: Implement the Cache
+
+File: `cache.go`
+
+```go
+package main
+
+import (
+"sync"
+"time"
+)
+
+type cacheEntry struct {
+value string
+expiresAt time.Time
+}
+
+type Cache struct {
+mu sync.RWMutex
+items map[string]cacheEntry
+}
+
+func NewCache() *Cache {
+return &Cache{
+items: make(map[string]cacheEntry),
+}
+}
+
+func (c *Cache) Get(
+key string,
+) (string, bool) {
+c.mu.RLock()
+entry, ok := c.items[key]
+c.mu.RUnlock()
+
+if !ok {
+return "", false
+}
+
+if time.Now().After(entry.expiresAt) {
+c.mu.Lock()
+delete(c.items, key)
+c.mu.Unlock()
+
+return "", false
+}
+
+return entry.value, true
+}
+
+func (c *Cache) Set(
+key string,
+value string,
+ttl time.Duration,
+) {
+c.mu.Lock()
+defer c.mu.Unlock()
+
+c.items[key] = cacheEntry{
+value: value,
+expiresAt: time.Now().Add(ttl),
+}
+}
+```
+
+The cache is shared between handlers in the same process.
+
+It uses a mutex to protect concurrent access. In a horizontally scaled deployment, each instance would have its own cache unless a shared cache service were introduced.
+
+### Step 2: Implement Rate Limiting
+
+File: `limiter.go`
+
+```go
+package main
+
+import (
+"sync"
+"time"
+)
+
+type Limiter struct {
+mu sync.Mutex
+tokens float64
+capacity float64
+refillRate float64
+lastRefill time.Time
+}
+
+func NewLimiter(
+capacity int,
+refillRate float64,
+) *Limiter {
+return &Limiter{
+tokens: float64(capacity),
+capacity: float64(capacity),
+refillRate: refillRate,
+lastRefill: time.Now(),
+}
+}
+
+func (l *Limiter) Allow() bool {
+l.mu.Lock()
+defer l.mu.Unlock()
+
+now := time.Now()
+
+elapsed := now.Sub(l.lastRefill).Seconds()
+
+l.tokens += elapsed * l.refillRate
+
+if l.tokens > l.capacity {
+l.tokens = l.capacity
+}
+
+l.lastRefill = now
+
+if l.tokens < 1 {
+return false
+}
+
+l.tokens--
+
+return true
+}
+```
+
+This example uses one limiter for the application.
+
+A production system should usually identify clients separately and use shared rate-limit state when requests can reach multiple instances.
+
+### Step 3: Implement HTTP Handlers
+
+File: `handler.go`
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"net/http"
+"time"
+)
+
+type API struct {
+cache *Cache
+}
+
+func NewAPI(cache *Cache) *API {
+return &API{
+cache: cache,
+}
+}
+
+func (api *API) Product(
+w http.ResponseWriter,
+r *http.Request,
+) {
+const key = "product-101"
+
+if value, ok := api.cache.Get(key); ok {
+w.Header().Set(
+"Content-Type",
+"text/plain; charset=utf-8",
+)
+
+fmt.Fprintln(w, value)
+return
+}
+
+// Represents an expensive data lookup.
+ctx, cancel := context.WithTimeout(
+r.Context(),
+2*time.Second,
+)
+defer cancel()
+
+select {
+case <-ctx.Done():
+http.Error(
+w,
+"request timeout",
+http.StatusRequestTimeout,
+)
+return
+
+case <-time.After(100 * time.Millisecond):
+}
+
+value := "Product: Go Backend Course"
+
+api.cache.Set(
+key,
+value,
+30*time.Second,
+)
+
+w.Header().Set(
+"Content-Type",
+"text/plain; charset=utf-8",
+)
+
+fmt.Fprintln(w, value)
+}
+
+func Health(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.Header().Set(
+"Content-Type",
+"application/json",
+)
+
+w.WriteHeader(http.StatusOK)
+w.Write([]byte(`{"status":"ok"}`))
+}
+
+func Readiness(
+w http.ResponseWriter,
+r *http.Request,
+) {
+w.Header().Set(
+"Content-Type",
+"application/json",
+)
+
+w.WriteHeader(http.StatusOK)
+w.Write([]byte(`{"status":"ready"}`))
+}
+```
+
+The product handler simulates an expensive lookup so that repeated requests can demonstrate caching.
+
+In a real application, the lookup would use a repository or service backed by a database.
+
+### Step 4: Wire the Application
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"context"
+"errors"
+"log"
+"log/slog"
+"net/http"
+"os"
+"os/signal"
+"time"
+)
+
+func main() {
+logger := slog.New(
+slog.NewJSONHandler(
+os.Stdout,
+nil,
+),
+)
+
+cache := NewCache()
+api := NewAPI(cache)
+
+limiter := NewLimiter(
+5,
+1,
+)
+
+mux := http.NewServeMux()
+
+mux.HandleFunc(
+"/health",
+Health,
+)
+
+mux.HandleFunc(
+"/ready",
+Readiness,
+)
+
+mux.Handle(
+"/products",
+RateLimit(limiter, http.HandlerFunc(api.Product)),
+)
+
+server := &http.Server{
+Addr: ":8080",
+Handler: requestLogger(logger, mux),
+ReadHeaderTimeout: 5 * time.Second,
+}
+
+serverErrors := make(chan error, 1)
+
+go func() {
+logger.Info("server started", "address", server.Addr)
+
+err := server.ListenAndServe()
+
+if err != nil && !errors.Is(
+err,
+http.ErrServerClosed,
+) {
+serverErrors <- err
+return
+}
+
+serverErrors <- nil
+}()
+
+signalCtx, stop := signal.NotifyContext(
+context.Background(),
+os.Interrupt,
+)
+defer stop()
+
+select {
+case err := <-serverErrors:
+if err != nil {
+log.Fatal(err)
+}
+return
+
+case <-signalCtx.Done():
+logger.Info("shutdown signal received")
+}
+
+shutdownCtx, cancel := context.WithTimeout(
+context.Background(),
+10*time.Second,
+)
+defer cancel()
+
+if err := server.Shutdown(shutdownCtx); err != nil {
+logger.Error("shutdown failed", "error", err)
+
+if closeErr := server.Close(); closeErr != nil {
+logger.Error("forced close failed", "error", closeErr)
+}
+}
+
+logger.Info("server stopped")
+}
+
+func RateLimit(
+limiter *Limiter,
+next http.Handler,
+) http.Handler {
+return http.HandlerFunc(func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+if !limiter.Allow() {
+w.Header().Set("Retry-After", "1")
+
+http.Error(
+w,
+"rate limit exceeded",
+http.StatusTooManyRequests,
+)
+return
+}
+
+next.ServeHTTP(w, r)
+})
+}
+
+func requestLogger(
+logger *slog.Logger,
+next http.Handler,
+) http.Handler {
+return http.HandlerFunc(func(
+w http.ResponseWriter,
+r *http.Request,
+) {
+started := time.Now()
+
+next.ServeHTTP(w, r)
+
+logger.Info(
+"http request",
+"method", r.Method,
+"path", r.URL.Path,
+"duration", time.Since(started).String(),
+)
+})
+}
+```
+
+The example uses a shared cache and limiter within the process. The request logger records basic request information, and the HTTP server supports graceful shutdown.
+
+For production, use a response-writer wrapper to record HTTP status codes correctly, configure request timeouts, and add real dependency checks to readiness.
+
+### Step 5: Run the API
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+{"time":"...","level":"INFO","msg":"server started","address":":8080"}
+```
+
+The timestamp and JSON formatting may vary.
+
+### Step 6: Test the Health Endpoint
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```json
+{"status":"ok"}
+```
+
+Test readiness:
+
+```bash
+curl http://localhost:8080/ready
+```
+
+Expected output:
+
+```json
+{"status":"ready"}
+```
+
+### Step 7: Test the Product Endpoint
+
+```bash
+curl http://localhost:8080/products
+```
+
+Expected output:
+
+```text
+Product: Go Backend Course
+```
+
+Call it again:
+
+```bash
+curl http://localhost:8080/products
+```
+
+The second request should use the cached value rather than waiting for the simulated database lookup.
+
+### Step 8: Test Rate Limiting
+
+Send several requests quickly:
+
+```bash
+for i in {1..10}; do
+curl -i http://localhost:8080/products
+done
+```
+
+The limiter starts with five tokens and refills at one token per second.
+
+Some requests will eventually receive:
+
+```http
+HTTP/1.1 429 Too Many Requests
+Retry-After: 1
+```
+
+The exact number of successful requests depends on timing and token replenishment.
+
+### Step 9: Test Graceful Shutdown
+
+Press `Ctrl+C` in the server terminal.
+
+Expected output includes:
+
+```text
+shutdown signal received
+server stopped
+```
+
+### What This Example Demonstrates
+
+The example combines several backend scalability ideas:
+
+- HTTP handlers process requests independently.
+- Shared application components are initialized once.
+- The cache avoids repeated expensive lookups.
+- Rate limiting controls request bursts.
+- Health endpoints expose application status.
+- Structured logs record request activity.
+- Graceful shutdown allows controlled termination.
+
+The next step toward a production architecture would be replacing the in-memory cache and limiter with shared infrastructure, adding PostgreSQL with a carefully configured connection pool, and using durable queues for background operations.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Scaling Application Servers Without Checking the Database
+
+Adding more API instances can increase the number of simultaneous database queries and connections.
+
+If PostgreSQL is already overloaded, adding application servers can make the problem worse.
+
+Measure database load and connection usage before increasing instance count.
+
+### 2. Keeping Important State in Local Memory
+
+Local memory is not shared between application instances and disappears when a process restarts.
+
+Use a database, distributed cache, or another shared system for essential application state.
+
+### 3. Using Too Many Database Connections
+
+Every Go application instance can create its own database connection pool.
+
+A large pool multiplied across many instances can exhaust database connection limits.
+
+Calculate the total potential connections across the deployment.
+
+### 4. Caching Without an Invalidation Strategy
+
+Cached data can become outdated after a database update.
+
+Define expiration and invalidation behavior before introducing a cache into business-critical operations.
+
+### 5. Treating Go Channels as Durable Queues
+
+A channel stores jobs only in process memory.
+
+If the application crashes, pending jobs can disappear.
+
+Use a durable queue when background tasks must survive application failures.
+
+### 6. Applying Only In-Memory Rate Limiting
+
+An in-memory limiter is independent inside each application instance.
+
+Adding more servers can multiply the effective request allowance.
+
+Use shared rate-limit state or an appropriate gateway when consistent limits are required.
+
+### 7. Ignoring Graceful Shutdown
+
+Abrupt termination can interrupt requests and background work.
+
+Use shutdown signals, timeouts, and coordinated worker termination.
+
+### 8. Optimizing Without Measurements
+
+Changing code based on assumptions can introduce complexity without improving performance.
+
+Use metrics, query plans, benchmarks, and profiling to identify actual bottlenecks.
+
+### 9. Treating Health Checks as a Complete Monitoring System
+
+A successful health response does not prove that the entire application is performing well.
+
+Monitor latency, error rates, database connections, memory, CPU, and background queue health.
+
+### 10. Introducing Microservices Too Early
+
+Splitting a small application into many services adds networking, deployment, monitoring, and data-consistency challenges.
+
+Start with a well-structured application and separate services only when there is a concrete architectural or organizational reason.
+
+---
+
+## 14. Practice Exercises
+
+### Exercise 1: Database and Cache Optimization
+
+Build a product API backed by PostgreSQL.
+
+Requirements:
+
+- Create a products table.
+- Add an index on the frequently searched product column.
+- Use `database/sql` with a configured connection pool.
+- Implement a cache-aside lookup.
+- Invalidate the cache after updating a product.
+- Compare query performance with and without caching.
+
+**Goal:** Understand database optimization, pooling, and cache consistency.
+
+### Exercise 2: Background Job Processing
+
+Build a background worker system for sending order confirmation emails.
+
+Requirements:
+
+- Create a job structure.
+- Use a queue to store pending jobs.
+- Run multiple workers concurrently.
+- Add retry behavior for failed jobs.
+- Prevent duplicate processing from causing duplicate emails.
+- Stop workers gracefully when the application shuts down.
+
+**Goal:** Understand asynchronous processing, worker concurrency, and job reliability.
+
+### Exercise 3: Scalable API Operations
+
+Extend the complete API example.
+
+Requirements:
+
+- Add a request ID to every incoming request.
+- Record request duration.
+- Add a separate rate limit for each client.
+- Implement a readiness check using a real database connection.
+- Add graceful shutdown for HTTP handlers and background workers.
+- Collect request count and error metrics.
+
+**Goal:** Understand how scalability and observability work together in a running backend.
+
+### Solutions
+
+#### Solution 1: Database and Cache Optimization
+
+A simple indexed products table:
+
+```sql
+CREATE TABLE products (
+id BIGSERIAL PRIMARY KEY,
+name TEXT NOT NULL,
+price NUMERIC(12, 2) NOT NULL,
+created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_products_name
+ON products(name);
+```
+
+A repository method can retrieve products using a parameterized query:
+
+```go
+func FindProduct(
+ctx context.Context,
+db *sql.DB,
+name string,
+) (Product, error) {
+var product Product
+
+err := db.QueryRowContext(
+ctx,
+`
+SELECT id, name, price
+FROM products
+WHERE name = $1
+`,
+name,
+).Scan(
+&product.ID,
+&product.Name,
+&product.Price,
+)
+
+if err != nil {
+return Product{}, fmt.Errorf(
+"find product: %w",
+err,
+)
+}
+
+return product, nil
+}
+```
+
+The service should check the cache first, query PostgreSQL on a cache miss, and store successful results.
+
+After a successful product update, invalidate the corresponding cache key. Use `EXPLAIN ANALYZE` and representative benchmarks to compare the database behavior.
+
+#### Solution 2: Background Job Processing
+
+A basic job model:
+
+```go
+type EmailJob struct {
+ID string
+OrderID string
+Email string
+}
+```
+
+A worker can process jobs using a context:
+
+```go
+func emailWorker(
+ctx context.Context,
+jobs <-chan EmailJob,
+) {
+for {
+select {
+case <-ctx.Done():
+return
+
+case job, ok := <-jobs:
+if !ok {
+return
+}
+
+processEmail(job)
+}
+}
+}
+```
+
+For production, replace the in-memory channel with a durable queue.
+
+Use the job ID or order ID as an idempotency key, apply bounded retries, and move permanently failing jobs into a dead-letter queue. The email operation should be designed so that retrying a job does not create unintended duplicate effects.
+
+#### Solution 3: Scalable API Operations
+
+A request ID can be generated using `crypto/rand` and stored in request context.
+
+A middleware can:
+
+1. Generate or validate the request ID.
+2. Add it to request context.
+3. Include it in response headers.
+4. Attach it to structured logs.
+
+For rate limiting, identify the client using a trusted API key or authenticated user ID. Store counters or token-bucket state in a shared service when multiple API instances must enforce the same limit.
+
+For readiness, use `db.PingContext` with a short timeout. For graceful shutdown, stop HTTP traffic first, allow active handlers to finish, then stop workers and close database connections.
+
+Useful metrics include request count, error count, latency percentiles, active database connections, and queue depth.
+
+---
+
+## Summary
+
+- Scalability means handling increasing workloads while maintaining acceptable performance and reliability.
+- Vertical scaling upgrades an existing server, while horizontal scaling adds more application instances.
+- Stateless services make horizontal scaling easier by keeping essential shared state outside individual instances.
+- Load balancers distribute requests and should avoid unhealthy backend instances.
+- Database indexes, efficient queries, and connection pooling are important foundations of database scalability.
+- Read replicas can distribute read workloads, but replication lag must be considered.
+- Caching reduces repeated expensive operations, but requires a clear invalidation and consistency strategy.
+- Queues and background workers move suitable tasks outside the HTTP request-response path.
+- Durable queues, retries, idempotency, and dead-letter handling improve background job reliability.
+- Rate limiting protects backend resources from excessive request traffic.
+- Graceful shutdown allows active requests and workers to finish safely.
+- Observability combines structured logs, metrics, traces, and health checks.
+- Identify bottlenecks using measurements, profiling, query plans, and representative workloads before optimizing.
+- Start with a simple, well-structured backend and introduce distributed infrastructure only when actual requirements justify it.

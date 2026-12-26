@@ -1,36 +1,1118 @@
 ---
 title: "Layered Architecture"
-description: "Learn about layered architecture in Go."
 order: 2
 section: "Go - Backend Architecture"
-slug: "layered-architecture"
+description: "Understand how to organize Go backend applications using handler, service, and repository layers with clear responsibilities and dependency boundaries."
 ---
 
-## Overview
+Imagine a restaurant. When a customer places an order, the waiter receives the request, the kitchen prepares the food, and the inventory department checks whether the required ingredients are available. Each department has a different responsibility, but they work together to complete one task.
 
-Layered Architecture fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A backend application works similarly. An HTTP handler receives a request, a service handles the application logic, and a repository communicates with the database.
 
-## Key Concepts
+This design is called layered architecture. It separates an application into logical layers so that each component has a clear responsibility and can be developed, tested, and maintained independently.
 
-- Understand the core idea behind layered architecture.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is Layered Architecture?
+
+Layered architecture organizes an application into separate layers, where each layer handles a particular responsibility.
+
+In a typical Go backend, three important layers are:
+
+1. **Handler layer:** Receives HTTP requests and sends HTTP responses.
+2. **Service layer:** Implements business logic and application rules.
+3. **Repository layer:** Handles data storage and retrieval.
+
+A simplified project structure looks like this:
+
+```text
+my-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ └── user/
+│ ├── handler.go
+│ ├── service.go
+│ └── repository.go
+└── go.mod
+```
+
+Each layer communicates with the layer responsible for the next operation.
+
+The purpose is not to create more files. It is to prevent HTTP handling, business rules, and database operations from becoming tightly connected.
+
+---
+
+## 2. Understanding the Handler Layer
+
+The handler layer is the entry point for HTTP requests.
+
+When a client sends a request to your API, the handler receives it, reads the required information, calls the appropriate service, and returns an HTTP response.
+
+Its responsibilities include:
+
+- Reading URL parameters and query parameters.
+- Decoding JSON request bodies.
+- Validating basic request formats.
+- Calling service methods.
+- Converting results into HTTP responses.
+- Returning appropriate HTTP status codes.
+
+A handler should not contain complicated business rules or direct database queries.
+
+**File: internal/user/handler.go**
+
+```go
+package user
+
+import (
+"encoding/json"
+"net/http"
+)
+
+type Handler struct {
+service *Service
+}
+
+func NewHandler(service *Service) *Handler {
+return &Handler{
+service: service,
+}
+}
+
+func (h *Handler) GetUser(w http.ResponseWriter, r *http.Request) {
+name := r.URL.Query().Get("name")
+
+result, err := h.service.GetUser(name)
+if err != nil {
+http.Error(w, err.Error(), http.StatusBadRequest)
+return
+}
+
+w.Header().Set("Content-Type", "application/json")
+
+json.NewEncoder(w).Encode(map[string]string{
+"name": result,
+})
+}
+```
+
+The handler does not know how the user is stored. It only knows that the service can provide the requested information.
+
+This separation makes the HTTP layer easier to modify without changing the business logic.
+
+---
+
+## 3. Understanding the Service Layer
+
+The service layer contains the application's business logic.
+
+It decides what should happen when an operation is requested. For example, registering a user may require checking whether the username is valid, ensuring it is not already registered, and preparing the information for storage.
+
+Typical responsibilities include:
+
+- Applying business rules.
+- Validating business requirements.
+- Coordinating multiple repositories.
+- Managing application workflows.
+- Enforcing rules before data is saved.
+- Returning meaningful errors.
+
+The service should not depend on HTTP request or response objects.
+
+**File: internal/user/service.go**
+
+```go
+package user
+
+import (
+"errors"
+"strings"
+)
+
+type Service struct {
+repository Repository
+}
+
+func NewService(repository Repository) *Service {
+return &Service{
+repository: repository,
+}
+}
+
+func (s *Service) GetUser(name string) (string, error) {
+name = strings.TrimSpace(name)
+
+if name == "" {
+return "", errors.New("username is required")
+}
+
+return s.repository.FindUser(name)
+}
+```
+
+Notice that the service receives a repository through its constructor.
+
+It does not create database connections or execute SQL queries directly. Instead, it delegates data access to the repository.
+
+This makes the service independent of the underlying storage implementation.
+
+---
+
+## 4. Understanding the Repository Layer
+
+The repository layer handles data access.
+
+It communicates with databases or other storage systems and provides methods that the service can use to retrieve or modify data.
+
+Typical responsibilities include:
+
+- Executing database queries.
+- Inserting and updating records.
+- Deleting records.
+- Retrieving information.
+- Mapping database results into application data structures.
+- Handling database-related errors.
+
+A repository should not contain HTTP response logic or application-specific workflows.
+
+For example, a repository might use Go's `database/sql` package to retrieve a user.
+
+**File: internal/user/repository.go**
+
+```go
+package user
+
+import (
+"database/sql"
+"errors"
+)
+
+type Repository interface {
+FindUser(name string) (string, error)
+}
+
+type PostgresRepository struct {
+db *sql.DB
+}
+
+func NewPostgresRepository(db *sql.DB) *PostgresRepository {
+return &PostgresRepository{
+db: db,
+}
+}
+
+func (r *PostgresRepository) FindUser(name string) (string, error) {
+var username string
+
+err := r.db.QueryRow(
+"SELECT username FROM users WHERE username = $1",
+name,
+).Scan(&username)
+
+if errors.Is(err, sql.ErrNoRows) {
+return "", errors.New("user not found")
+}
+
+if err != nil {
+return "", err
+}
+
+return username, nil
+}
+```
+
+The repository depends on `database/sql`, but the service does not need to know which database is being used.
+
+You can replace the PostgreSQL implementation with another storage implementation without changing the service, provided the replacement satisfies the repository interface.
+
+---
+
+## 5. Understanding Request Flow Through Layers
+
+The three layers work together to process an application request.
+
+Consider a client requesting a user by username.
+
+The request follows this sequence:
+
+1. The client sends an HTTP request.
+2. The handler extracts the username.
+3. The handler calls the service.
+4. The service checks the business requirements.
+5. The service calls the repository.
+6. The repository retrieves the user from the database.
+7. The result travels back through the service and handler.
+8. The handler sends the HTTP response.
+
+The architecture can be represented as:
+
+```text
+HTTP Client
+|
+v
+Handler Layer
+|
+v
+Service Layer
+|
+v
+Repository Layer
+|
+v
+Database
+
+Response travels back
+through the same layers
+```
+
+Each layer knows only what it needs to perform its responsibility.
+
+For example, the repository does not need to know whether the request came from a browser, mobile application, or another backend service.
+
+Likewise, the service does not need to know whether the data came from PostgreSQL, a mock repository, or another storage implementation.
+
+This separation reduces coupling between application components.
+
+---
+
+## 6. Understanding Dependency Direction
+
+Dependency direction is one of the most important concepts in layered architecture.
+
+A common rule is that dependencies should point toward the application's core business logic rather than allowing business logic to depend directly on external infrastructure.
+
+For a simple layered backend, the dependency relationships look like this:
+
+```text
+Handler
+|
+v
+Service
+|
+v
+Repository
+|
+v
+Database
+```
+
+The handler depends on the service, and the service depends on the repository abstraction.
+
+The repository implementation depends on the database.
+
+However, the service should not directly depend on PostgreSQL, HTTP, or a particular database driver.
+
+This is where interfaces become useful.
+
+### Why dependency direction matters
+
+Imagine changing your application from PostgreSQL to another database.
+
+If your business logic contains SQL queries everywhere, changing the database becomes expensive.
+
+If the service depends on a repository interface, you can replace the repository implementation while keeping the service unchanged.
+
+This is a practical way to reduce coupling.
+
+The dependency direction is about controlling which components know about other components, not simply arranging folders in a particular order.
+
+---
+
+## 7. Using Interfaces at Layer Boundaries
+
+Go interfaces allow one component to depend on behavior rather than a specific implementation.
+
+Consider a service that needs to retrieve users.
+
+It does not need to know whether the repository uses PostgreSQL, an in-memory map, or a test fixture.
+
+It only needs a type that implements the required method.
+
+**File: internal/user/repository.go**
+
+```go
+package user
+
+type Repository interface {
+FindUser(name string) (string, error)
+}
+```
+
+The service depends on this interface:
+
+**File: internal/user/service.go**
+
+```go
+package user
+
+import "errors"
+
+type Service struct {
+repository Repository
+}
+
+func NewService(repository Repository) *Service {
+return &Service{
+repository: repository,
+}
+}
+
+func (s *Service) GetUser(name string) (string, error) {
+if name == "" {
+return "", errors.New("username is required")
+}
+
+return s.repository.FindUser(name)
+}
+```
+
+Any implementation with the correct method automatically satisfies the interface.
+
+Go does not require an explicit declaration such as `implements Repository`.
+
+### Why define interfaces near the consumer?
+
+In Go, small interfaces are often best defined in the package that needs the behavior.
+
+For example, the user service needs a repository that can find users. The service package can define that contract without depending on the details of a specific database implementation.
+
+This keeps interfaces focused on actual requirements.
+
+Do not create interfaces for every struct automatically. Introduce them when they provide a useful boundary, alternative implementation, or testing benefit.
+
+---
+
+## 8. Complete Example: Wiring All Three Layers
+
+Now build a complete runnable example using only Go's standard library.
+
+Instead of connecting to a real database, this example uses an in-memory repository. The architecture remains the same, but you can run it without installing PostgreSQL or another database.
+
+### Project structure
+
+```text
+layered-api/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ └── user/
+│ ├── handler.go
+│ ├── service.go
+│ └── repository.go
+└── go.mod
+```
+
+Initialize the project:
+
+```bash
+mkdir layered-api
+cd layered-api
+
+go mod init example.com/layered-api
+
+mkdir -p cmd/api internal/user
+```
+
+### Step 1: Create the repository
+
+The repository will store and retrieve users from an in-memory map.
+
+**File: internal/user/repository.go**
+
+```go
+package user
+
+import (
+"errors"
+"strings"
+)
+
+type Repository interface {
+FindUser(name string) (string, error)
+}
+
+type MemoryRepository struct {
+users map[string]string
+}
+
+func NewMemoryRepository() *MemoryRepository {
+return &MemoryRepository{
+users: map[string]string{
+"siam": "Siam",
+"rahim": "Rahim",
+},
+}
+}
+
+func (r *MemoryRepository) FindUser(name string) (string, error) {
+name = strings.ToLower(name)
+
+username, exists := r.users[name]
+if !exists {
+return "", errors.New("user not found")
+}
+
+return username, nil
+}
+```
+
+The repository owns the data and provides the `FindUser` method.
+
+The service does not need to know that a map is being used.
+
+### Step 2: Create the service
+
+The service validates the username and delegates retrieval to the repository.
+
+**File: internal/user/service.go**
+
+```go
+package user
+
+import (
+"errors"
+"strings"
+)
+
+type Service struct {
+repository Repository
+}
+
+func NewService(repository Repository) *Service {
+return &Service{
+repository: repository,
+}
+}
+
+func (s *Service) GetUser(name string) (string, error) {
+name = strings.TrimSpace(name)
+
+if name == "" {
+return "", errors.New("username is required")
+}
+
+return s.repository.FindUser(name)
+}
+```
+
+The service does not import `net/http` or know anything about HTTP status codes.
+
+It only implements application logic.
+
+### Step 3: Create the handler
+
+The handler receives HTTP requests and communicates with the service.
+
+**File: internal/user/handler.go**
+
+```go
+package user
+
+import (
+"encoding/json"
+"net/http"
+)
+
+type Handler struct {
+service *Service
+}
+
+func NewHandler(service *Service) *Handler {
+return &Handler{
+service: service,
+}
+}
+
+func (h *Handler) GetUser(w http.ResponseWriter, r *http.Request) {
+name := r.URL.Query().Get("name")
+
+username, err := h.service.GetUser(name)
+if err != nil {
+http.Error(w, err.Error(), http.StatusBadRequest)
+return
+}
+
+w.Header().Set("Content-Type", "application/json")
+
+response := map[string]string{
+"username": username,
+}
+
+json.NewEncoder(w).Encode(response)
+}
+```
+
+The handler translates the HTTP request into a service call and translates the result into JSON.
+
+It does not directly access the repository.
+
+### Step 4: Wire the layers together
+
+The `main.go` file creates each component and connects them.
+
+**File: cmd/api/main.go**
 
 ```go
 package main
 
-import "fmt"
+import (
+"log"
+"net/http"
+
+"example.com/layered-api/internal/user"
+)
 
 func main() {
-	fmt.Println("Hello from Layered Architecture")
+repository := user.NewMemoryRepository()
+
+service := user.NewService(repository)
+
+handler := user.NewHandler(service)
+
+mux := http.NewServeMux()
+
+mux.HandleFunc("GET /users", handler.GetUser)
+
+log.Println("Server running on :8080")
+
+if err := http.ListenAndServe(":8080", mux); err != nil {
+log.Fatal(err)
+}
 }
 ```
 
-## Next Steps
+Notice the initialization order:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying layered architecture to a small project.
+1. Create the repository.
+2. Inject it into the service.
+3. Inject the service into the handler.
+4. Register the handler with the HTTP router.
+5. Start the server.
+
+This is dependency injection through constructor functions.
+
+The application entry point knows how the components are assembled, but individual layers do not need to construct their dependencies.
+
+### Step 5: Run the application
+
+From the project root:
+
+```bash
+go run ./cmd/api
+```
+
+Expected terminal output:
+
+```text
+Server running on :8080
+```
+
+Open another terminal and request an existing user:
+
+```bash
+curl "http://localhost:8080/users?name=siam"
+```
+
+Expected output:
+
+```json
+{"username":"Siam"}
+```
+
+Try another existing user:
+
+```bash
+curl "http://localhost:8080/users?name=rahim"
+```
+
+Expected output:
+
+```json
+{"username":"Rahim"}
+```
+
+Try a username that does not exist:
+
+```bash
+curl -i "http://localhost:8080/users?name=unknown"
+```
+
+Expected response:
+
+```text
+HTTP/1.1 400 Bad Request
+
+user not found
+```
+
+The example demonstrates how the handler, service, and repository collaborate without mixing their responsibilities.
+
+---
+
+## 9. When Layered Architecture Helps
+
+Layered architecture is especially useful when an application has multiple responsibilities and its business logic is becoming difficult to manage.
+
+Consider using it when:
+
+- Your API has several business features.
+- Business rules are becoming complicated.
+- Database operations need to be separated from application logic.
+- You want to test services independently.
+- Multiple developers work on different application components.
+- You may need to replace infrastructure implementations.
+- Several HTTP endpoints use the same business operations.
+
+For example, an e-commerce application may have authentication, product management, inventory, payments, and order processing.
+
+Separating these responsibilities makes the application easier to understand and extend.
+
+### When layering becomes unnecessary ceremony
+
+Not every application needs three layers.
+
+Imagine a small health-check API with one endpoint that returns a simple status message.
+
+Creating a handler, service, repository interface, repository implementation, and several constructor functions would add complexity without providing meaningful benefits.
+
+A simple handler may be sufficient.
+
+Layering should solve real problems rather than satisfy an architectural checklist.
+
+**Remember:** Good architecture is not about having the most layers. It is about having clear boundaries that make the application easier to change.
+
+---
+
+## 10. Common Mistakes
+
+### 1. Putting Business Logic Inside Handlers
+
+A handler that validates business rules, calculates prices, performs database queries, and generates responses becomes difficult to maintain.
+
+**Solution:** Move reusable business operations into the service layer and database operations into repositories.
+
+### 2. Allowing Services to Depend on HTTP
+
+Passing `http.ResponseWriter` or `*http.Request` into service methods tightly connects business logic to the HTTP framework.
+
+**Solution:** Pass ordinary values and application data into services. Let handlers manage HTTP-specific responsibilities.
+
+### 3. Creating Leaky Layers
+
+A leaky layer exposes implementation details that other layers should not need to understand.
+
+For example, returning database-specific result objects directly from repositories forces the service to understand database implementation details.
+
+**Solution:** Return application-level data types and meaningful errors from repository methods.
+
+### 4. Skipping Layers Without a Reason
+
+Calling the repository directly from an HTTP handler may seem convenient, but it can spread database access and business decisions throughout the application.
+
+**Solution:** Use the service layer when application rules or workflows need to be centralized. For genuinely trivial operations, avoid unnecessary abstractions rather than blindly adding layers.
+
+### 5. Creating Too Many Interfaces
+
+Defining interfaces for every struct adds unnecessary code and makes simple applications harder to navigate.
+
+**Solution:** Introduce interfaces at meaningful boundaries where they support testing, multiple implementations, or dependency separation.
+
+### 6. Making the Repository Handle Business Rules
+
+A repository should retrieve and store data, not decide whether a customer is eligible for a discount or whether an order can be placed.
+
+**Solution:** Keep business decisions in the service layer and data access in the repository.
+
+### 7. Building Dependencies Inside Every Layer
+
+If handlers construct services and services construct database connections, components become tightly coupled to their implementations.
+
+**Solution:** Construct dependencies in the composition root and inject them through constructors.
+
+---
+
+## 11. Practice Exercises
+
+Use these exercises to strengthen your understanding of layered architecture.
+
+### Exercise 1: Build a Product API
+
+Create a small Go application with three layers.
+
+Requirements:
+
+- Create a `product` package.
+- Implement a repository that stores products in memory.
+- Create a service with a `GetProduct` method.
+- Create an HTTP handler.
+- Return product information as JSON.
+- Use constructor functions to inject dependencies.
+
+Expected behavior:
+
+```text
+GET /products?id=1
+
+{"id":"1","name":"Laptop"}
+```
+
+### Exercise 2: Introduce a Repository Interface
+
+Modify your existing product application.
+
+Requirements:
+
+- Define a `ProductRepository` interface.
+- Make the service depend on the interface.
+- Create an in-memory implementation.
+- Create a second implementation using a different in-memory data source.
+- Verify that the service works with either implementation without modification.
+
+Focus on understanding how interfaces reduce coupling.
+
+### Exercise 3: Separate Business Logic from HTTP
+
+Build a simple order-processing application.
+
+Requirements:
+
+- Create an order handler.
+- Create an order service.
+- Create an order repository.
+- Reject orders with an empty customer name.
+- Reject orders with a quantity less than one.
+- Store valid orders in memory.
+- Return appropriate HTTP status codes.
+
+Your service should work without importing `net/http`.
+
+### Solutions
+
+Try implementing the exercises before reviewing these possible solutions.
+
+#### Solution 1: Build a Product API
+
+**File: internal/product/repository.go**
+
+```go
+package product
+
+type Product struct {
+ID string `json:"id"`
+Name string `json:"name"`
+}
+
+type Repository interface {
+GetProduct(id string) (Product, bool)
+}
+
+type MemoryRepository struct {
+products map[string]Product
+}
+
+func NewMemoryRepository() *MemoryRepository {
+return &MemoryRepository{
+products: map[string]Product{
+"1": {
+ID: "1",
+Name: "Laptop",
+},
+},
+}
+}
+
+func (r *MemoryRepository) GetProduct(id string) (Product, bool) {
+product, exists := r.products[id]
+return product, exists
+}
+```
+
+**File: internal/product/service.go**
+
+```go
+package product
+
+import "errors"
+
+type Service struct {
+repository Repository
+}
+
+func NewService(repository Repository) *Service {
+return &Service{
+repository: repository,
+}
+}
+
+func (s *Service) GetProduct(id string) (Product, error) {
+if id == "" {
+return Product{}, errors.New("product ID is required")
+}
+
+product, exists := s.repository.GetProduct(id)
+if !exists {
+return Product{}, errors.New("product not found")
+}
+
+return product, nil
+}
+```
+
+**File: internal/product/handler.go**
+
+```go
+package product
+
+import (
+"encoding/json"
+"net/http"
+)
+
+type Handler struct {
+service *Service
+}
+
+func NewHandler(service *Service) *Handler {
+return &Handler{
+service: service,
+}
+}
+
+func (h *Handler) GetProduct(w http.ResponseWriter, r *http.Request) {
+id := r.URL.Query().Get("id")
+
+product, err := h.service.GetUser(id)
+if err != nil {
+http.Error(w, err.Error(), http.StatusNotFound)
+return
+}
+
+w.Header().Set("Content-Type", "application/json")
+json.NewEncoder(w).Encode(product)
+}
+```
+
+**File: cmd/api/main.go**
+
+```go
+package main
+
+import (
+"log"
+"net/http"
+
+"example.com/product-api/internal/product"
+)
+
+func main() {
+repository := product.NewMemoryRepository()
+service := product.NewService(repository)
+handler := product.NewHandler(service)
+
+mux := http.NewServeMux()
+mux.HandleFunc("GET /products", handler.GetProduct)
+
+log.Println("Server running on :8080")
+log.Fatal(http.ListenAndServe(":8080", mux))
+}
+```
+
+Initialize the module as `example.com/product-api`, then run:
+
+```bash
+go run ./cmd/api
+```
+
+Expected request:
+
+```bash
+curl "http://localhost:8080/products?id=1"
+```
+
+Expected output:
+
+```json
+{"id":"1","name":"Laptop"}
+```
+
+#### Solution 2: Introduce a Repository Interface
+
+The interface belongs to the package that consumes the repository behavior.
+
+**File: internal/product/repository.go**
+
+```go
+package product
+
+type Product struct {
+ID string
+Name string
+}
+
+type ProductRepository interface {
+GetProduct(id string) (Product, bool)
+}
+
+type MemoryRepository struct {
+products map[string]Product
+}
+
+func NewMemoryRepository() *MemoryRepository {
+return &MemoryRepository{
+products: map[string]Product{
+"1": {ID: "1", Name: "Laptop"},
+},
+}
+}
+
+func (r *MemoryRepository) GetProduct(id string) (Product, bool) {
+product, exists := r.products[id]
+return product, exists
+}
+```
+
+The service can depend on `ProductRepository` instead of `MemoryRepository`.
+
+**File: internal/product/service.go**
+
+```go
+package product
+
+type Service struct {
+repository ProductRepository
+}
+
+func NewService(repository ProductRepository) *Service {
+return &Service{
+repository: repository,
+}
+}
+
+func (s *Service) GetProduct(id string) (Product, bool) {
+return s.repository.GetProduct(id)
+}
+```
+
+Any other implementation with the required method can be injected into this service.
+
+#### Solution 3: Separate Business Logic from HTTP
+
+A simplified order service can validate incoming application data before storing it.
+
+**File: internal/order/service.go**
+
+```go
+package order
+
+import "errors"
+
+type Order struct {
+Customer string `json:"customer"`
+Quantity int `json:"quantity"`
+}
+
+type Repository interface {
+Save(order Order) error
+}
+
+type Service struct {
+repository Repository
+}
+
+func NewService(repository Repository) *Service {
+return &Service{
+repository: repository,
+}
+}
+
+func (s *Service) CreateOrder(order Order) error {
+if order.Customer == "" {
+return errors.New("customer name is required")
+}
+
+if order.Quantity < 1 {
+return errors.New("quantity must be at least 1")
+}
+
+return s.repository.Save(order)
+}
+```
+
+**File: internal/order/repository.go**
+
+```go
+package order
+
+type MemoryRepository struct {
+orders []Order
+}
+
+func NewMemoryRepository() *MemoryRepository {
+return &MemoryRepository{}
+}
+
+func (r *MemoryRepository) Save(order Order) error {
+r.orders = append(r.orders, order)
+return nil
+}
+```
+
+The handler handles HTTP-specific behavior.
+
+**File: internal/order/handler.go**
+
+```go
+package order
+
+import (
+"encoding/json"
+"net/http"
+)
+
+type Handler struct {
+service *Service
+}
+
+func NewHandler(service *Service) *Handler {
+return &Handler{
+service: service,
+}
+}
+
+func (h *Handler) CreateOrder(w http.ResponseWriter, r *http.Request) {
+var order Order
+
+if err := json.NewDecoder(r.Body).Decode(&order); err != nil {
+http.Error(w, "invalid JSON", http.StatusBadRequest)
+return
+}
+
+if err := h.service.CreateOrder(order); err != nil {
+http.Error(w, err.Error(), http.StatusBadRequest)
+return
+}
+
+w.WriteHeader(http.StatusCreated)
+w.Write([]byte("Order created successfully"))
+}
+```
+
+The service has no knowledge of HTTP. It can be called from an HTTP handler, a background worker, or another application component.
+
+---
+
+## Summary
+
+- Layered architecture separates backend applications into components with clear responsibilities.
+- The handler layer manages HTTP requests, responses, and transport-related concerns.
+- The service layer implements business rules and coordinates application operations.
+- The repository layer handles database queries and data persistence.
+- Requests typically travel from handler to service to repository, while responses travel back through the same layers.
+- Dependencies should point toward application abstractions rather than tightly coupling business logic to infrastructure.
+- Go interfaces allow services to depend on required behavior instead of concrete repository implementations.
+- Constructor functions and dependency injection help connect layers without making them responsible for creating their dependencies.
+- Layering improves maintainability and testability when an application has meaningful complexity, but unnecessary layers create additional ceremony.
+- Keep each layer focused on its responsibility and avoid leaking implementation details between layers.

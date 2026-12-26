@@ -1,38 +1,1412 @@
 ---
 title: "Repository Pattern"
-description: "Learn about repository pattern in Go."
 order: 5
 section: "Go - Backend Architecture"
-slug: "repository-pattern"
+description: "Learn how to use the repository pattern in Go backends to separate data access from business logic, support testing, and manage persistence."
 ---
 
-Repository Pattern is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine running a library. The librarian knows how to find a book, check whether it is available, and record who borrowed it. The librarian does not need to know whether the books are stored on wooden shelves, in a warehouse, or in a digital database.
 
-## Overview
+A repository plays a similar role in a Go backend. It gives application code a consistent way to work with data while hiding the details of where and how that data is stored. This makes business logic easier to test, maintain, and change.
 
-Repository Pattern fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+---
 
-## Key Concepts
+## 1. What Is the Repository Pattern?
 
-- Understand the core idea behind repository pattern.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+The repository pattern is an approach to separating data access from application logic. A repository provides methods for retrieving, creating, updating, and deleting domain data.
 
-## Example
+Instead of writing SQL queries directly inside an HTTP handler or business service, the application calls a repository method. The repository implementation handles the actual database operations.
+
+For example, an order service might need to retrieve an order by its ID. It should not need to know whether that order comes from PostgreSQL, an in-memory map, or another storage system.
+
+### Without a Repository
+
+Consider a service that directly executes SQL queries.
 
 ```go
 package main
 
-import "fmt"
+import (
+"database/sql"
+"fmt"
+)
 
-func main() {
-	fmt.Println("Hello from Repository Pattern")
+type OrderService struct {
+db *sql.DB
+}
+
+func (s *OrderService) GetOrder(id int64) error {
+var product string
+var quantity int
+
+err := s.db.QueryRow(
+"SELECT product, quantity FROM orders WHERE id = $1",
+id,
+).Scan(&product, &quantity)
+
+if err != nil {
+return err
+}
+
+fmt.Println(product, quantity)
+return nil
 }
 ```
 
-## Next Steps
+This code works, but the service knows about SQL, database connections, table names, and query syntax. If the storage implementation changes, the service may need to change too.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying repository pattern to a small project.
+Testing this service also requires dealing with database behavior. That can make simple business logic tests unnecessarily complicated.
+
+### With a Repository
+
+A repository introduces an abstraction between the service and the database.
+
+```go
+type OrderRepository interface {
+GetByID(id int64) (Order, error)
+}
+
+type OrderService struct {
+orders OrderRepository
+}
+
+func (s *OrderService) GetOrder(id int64) (Order, error) {
+return s.orders.GetByID(id)
+}
+```
+
+The service now depends on a repository interface rather than a concrete database implementation. PostgreSQL and in-memory implementations can both satisfy that interface.
+
+The repository pattern does not remove database complexity. It places that complexity behind a boundary so the rest of the application does not need to understand it.
+
+---
+
+## 2. What a Repository Is and Is Not
+
+A repository is an abstraction for accessing domain data. It provides operations that make sense to the application rather than exposing the details of a particular database.
+
+For example, these methods describe application-level operations:
+
+```go
+type UserRepository interface {
+GetByID(ctx context.Context, id int64) (User, error)
+GetByEmail(ctx context.Context, email string) (User, error)
+Create(ctx context.Context, user User) error
+Update(ctx context.Context, user User) error
+Delete(ctx context.Context, id int64) error
+}
+```
+
+The interface does not expose SQL queries, database rows, table names, or connection objects. Those details belong in the implementation.
+
+### What a Repository Is
+
+A repository is:
+
+- A boundary between application logic and data persistence.
+- A collection of operations related to a domain entity or aggregate.
+- An abstraction that can have multiple implementations.
+- A place for translating storage-specific results into application-level results.
+- A useful dependency for testing business logic independently of a real database.
+
+### What a Repository Is Not
+
+A repository is not:
+
+- A replacement for the database.
+- A requirement to create an interface for every database table.
+- A general-purpose SQL query builder.
+- A place to put HTTP request handling.
+- A place to put unrelated business rules.
+- Automatically a cache or transaction manager.
+- A reason to hide every database operation behind unnecessary abstractions.
+
+A repository should represent the data operations the application actually needs. Avoid designing large interfaces filled with methods that no consumer uses.
+
+### Repository Versus ORM
+
+An ORM maps application objects to database records and provides tools for interacting with a database. A repository defines the operations through which application code accesses its data.
+
+These concepts can work together. A repository implementation may use an ORM internally, but the application does not need to depend directly on the ORM.
+
+The repository pattern also works without an ORM. Go's standard `database/sql` package is enough to implement repositories using SQL queries.
+
+---
+
+## 3. Where Should Repository Interfaces Live?
+
+A common mistake is defining every repository interface inside a database package. This makes the persistence layer responsible for deciding what the application needs.
+
+A better approach is to define an interface near the code that consumes it.
+
+For example, if an order service needs to retrieve and create orders, the service's package can define the interface containing those operations.
+
+```go
+package service
+
+import (
+"context"
+
+"example.com/shop/internal/domain"
+)
+
+type OrderRepository interface {
+GetByID(ctx context.Context, id int64) (domain.Order, error)
+Create(ctx context.Context, order domain.Order) error
+}
+```
+
+The service owns this interface because it knows which operations are necessary for its work. A database package can provide an implementation without controlling the interface definition.
+
+### Consumer-Owned Interfaces
+
+Go uses structural interface satisfaction. A type satisfies an interface when it implements the required methods. It does not need to explicitly declare that it implements the interface.
+
+This makes consumer-owned interfaces practical.
+
+For example, the SQL implementation can implement `service.OrderRepository` without importing the service package merely to declare an implementation relationship.
+
+The dependency direction should remain clear:
+
+- The service defines what it needs.
+- The SQL package provides a concrete implementation.
+- The application entry point connects the implementation to the service.
+
+### Example Project Structure
+
+A small backend might use this structure:
+
+```text
+shop/
+├── cmd/
+│ └── api/
+│ └── main.go
+├── internal/
+│ ├── domain/
+│ │ └── order.go
+│ ├── service/
+│ │ └── order_service.go
+│ └── postgres/
+│ └── order_repository.go
+├── go.mod
+```
+
+The domain package contains core business types and errors. The service package contains application logic and the repository interface it consumes.
+
+The PostgreSQL package contains SQL-specific persistence code. The `main.go` file wires these components together.
+
+Do not create this exact structure for every project. A smaller application may need fewer packages, while a larger application may have separate packages for different domain areas.
+
+---
+
+## 4. Define the Domain Model and Errors
+
+Before implementing a repository, define the data the application works with. A domain model should represent the concepts needed by the business logic, not the structure of a particular SQL table.
+
+Create `internal/domain/order.go`:
+
+```go
+package domain
+
+import (
+"errors"
+"fmt"
+)
+
+var (
+ErrOrderNotFound = errors.New("order not found")
+ErrInvalidOrder = errors.New("invalid order")
+)
+
+type Order struct {
+ID int64
+Product string
+Quantity int
+}
+
+func NewOrder(product string, quantity int) (Order, error) {
+if product == "" || quantity <= 0 {
+return Order{}, fmt.Errorf(
+"%w: product and positive quantity are required",
+ErrInvalidOrder,
+)
+}
+
+return Order{
+Product: product,
+Quantity: quantity,
+}, nil
+}
+```
+
+The `Order` type represents an order in the application. Its fields are independent of SQL column names and database driver types.
+
+The domain errors provide stable meanings that other packages can recognize. The SQL implementation can translate database-specific errors into these domain errors.
+
+### Why Use Sentinel Errors?
+
+A sentinel error is a package-level error value that can be compared using `errors.Is`.
+
+For example:
+
+```go
+if errors.Is(err, domain.ErrOrderNotFound) {
+// Handle a missing order.
+}
+```
+
+This is more reliable than comparing error strings. Error messages can change, but the meaning represented by a sentinel error can remain stable.
+
+Use `fmt.Errorf` with `%w` when adding context while preserving the original error.
+
+---
+
+## 5. Create the Repository Interface
+
+The order service needs to retrieve and create orders. Define an interface in the service package that contains only those required operations.
+
+Create `internal/service/order_service.go`:
+
+```go
+package service
+
+import (
+"context"
+
+"example.com/shop/internal/domain"
+)
+
+type OrderRepository interface {
+GetByID(ctx context.Context, id int64) (domain.Order, error)
+Create(ctx context.Context, order domain.Order) error
+}
+
+type OrderService struct {
+orders OrderRepository
+}
+
+func NewOrderService(
+orders OrderRepository,
+) *OrderService {
+return &OrderService{
+orders: orders,
+}
+}
+
+func (s *OrderService) GetOrder(
+ctx context.Context,
+id int64,
+) (domain.Order, error) {
+if id <= 0 {
+return domain.Order{}, domain.ErrInvalidOrder
+}
+
+return s.orders.GetByID(ctx, id)
+}
+
+func (s *OrderService) CreateOrder(
+ctx context.Context,
+product string,
+quantity int,
+) (domain.Order, error) {
+order, err := domain.NewOrder(product, quantity)
+if err != nil {
+return domain.Order{}, err
+}
+
+err = s.orders.Create(ctx, order)
+if err != nil {
+return domain.Order{}, err
+}
+
+return order, nil
+}
+```
+
+The service depends on the `OrderRepository` interface. It does not know whether the implementation uses PostgreSQL, SQLite, a map, or another storage system.
+
+The service also validates the order through the domain constructor. This keeps the example's basic business rule separate from database persistence.
+
+Notice that `context.Context` is passed to repository methods. This allows request cancellation and deadlines to reach the database operation.
+
+---
+
+## 6. Implement a SQL Repository with database/sql
+
+The standard library package `database/sql` provides a common interface for working with SQL databases. It manages connections and exposes methods such as `QueryContext`, `QueryRowContext`, and `ExecContext`.
+
+It does not include a database driver. A real PostgreSQL application needs a compatible driver, which is an external dependency.
+
+For this lesson, the repository implementation uses `*sql.DB`. The code can be compiled without a driver because it receives an already configured database connection.
+
+Create `internal/postgres/order_repository.go`:
+
+```go
+package postgres
+
+import (
+"context"
+"database/sql"
+"errors"
+"fmt"
+
+"example.com/shop/internal/domain"
+)
+
+type OrderRepository struct {
+db *sql.DB
+}
+
+func NewOrderRepository(
+db *sql.DB,
+) *OrderRepository {
+return &OrderRepository{
+db: db,
+}
+}
+
+func (r *OrderRepository) GetByID(
+ctx context.Context,
+id int64,
+) (domain.Order, error) {
+var order domain.Order
+
+query := `
+SELECT id, product, quantity
+FROM orders
+WHERE id = $1
+`
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+id,
+).Scan(
+&order.ID,
+&order.Product,
+&order.Quantity,
+)
+
+if errors.Is(err, sql.ErrNoRows) {
+return domain.Order{}, domain.ErrOrderNotFound
+}
+
+if err != nil {
+return domain.Order{}, fmt.Errorf(
+"get order by ID: %w",
+err,
+)
+}
+
+return order, nil
+}
+
+func (r *OrderRepository) Create(
+ctx context.Context,
+order domain.Order,
+) error {
+query := `
+INSERT INTO orders (product, quantity)
+VALUES ($1, $2)
+RETURNING id
+`
+
+err := r.db.QueryRowContext(
+ctx,
+query,
+order.Product,
+order.Quantity,
+).Scan(&order.ID)
+
+if err != nil {
+return fmt.Errorf("create order: %w", err)
+}
+
+return nil
+}
+```
+
+This implementation uses PostgreSQL-style `$1` and `$2` placeholders. Other SQL databases may use different placeholder syntax, so queries may need to change when switching database systems.
+
+The repository translates `sql.ErrNoRows` into `domain.ErrOrderNotFound`. The service can now recognize a missing order without knowing anything about `database/sql`.
+
+### Why Use QueryRowContext?
+
+`QueryRowContext` executes a query that is expected to return one row. The result is scanned into variables using `Scan`.
+
+If the query returns no rows, `Scan` returns `sql.ErrNoRows`. Translating that error at the repository boundary prevents database-specific details from leaking into application logic.
+
+### Create a Table
+
+For the example, the PostgreSQL table can be created with:
+
+```sql
+CREATE TABLE orders (
+id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+product TEXT NOT NULL,
+quantity INTEGER NOT NULL CHECK (quantity > 0)
+);
+```
+
+The table's constraints provide another layer of data protection. Application validation is useful, but database constraints help protect stored data even when multiple applications or processes write to the same database.
+
+---
+
+## 7. Error Translation at the Repository Boundary
+
+Database drivers and SQL libraries return errors that describe storage operations. Application services should not need to understand every database-specific error.
+
+The repository is a suitable place to translate those errors into meaningful application or domain errors.
+
+For example:
+
+```go
+if errors.Is(err, sql.ErrNoRows) {
+return domain.Order{}, domain.ErrOrderNotFound
+}
+```
+
+Now the service or HTTP handler can check the error using:
+
+```go
+if errors.Is(err, domain.ErrOrderNotFound) {
+// Return an appropriate not-found response.
+}
+```
+
+### Preserve Useful Error Information
+
+Not every database error should be converted into a generic domain error. Unexpected connection failures, constraint violations, and timeouts may need different handling.
+
+Wrap unexpected errors with context:
+
+```go
+if err != nil {
+return fmt.Errorf("load order: %w", err)
+}
+```
+
+The `%w` verb preserves the original error for later inspection with `errors.Is` or `errors.As`.
+
+Avoid returning raw SQL errors directly to API clients. Database error messages can reveal internal implementation details and should not become public API responses.
+
+### Choosing Where Errors Belong
+
+A useful separation is:
+
+- Domain errors describe meaningful business conditions.
+- Repository errors describe failures while accessing persistence.
+- Service errors describe failures in application operations.
+- HTTP errors describe how the API communicates failures to clients.
+
+Not every error needs a custom type. Start with clear error values and wrapping, then introduce more detailed error types when the application genuinely needs them.
+
+---
+
+## 8. Implement an In-Memory Repository for Tests
+
+One major benefit of repository interfaces is that they allow different implementations to be substituted.
+
+An in-memory repository stores orders in a Go map. It can implement the same interface as the SQL repository without requiring a database server.
+
+Create `internal/service/memory_order_repository_test.go`:
+
+```go
+package service
+
+import (
+"context"
+"sync"
+
+"example.com/shop/internal/domain"
+)
+
+type MemoryOrderRepository struct {
+mu sync.RWMutex
+orders map[int64]domain.Order
+nextID int64
+}
+
+func NewMemoryOrderRepository() *MemoryOrderRepository {
+return &MemoryOrderRepository{
+orders: make(map[int64]domain.Order),
+nextID: 1,
+}
+}
+
+func (r *MemoryOrderRepository) GetByID(
+ctx context.Context,
+id int64,
+) (domain.Order, error) {
+if err := ctx.Err(); err != nil {
+return domain.Order{}, err
+}
+
+r.mu.RLock()
+defer r.mu.RUnlock()
+
+order, exists := r.orders[id]
+if !exists {
+return domain.Order{}, domain.ErrOrderNotFound
+}
+
+return order, nil
+}
+
+func (r *MemoryOrderRepository) Create(
+ctx context.Context,
+order domain.Order,
+) error {
+if err := ctx.Err(); err != nil {
+return err
+}
+
+r.mu.Lock()
+defer r.mu.Unlock()
+
+order.ID = r.nextID
+r.nextID++
+
+r.orders[order.ID] = order
+
+return nil
+}
+```
+
+The repository uses a mutex because Go maps are not safe for concurrent writes. A read-write mutex allows multiple readers while ensuring writes happen safely.
+
+This implementation checks the context before accessing the map. It does not simulate every behavior of a real database, but it provides enough functionality for basic service tests.
+
+The implementation is placed in a test file because it is only needed by the tests in this example. Go test files are excluded from ordinary application builds.
+
+### Write a Service Test
+
+Create `internal/service/order_service_test.go`:
+
+```go
+package service
+
+import (
+"context"
+"errors"
+"testing"
+
+"example.com/shop/internal/domain"
+)
+
+func TestCreateAndGetOrder(t *testing.T) {
+repository := NewMemoryOrderRepository()
+service := NewOrderService(repository)
+
+ctx := context.Background()
+
+created, err := service.CreateOrder(
+ctx,
+"Keyboard",
+2,
+)
+if err != nil {
+t.Fatalf("CreateOrder() error = %v", err)
+}
+
+if created.ID != 0 {
+t.Fatalf("expected returned ID to be zero, got %d", created.ID)
+}
+
+saved, err := repository.GetByID(ctx, 1)
+if err != nil {
+t.Fatalf("GetByID() error = %v", err)
+}
+
+if saved.Product != "Keyboard" {
+t.Errorf(
+"expected product Keyboard, got %s",
+saved.Product,
+)
+}
+
+if saved.Quantity != 2 {
+t.Errorf(
+"expected quantity 2, got %d",
+saved.Quantity,
+)
+}
+}
+
+func TestGetMissingOrder(t *testing.T) {
+repository := NewMemoryOrderRepository()
+service := NewOrderService(repository)
+
+_, err := service.GetOrder(context.Background(), 99)
+
+if !errors.Is(err, domain.ErrOrderNotFound) {
+t.Fatalf(
+"expected ErrOrderNotFound, got %v",
+err,
+)
+}
+}
+
+func TestCreateInvalidOrder(t *testing.T) {
+repository := NewMemoryOrderRepository()
+service := NewOrderService(repository)
+
+_, err := service.CreateOrder(
+context.Background(),
+"",
+2,
+)
+
+if !errors.Is(err, domain.ErrInvalidOrder) {
+t.Fatalf(
+"expected ErrInvalidOrder, got %v",
+err,
+)
+}
+}
+```
+
+The test verifies that the service can create an order, retrieve it, handle a missing order, and reject invalid input.
+
+There is an important detail in this example: the service returns the order before the repository-generated ID is copied back into it. The repository interface's `Create` method does not return the generated ID, so the returned order has ID zero.
+
+For a more useful production API, change the interface to return the saved order.
+
+For example:
+
+```go
+type OrderRepository interface {
+GetByID(ctx context.Context, id int64) (domain.Order, error)
+Create(ctx context.Context, order domain.Order) (domain.Order, error)
+}
+```
+
+Then the service can return the persisted order, including its generated ID. The SQL and in-memory implementations must both follow the updated method signature.
+
+### Run the Tests
+
+From the project root:
+
+```bash
+go test ./...
+```
+
+Expected output will resemble:
+
+```text
+? example.com/shop/internal/domain [no test files]
+ok example.com/shop/internal/service
+? example.com/shop/internal/postgres [no test files]
+```
+
+Package paths and timing may vary. The important result is that the service tests pass without connecting to PostgreSQL.
+
+---
+
+## 9. Propagate Context Through Repository Methods
+
+A context carries cancellation signals, deadlines, and request-scoped values across API boundaries.
+
+Repository methods that perform I/O should generally accept a `context.Context` parameter. This lets an HTTP request's cancellation or deadline reach database operations.
+
+For example, an HTTP handler can pass its request context to the service:
+
+```go
+func (h *OrderHandler) GetOrder(
+w http.ResponseWriter,
+r *http.Request,
+) {
+ctx := r.Context()
+
+order, err := h.service.GetOrder(ctx, 1)
+if err != nil {
+http.Error(
+w,
+"Unable to retrieve order",
+http.StatusInternalServerError,
+)
+return
+}
+
+_ = order
+}
+```
+
+The service passes the same context to the repository:
+
+```go
+func (s *OrderService) GetOrder(
+ctx context.Context,
+id int64,
+) (domain.Order, error) {
+return s.orders.GetByID(ctx, id)
+}
+```
+
+The SQL repository uses `QueryRowContext` rather than `QueryRow`:
+
+```go
+err := r.db.QueryRowContext(
+ctx,
+query,
+id,
+).Scan(&order.ID)
+```
+
+If the client disconnects or the request deadline expires, the database operation can be cancelled when the driver supports cancellation.
+
+### Context Best Practices
+
+- Pass context as the first parameter.
+- Do not store request contexts inside long-lived service or repository structs.
+- Do not replace a caller's context with `context.Background()` inside repository methods.
+- Use context-aware database methods for database operations.
+- Check `ctx.Err()` in in-memory implementations when appropriate.
+
+Context propagation makes cancellation behavior consistent throughout the application.
+
+---
+
+## 10. Transactions Across Repositories
+
+A transaction groups multiple database operations into one unit of work. If an operation fails, the application can roll back the transaction instead of leaving partially completed changes.
+
+Consider placing an order and reducing product inventory. Both operations may need to succeed together. If the inventory update fails after the order is inserted, the application should avoid leaving an order that cannot be fulfilled.
+
+The standard library provides `sql.Tx` for transactions.
+
+### Basic Transaction Example
+
+```go
+func TransferExample(
+ctx context.Context,
+db *sql.DB,
+) error {
+tx, err := db.BeginTx(ctx, nil)
+if err != nil {
+return fmt.Errorf("begin transaction: %w", err)
+}
+
+defer tx.Rollback()
+
+_, err = tx.ExecContext(
+ctx,
+"INSERT INTO orders (product, quantity) VALUES ($1, $2)",
+"Keyboard",
+1,
+)
+if err != nil {
+return fmt.Errorf("insert order: %w", err)
+}
+
+_, err = tx.ExecContext(
+ctx,
+"UPDATE inventory SET quantity = quantity - $1 WHERE product = $2",
+1,
+"Keyboard",
+)
+if err != nil {
+return fmt.Errorf("update inventory: %w", err)
+}
+
+if err := tx.Commit(); err != nil {
+return fmt.Errorf("commit transaction: %w", err)
+}
+
+return nil
+}
+```
+
+The deferred rollback is safe after a successful commit. Once committed, the transaction is no longer active, so the deferred rollback has no effect on the committed changes.
+
+### How Repositories Participate in Transactions
+
+When multiple repositories need to participate in one transaction, they must use the same transaction rather than independently using `*sql.DB`.
+
+One approach is to define a small interface that both `*sql.DB` and `*sql.Tx` can satisfy:
+
+```go
+type DBTX interface {
+ExecContext(
+context.Context,
+string,
+...any,
+) (sql.Result, error)
+
+QueryContext(
+context.Context,
+string,
+...any,
+) (*sql.Rows, error)
+
+QueryRowContext(
+context.Context,
+string,
+...any,
+) *sql.Row
+}
+```
+
+A repository can then accept this interface instead of requiring a concrete `*sql.DB`.
+
+The application can construct repositories using the same transaction-backed object for a particular operation. This allows multiple repositories to participate in one transaction.
+
+### Keep Transaction Ownership Clear
+
+Do not let every repository independently begin and commit transactions when a business operation spans multiple repositories.
+
+A service or dedicated unit-of-work component should coordinate the transaction boundary. Repositories perform their operations through the transaction they receive.
+
+For larger applications, transaction management deserves a deliberate design. Avoid introducing a complicated transaction abstraction before the application actually needs one.
+
+---
+
+## 11. Generic Repository Warning
+
+Go supports generics, so developers sometimes try to build one repository that handles every entity.
+
+A generic interface might look like this:
+
+```go
+type Repository[T any, ID comparable] interface {
+GetByID(context.Context, ID) (T, error)
+Create(context.Context, T) error
+Update(context.Context, T) error
+Delete(context.Context, ID) error
+}
+```
+
+This can look attractive because the same interface appears reusable for users, products, orders, and other entities.
+
+However, different domain entities rarely have exactly the same persistence requirements. A product may need filtering by category, while an order may need retrieval by customer and status.
+
+A generic repository can also hide important database capabilities behind a limited collection of basic CRUD methods. Developers may eventually add many optional methods or special cases to make it work for every entity.
+
+### When Generics Help
+
+Generics are useful when operations genuinely share the same behavior and constraints. They can reduce duplication in carefully chosen internal utilities.
+
+For example, a generic helper for processing a slice may be appropriate because the operation does not depend on domain-specific persistence rules.
+
+### Prefer Specific Interfaces
+
+A specific repository interface is often clearer:
+
+```go
+type OrderRepository interface {
+GetByID(context.Context, int64) (domain.Order, error)
+GetByCustomerID(context.Context, int64) ([]domain.Order, error)
+Create(context.Context, domain.Order) (domain.Order, error)
+}
+```
+
+This interface communicates exactly what the order service needs. It also makes it easier to implement and test without forcing unrelated entities into the same abstraction.
+
+The goal is not to avoid generics entirely. The goal is to avoid abstraction that makes ordinary application code harder to understand.
+
+---
+
+## 12. Complete Small Example
+
+This section combines the domain, repository interface, service, in-memory implementation, and application entry point into a small runnable program.
+
+The complete example uses only the Go standard library. It uses an in-memory repository so you can run it without installing or configuring a database.
+
+### Project Structure
+
+```text
+repository-demo/
+├── go.mod
+├── main.go
+└── internal/
+├── domain/
+│ └── order.go
+├── service/
+│ └── order_service.go
+└── memory/
+└── order_repository.go
+```
+
+### Initialize the Project
+
+Run:
+
+```bash
+mkdir repository-demo
+cd repository-demo
+
+go mod init example.com/repository-demo
+
+mkdir -p internal/domain
+mkdir -p internal/service
+mkdir -p internal/memory
+```
+
+### Domain Model
+
+Create `internal/domain/order.go`:
+
+```go
+package domain
+
+import "errors"
+
+var (
+ErrOrderNotFound = errors.New("order not found")
+ErrInvalidOrder = errors.New("invalid order")
+)
+
+type Order struct {
+ID int64
+Product string
+Quantity int
+}
+
+func NewOrder(product string, quantity int) (Order, error) {
+if product == "" || quantity <= 0 {
+return Order{}, ErrInvalidOrder
+}
+
+return Order{
+Product: product,
+Quantity: quantity,
+}, nil
+}
+```
+
+### Repository Interface and Service
+
+Create `internal/service/order_service.go`:
+
+```go
+package service
+
+import (
+"context"
+
+"example.com/repository-demo/internal/domain"
+)
+
+type OrderRepository interface {
+Create(
+ctx context.Context,
+order domain.Order,
+) (domain.Order, error)
+
+GetByID(
+ctx context.Context,
+id int64,
+) (domain.Order, error)
+}
+
+type OrderService struct {
+repository OrderRepository
+}
+
+func NewOrderService(
+repository OrderRepository,
+) *OrderService {
+return &OrderService{
+repository: repository,
+}
+}
+
+func (s *OrderService) CreateOrder(
+ctx context.Context,
+product string,
+quantity int,
+) (domain.Order, error) {
+order, err := domain.NewOrder(product, quantity)
+if err != nil {
+return domain.Order{}, err
+}
+
+return s.repository.Create(ctx, order)
+}
+
+func (s *OrderService) GetOrder(
+ctx context.Context,
+id int64,
+) (domain.Order, error) {
+if id <= 0 {
+return domain.Order{}, domain.ErrInvalidOrder
+}
+
+return s.repository.GetByID(ctx, id)
+}
+```
+
+The service defines the interface because it is the consumer. It also contains the application operations that use the repository.
+
+### In-Memory Repository
+
+Create `internal/memory/order_repository.go`:
+
+```go
+package memory
+
+import (
+"context"
+"sync"
+
+"example.com/repository-demo/internal/domain"
+)
+
+type OrderRepository struct {
+mu sync.RWMutex
+orders map[int64]domain.Order
+nextID int64
+}
+
+func NewOrderRepository() *OrderRepository {
+return &OrderRepository{
+orders: make(map[int64]domain.Order),
+nextID: 1,
+}
+}
+
+func (r *OrderRepository) Create(
+ctx context.Context,
+order domain.Order,
+) (domain.Order, error) {
+if err := ctx.Err(); err != nil {
+return domain.Order{}, err
+}
+
+r.mu.Lock()
+defer r.mu.Unlock()
+
+order.ID = r.nextID
+r.nextID++
+
+r.orders[order.ID] = order
+
+return order, nil
+}
+
+func (r *OrderRepository) GetByID(
+ctx context.Context,
+id int64,
+) (domain.Order, error) {
+if err := ctx.Err(); err != nil {
+return domain.Order{}, err
+}
+
+r.mu.RLock()
+defer r.mu.RUnlock()
+
+order, exists := r.orders[id]
+if !exists {
+return domain.Order{}, domain.ErrOrderNotFound
+}
+
+return order, nil
+}
+```
+
+The repository assigns an ID and stores the order in a map. Its methods match the service interface, so Go allows it to be used as an `OrderRepository`.
+
+### Application Entry Point
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+"context"
+"errors"
+"fmt"
+
+"example.com/repository-demo/internal/domain"
+"example.com/repository-demo/internal/memory"
+"example.com/repository-demo/internal/service"
+)
+
+func main() {
+repository := memory.NewOrderRepository()
+orderService := service.NewOrderService(repository)
+
+ctx := context.Background()
+
+created, err := orderService.CreateOrder(
+ctx,
+"Mechanical Keyboard",
+2,
+)
+if err != nil {
+panic(err)
+}
+
+fmt.Printf(
+"Created order: ID=%d, Product=%s, Quantity=%d\n",
+created.ID,
+created.Product,
+created.Quantity,
+)
+
+found, err := orderService.GetOrder(ctx, created.ID)
+if err != nil {
+panic(err)
+}
+
+fmt.Printf(
+"Retrieved order: ID=%d, Product=%s, Quantity=%d\n",
+found.ID,
+found.Product,
+found.Quantity,
+)
+
+_, err = orderService.GetOrder(ctx, 99)
+if errors.Is(err, domain.ErrOrderNotFound) {
+fmt.Println("Order not found")
+}
+}
+```
+
+### Run the Application
+
+From the project root, execute:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Created order: ID=1, Product=Mechanical Keyboard, Quantity=2
+Retrieved order: ID=1, Product=Mechanical Keyboard, Quantity=2
+Order not found
+```
+
+### What Happens in This Example?
+
+The `main` function creates the in-memory repository and passes it to the service. The service receives the repository through its constructor and uses the interface rather than depending on the concrete implementation.
+
+When an order is created, the service validates it and asks the repository to save it. When the order is retrieved, the repository searches its map and returns either the order or a domain error.
+
+A PostgreSQL implementation could replace the in-memory repository without changing the service. The application entry point would only need to construct the SQL repository and inject it into the service.
+
+### Run the Tests and Formatter
+
+You can format and test the complete project with:
+
+```bash
+gofmt -w .
+go test ./...
+go vet ./...
+```
+
+Expected test output will indicate that the packages compile successfully. This small example has no test files, so Go reports packages with `[no test files]`.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Defining Every Interface in the Database Package
+
+This makes the persistence layer decide what application code needs. Prefer defining small interfaces near their consumers so each service controls its own dependencies.
+
+### 2. Putting Business Logic Inside Repositories
+
+A repository should handle persistence operations, not coordinate complex business workflows. Keep business rules in the domain or service layer where they can be tested independently.
+
+### 3. Returning sql.ErrNoRows Directly
+
+This leaks a database-specific error into application logic. Translate it into a meaningful domain error such as `ErrOrderNotFound` at the repository boundary.
+
+### 4. Ignoring Context
+
+Using `QueryRow` or `Exec` without context can prevent request cancellation from reaching the database operation. Prefer context-aware methods and propagate the caller's context.
+
+### 5. Creating One Huge Generic Repository
+
+A generic CRUD interface may not represent the real requirements of different domain entities. Use focused repository interfaces that expose the operations each consumer actually needs.
+
+### 6. Creating Interfaces Without a Real Need
+
+An interface is useful when it establishes a meaningful boundary or enables alternative implementations. Creating interfaces for every struct without a clear reason adds indirection without necessarily improving the design.
+
+### 7. Letting Multiple Repositories Use Separate Transactions
+
+If a business operation requires several repositories to participate in one transaction, they must share the same transaction. Otherwise, one repository may commit while another fails.
+
+### 8. Exposing Database Errors to API Clients
+
+Raw SQL and driver errors may reveal table names, query details, or internal infrastructure information. Log technical details appropriately and return safe, meaningful API errors.
+
+---
+
+## 14. Practice Exercises
+
+### Exercise 1: Add an Update Method
+
+Extend the order repository interface with an `Update` method.
+
+Requirements:
+
+- Accept a context and an order.
+- Update the stored order in the in-memory implementation.
+- Return `ErrOrderNotFound` if the order does not exist.
+- Add a service method that validates and updates an order.
+
+### Exercise 2: Add a Product Lookup
+
+Create a method that retrieves all orders for a specific product.
+
+Requirements:
+
+- Add `GetByProduct` to the repository interface.
+- Implement it using the in-memory map.
+- Return an empty slice when no orders match.
+- Write a test containing multiple orders for different products.
+
+### Exercise 3: Implement SQL Error Translation
+
+Write a SQL repository method that retrieves an order by ID.
+
+Requirements:
+
+- Use `QueryRowContext`.
+- Detect `sql.ErrNoRows` with `errors.Is`.
+- Return `domain.ErrOrderNotFound` when no row exists.
+- Wrap unexpected database errors with useful context.
+
+### Solutions
+
+The following examples show one possible approach. They focus on the important implementation details rather than repeating the complete project.
+
+#### Solution 1: Update an Order
+
+Add this method to the repository interface:
+
+```go
+Update(
+ctx context.Context,
+order domain.Order,
+) error
+```
+
+Implement it in the in-memory repository:
+
+```go
+func (r *OrderRepository) Update(
+ctx context.Context,
+order domain.Order,
+) error {
+if err := ctx.Err(); err != nil {
+return err
+}
+
+r.mu.Lock()
+defer r.mu.Unlock()
+
+if _, exists := r.orders[order.ID]; !exists {
+return domain.ErrOrderNotFound
+}
+
+r.orders[order.ID] = order
+
+return nil
+}
+```
+
+The implementation checks whether the order exists before replacing it. The same interface method can be implemented with an SQL `UPDATE` statement in the PostgreSQL repository.
+
+#### Solution 2: Retrieve Orders by Product
+
+Add this method to the interface:
+
+```go
+GetByProduct(
+ctx context.Context,
+product string,
+) ([]domain.Order, error)
+```
+
+Implement it in memory:
+
+```go
+func (r *OrderRepository) GetByProduct(
+ctx context.Context,
+product string,
+) ([]domain.Order, error) {
+if err := ctx.Err(); err != nil {
+return nil, err
+}
+
+r.mu.RLock()
+defer r.mu.RUnlock()
+
+var result []domain.Order
+
+for _, order := range r.orders {
+if order.Product == product {
+result = append(result, order)
+}
+}
+
+return result, nil
+```
+
+The method returns an empty slice when no matching orders exist. A SQL implementation could use a `WHERE product = $1` condition.
+
+#### Solution 3: Translate SQL Errors
+
+A SQL implementation can handle missing rows like this:
+
+```go
+func (r *OrderRepository) GetByID(
+ctx context.Context,
+id int64,
+) (domain.Order, error) {
+var order domain.Order
+
+err := r.db.QueryRowContext(
+ctx,
+"SELECT id, product, quantity FROM orders WHERE id = $1",
+id,
+).Scan(
+&order.ID,
+&order.Product,
+&order.Quantity,
+)
+
+if errors.Is(err, sql.ErrNoRows) {
+return domain.Order{}, domain.ErrOrderNotFound
+}
+
+if err != nil {
+return domain.Order{}, fmt.Errorf(
+"get order by ID: %w",
+err,
+)
+}
+
+return order, nil
+}
+```
+
+This keeps SQL-specific error handling inside the repository. The service can use `errors.Is` with `domain.ErrOrderNotFound` without depending on the database package.
+
+---
+
+## Summary
+
+The repository pattern separates application logic from data persistence by providing a consistent interface for accessing domain data.
+
+Key points to remember:
+
+- A repository provides application-focused operations for accessing and storing domain data.
+- Define repository interfaces near the consumers that need them.
+- Use concrete implementations for PostgreSQL, in-memory storage, or other persistence systems.
+- Use `database/sql` with context-aware methods for SQL operations.
+- Translate `sql.ErrNoRows` into meaningful domain errors.
+- Use `errors.Is` and wrapped errors to preserve error meaning.
+- Propagate context through services and repository methods.
+- Share one transaction when multiple repositories must participate in the same database operation.
+- Avoid generic repositories when they hide important domain-specific behavior.
+- Use in-memory implementations to test services without requiring a real database.
+
+The central idea is simple: application services should describe what they need from storage, while repository implementations decide how to provide it.

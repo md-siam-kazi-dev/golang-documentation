@@ -1,38 +1,1914 @@
 ---
 title: "Go Runtime"
-description: "Learn about go runtime in Go."
 order: 1
 section: "Go - Performance & Internals"
-slug: "go-runtime"
+description: "Understand how the Go runtime manages goroutines, scheduling, memory allocation, garbage collection, network polling, and runtime performance information."
 ---
 
-Go Runtime is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are managing a large restaurant. Customers arrive continuously, workers handle different tasks, ingredients are stored in a warehouse, and someone must clean unused storage space. You do not personally manage every small operation. Instead, a management system coordinates everything behind the scenes.
 
-## Overview
+Go works similarly. When you run a Go application, your code does not operate alone. The Go runtime manages goroutines, schedules work, allocates memory, cleans unused objects, and coordinates network operations. It handles much of the complexity so developers can focus on application logic.
 
-Go Runtime fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Understanding the runtime helps you build efficient applications, investigate performance problems, and understand what happens inside a Go program.
 
-## Key Concepts
+---
 
-- Understand the core idea behind go runtime.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is the Go Runtime?
 
-## Example
+The Go runtime is a collection of built-in components that support the execution of Go programs.
+
+When you compile a Go application, the compiler produces an executable that includes the runtime components needed by that program. The runtime works alongside your application code and manages important operations during execution.
+
+The runtime is responsible for several major activities:
+
+- **Goroutine scheduling:** Decides which goroutines should execute on available operating system threads.
+- **Memory management:** Allocates memory for variables, objects, and other data.
+- **Garbage collection:** Identifies and reclaims memory that is no longer reachable.
+- **Network polling:** Efficiently manages network operations without requiring every waiting goroutine to occupy an operating system thread.
+- **Synchronization support:** Supports runtime mechanisms used by channels, mutexes, and other concurrency features.
+- **Stack management:** Manages goroutine stacks as they grow and shrink.
+- **Execution support:** Provides essential functionality required by compiled Go programs.
+
+You normally do not need to manage these operations manually. However, understanding them becomes important when optimizing applications or diagnosing unexpected behavior.
+
+### 1.1 How the Runtime Works
+
+Consider a Go application that starts 1,000 goroutines.
+
+Each goroutine represents an independently scheduled unit of work. The runtime manages these goroutines and distributes their execution across available operating system threads.
+
+At the same time, the runtime handles memory allocation, garbage collection, and waiting network operations.
+
+For example:
 
 ```go
 package main
 
-import "fmt"
+import (
+"fmt"
+"time"
+)
+
+func worker(id int) {
+fmt.Println("Worker started:", id)
+time.Sleep(time.Second)
+fmt.Println("Worker finished:", id)
+}
 
 func main() {
-	fmt.Println("Hello from Go Runtime")
+for i := 1; i <= 5; i++ {
+go worker(i)
+}
+
+time.Sleep(2 * time.Second)
 }
 ```
 
-## Next Steps
+**File:** `main.go`
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying go runtime to a small project.
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Worker started: 1
+Worker started: 2
+Worker started: 3
+Worker started: 4
+Worker started: 5
+Worker finished: 3
+Worker finished: 1
+Worker finished: 4
+Worker finished: 2
+Worker finished: 5
+```
+
+The exact execution order may differ between runs.
+
+Notice that we never manually created operating system threads or assigned goroutines to processors. The runtime handled the scheduling.
+
+The runtime also manages the goroutines' stacks and any memory allocations they perform.
+
+### 1.2 Runtime Is Part of the Execution Environment
+
+Go is often described as a compiled language with a runtime.
+
+Compilation translates Go source code into machine code for the target architecture. The runtime provides the supporting mechanisms needed while that machine code executes.
+
+This distinction matters because compilation and runtime execution solve different problems.
+
+- The compiler translates source code.
+- The linker combines compiled code and required dependencies.
+- The runtime manages execution-related operations.
+- The operating system provides resources such as processes, threads, memory, and network facilities.
+
+A Go executable is therefore more than just the machine instructions generated from your functions.
+
+---
+
+## 2. Go Runtime vs Virtual Machine Languages
+
+Developers sometimes compare the Go runtime with virtual machines such as the Java Virtual Machine.
+
+They share some responsibilities, but they are not the same thing.
+
+### 2.1 Go Runtime
+
+Go compiles source code into native machine code for a target architecture.
+
+The resulting executable includes the Go runtime components required by the application.
+
+The runtime manages goroutines, garbage collection, memory allocation, and other execution services.
+
+You can normally run a compiled Go executable directly without installing a separate Go virtual machine.
+
+### 2.2 Java Virtual Machine
+
+Java typically compiles source code into bytecode.
+
+The Java Virtual Machine executes that bytecode and provides services such as:
+
+- Class loading.
+- Bytecode verification.
+- Just-in-time compilation.
+- Garbage collection.
+- Thread management.
+- Runtime optimization.
+
+Java applications generally require a compatible JVM environment.
+
+### 2.3 Main Differences
+
+| Feature | Go Runtime | Java Virtual Machine |
+|---|---|---|
+| Compilation | Native machine code | Usually bytecode first |
+| Execution | Native executable | JVM executes bytecode |
+| Garbage collection | Yes | Yes |
+| Scheduling | Go goroutine scheduler | JVM thread scheduling support |
+| JIT compilation | Not the standard execution model | Commonly supported |
+| Separate VM installation | Usually unnecessary | Generally required |
+| Runtime included | In executable | Provided by JVM environment |
+
+### 2.4 Does Go Have a Virtual Machine?
+
+No, Go does not use a traditional virtual machine like Java.
+
+However, this does not mean Go has no runtime overhead.
+
+The Go runtime still performs work during application execution. Garbage collection, goroutine scheduling, memory allocation, and synchronization can all affect performance.
+
+Understanding these costs helps you make better architectural decisions.
+
+---
+
+## 3. Understanding Goroutine Scheduling
+
+One of the most important responsibilities of the Go runtime is scheduling goroutines.
+
+A goroutine is a lightweight execution unit managed by the Go runtime.
+
+You create one using the `go` keyword.
+
+```go
+go doSomething()
+```
+
+The runtime determines when and where that goroutine executes.
+
+You do not directly assign a goroutine to a particular operating system thread.
+
+### 3.1 Goroutines vs Operating System Threads
+
+An operating system thread is managed by the operating system.
+
+A goroutine is managed by the Go runtime.
+
+A single operating system thread can execute different goroutines over time. The runtime switches between goroutines to use available execution resources efficiently.
+
+This is one reason Go can handle large numbers of concurrent tasks without requiring an equally large number of operating system threads.
+
+Consider this analogy:
+
+- Goroutines are customers waiting for service.
+- Operating system threads are workers.
+- The Go scheduler is the manager assigning customers to available workers.
+
+The manager decides which customer should receive attention next.
+
+### 3.2 The G-M-P Scheduling Model
+
+Go uses a scheduling design commonly described as the G-M-P model.
+
+The three components are:
+
+**G — Goroutine**
+
+Represents a goroutine and contains information about its execution state, stack, and other scheduling details.
+
+**M — Machine**
+
+Represents an operating system thread managed by the runtime.
+
+An M executes Go code when it has the required scheduling resources.
+
+**P — Processor**
+
+Represents the runtime resources required to execute Go code.
+
+A P provides resources such as scheduling queues and access to runtime execution facilities.
+
+The number of Ps is controlled by `GOMAXPROCS`.
+
+### 3.3 How G, M, and P Work Together
+
+A simplified execution process looks like this:
+
+1. Your application creates goroutines.
+2. The runtime places runnable goroutines into scheduling queues.
+3. An available P provides execution resources.
+4. An M associated with a P executes a goroutine.
+5. When a goroutine blocks or finishes, the runtime can schedule other work.
+6. The scheduler continues distributing runnable goroutines.
+
+The actual scheduler is more sophisticated and includes local queues, global queues, work stealing, and coordination with operating system events.
+
+You do not need to implement this scheduler yourself.
+
+### 3.4 Why Scheduling Matters
+
+Suppose your backend receives 5,000 HTTP requests.
+
+Each request may involve database queries, network communication, and application logic.
+
+Go can handle these requests using goroutines without creating one dedicated operating system thread for every request.
+
+When a goroutine waits for network activity, the runtime can schedule another runnable goroutine.
+
+This allows an application to manage many concurrent operations efficiently.
+
+However, creating more goroutines does not automatically make an application faster. CPU capacity, memory consumption, database connections, locks, and external services still limit throughput.
+
+---
+
+## 4. Understanding GOMAXPROCS
+
+`GOMAXPROCS` controls the maximum number of operating system threads that can execute Go code simultaneously using Go scheduler processors.
+
+It is one of the most important runtime settings.
+
+You can inspect or change it using the `runtime` package.
+
+### 4.1 Reading GOMAXPROCS
+
+Use:
+
+```go
+runtime.GOMAXPROCS(0)
+```
+
+Passing zero returns the current setting without changing it.
+
+Example:
+
+**File:** `gomaxprocs.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func main() {
+fmt.Println("GOMAXPROCS:", runtime.GOMAXPROCS(0))
+fmt.Println("CPU cores:", runtime.NumCPU())
+}
+```
+
+Run:
+
+```bash
+go run gomaxprocs.go
+```
+
+Example output:
+
+```text
+GOMAXPROCS: 8
+CPU cores: 8
+```
+
+Your output depends on your machine and Go environment.
+
+### 4.2 Changing GOMAXPROCS
+
+You can change the setting programmatically.
+
+```go
+runtime.GOMAXPROCS(2)
+```
+
+This tells the runtime to use at most two Ps for simultaneous Go execution.
+
+Example:
+
+**File:** `set-gomaxprocs.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func main() {
+previous := runtime.GOMAXPROCS(2)
+
+fmt.Println("Previous:", previous)
+fmt.Println("Current:", runtime.GOMAXPROCS(0))
+}
+```
+
+Run:
+
+```bash
+go run set-gomaxprocs.go
+```
+
+Example output:
+
+```text
+Previous: 8
+Current: 2
+```
+
+The previous value depends on your environment.
+
+### 4.3 GOMAXPROCS and CPU Parallelism
+
+Consider a computer with eight available CPU cores.
+
+If `GOMAXPROCS` is set to eight, Go can execute Go code simultaneously on up to eight Ps.
+
+If it is set to one, only one goroutine can execute Go code at a time.
+
+Other goroutines can still exist and make progress when the running goroutine blocks or yields execution.
+
+This distinction is important:
+
+- Concurrency means multiple tasks can make progress during overlapping periods.
+- Parallelism means multiple tasks execute simultaneously.
+
+Goroutines support concurrency. Multiple Ps allow parallel execution.
+
+### 4.4 GOMAXPROCS Is Not the Number of Goroutines
+
+A common misunderstanding is that `GOMAXPROCS` controls how many goroutines can exist.
+
+It does not.
+
+You can have thousands of goroutines while `GOMAXPROCS` is set to two.
+
+The setting controls simultaneous Go execution, not the total number of goroutines.
+
+### 4.5 GOMAXPROCS in Modern Go
+
+Modern Go releases can automatically adjust the default `GOMAXPROCS` based on available CPU resources and container CPU limits.
+
+The exact behavior depends on the Go version, operating environment, and configuration.
+
+For most applications, keeping the default is a good starting point.
+
+Change it only when measurements or a specific deployment requirement justify doing so.
+
+---
+
+## 5. The runtime Package
+
+Go provides a standard library package named `runtime`.
+
+It exposes information and operations related to the Go runtime.
+
+Import it using:
+
+```go
+import "runtime"
+```
+
+The package is particularly useful for:
+
+- Inspecting available CPU resources.
+- Counting active goroutines.
+- Reading memory statistics.
+- Requesting garbage collection.
+- Reading scheduler configuration.
+- Inspecting runtime-related information.
+
+Some commonly used functions include:
+
+| Function | Purpose |
+|---|---|
+| `runtime.NumCPU()` | Returns the number of logical CPUs available to the Go runtime |
+| `runtime.NumGoroutine()` | Returns the current number of goroutines |
+| `runtime.GOMAXPROCS(0)` | Returns the current GOMAXPROCS setting |
+| `runtime.ReadMemStats()` | Reads memory allocation and garbage collection statistics |
+| `runtime.GC()` | Requests a garbage collection cycle |
+| `runtime.Version()` | Returns the Go version used to build the running executable |
+
+These functions help you understand the execution environment.
+
+---
+
+## 6. runtime.NumCPU()
+
+`runtime.NumCPU()` returns the number of logical CPUs available to the current Go process according to the runtime.
+
+Example:
+
+**File:** `numcpu.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func main() {
+cpus := runtime.NumCPU()
+
+fmt.Println("Available CPUs:", cpus)
+}
+```
+
+Run:
+
+```bash
+go run numcpu.go
+```
+
+Example output:
+
+```text
+Available CPUs: 8
+```
+
+The number depends on the machine and environment.
+
+### 6.1 Why NumCPU Matters
+
+CPU availability helps you understand how much parallel execution capacity your application may have.
+
+For example, a CPU-intensive application may benefit from parallel processing across available CPU resources.
+
+However, `NumCPU()` and `GOMAXPROCS` represent different things.
+
+- `NumCPU()` reports the number of logical CPUs available to the process.
+- `GOMAXPROCS(0)` reports the maximum number of Ps currently configured for simultaneous Go execution.
+
+They may return different values.
+
+Do not assume that the number of logical CPUs always equals the effective CPU capacity available to a container.
+
+---
+
+## 7. runtime.NumGoroutine()
+
+`runtime.NumGoroutine()` returns the number of goroutines that currently exist in the application.
+
+It is useful when monitoring concurrent applications.
+
+Example:
+
+**File:** `numgoroutine.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+"time"
+)
+
+func worker() {
+time.Sleep(2 * time.Second)
+}
+
+func main() {
+fmt.Println("Before:", runtime.NumGoroutine())
+
+for i := 0; i < 5; i++ {
+go worker()
+}
+
+time.Sleep(100 * time.Millisecond)
+
+fmt.Println("During:", runtime.NumGoroutine())
+
+time.Sleep(3 * time.Second)
+
+fmt.Println("After:", runtime.NumGoroutine())
+}
+```
+
+Run:
+
+```bash
+go run numgoroutine.go
+```
+
+Expected output:
+
+```text
+Before: 1
+During: 6
+After: 1
+```
+
+The initial goroutine is the main goroutine.
+
+Five additional goroutines are created. They finish after sleeping, so the count eventually returns to one.
+
+The exact timing and count can vary slightly depending on scheduling.
+
+### 7.1 Detecting Goroutine Leaks
+
+A goroutine leak happens when goroutines remain alive even though their work is no longer useful.
+
+For example, a goroutine might wait forever for a channel value that will never arrive.
+
+Consider:
+
+```go
+go func() {
+<-make(chan int)
+}()
+```
+
+This goroutine blocks forever because nobody sends a value to the channel.
+
+If an application repeatedly creates goroutines like this, its goroutine count can grow continuously.
+
+Monitoring `runtime.NumGoroutine()` can help identify suspicious growth.
+
+However, the count alone cannot explain why goroutines remain alive. Profiling tools such as `net/http/pprof` are more useful for investigating their actual behavior.
+
+---
+
+## 8. Memory Management in Go
+
+Memory management is another major responsibility of the Go runtime.
+
+When your application creates values, the runtime and compiler cooperate to determine how memory is allocated.
+
+Go manages memory automatically, so you normally do not manually allocate and free memory as you would in some lower-level languages.
+
+### 8.1 Stack Memory
+
+Each goroutine has its own stack.
+
+The stack stores information needed for function execution, including local variables and function call information.
+
+Go starts goroutines with relatively small stacks and allows those stacks to grow when needed.
+
+This makes goroutines more memory-efficient than creating large fixed-size stacks for every task.
+
+Example:
+
+```go
+func calculate() int {
+number := 100
+result := number * 2
+
+return result
+}
+```
+
+The function has local variables, but their actual storage location depends on compiler optimization and escape analysis.
+
+It is not correct to assume that every local variable always lives on the stack.
+
+### 8.2 Heap Memory
+
+The heap is memory used for objects whose lifetimes cannot be handled entirely within a function's stack.
+
+For example, an object may need to remain available after the function that created it returns.
+
+The compiler performs escape analysis to help determine whether values can remain on the stack or need heap allocation.
+
+Example:
+
+```go
+func createNumber() *int {
+number := 100
+return &number
+}
+```
+
+The returned pointer must remain valid after the function returns.
+
+The compiler handles the necessary allocation decisions.
+
+You do not need to manually free the returned value.
+
+### 8.3 Stack vs Heap
+
+| Feature | Stack | Heap |
+|---|---|---|
+| Ownership | Associated with goroutines | Shared runtime-managed memory |
+| Typical use | Function execution data | Longer-lived objects |
+| Allocation | Usually inexpensive | Can involve more allocation overhead |
+| Cleanup | Stack frames are discarded as execution progresses | Unreachable objects are reclaimed by GC |
+| Management | Runtime-managed | Runtime-managed |
+
+The distinction is useful for performance analysis.
+
+However, developers should not attempt to force every value onto the stack. Let the compiler make appropriate decisions unless profiling reveals an allocation problem.
+
+---
+
+## 9. Garbage Collection
+
+Go uses automatic garbage collection to reclaim memory occupied by objects that are no longer reachable.
+
+Garbage collection is commonly shortened to GC.
+
+Without garbage collection, developers would need to manage object lifetimes and memory reclamation manually.
+
+### 9.1 Why Garbage Collection Exists
+
+Imagine an application that creates thousands of objects while processing requests.
+
+Some objects are temporary and become unnecessary after a request finishes.
+
+Other objects remain in use because the application still references them.
+
+The garbage collector identifies objects that are no longer reachable and reclaims their memory for future allocations.
+
+This reduces the risk of certain memory-management errors.
+
+### 9.2 How Go Garbage Collection Works
+
+Go primarily uses a concurrent mark-and-sweep garbage collector.
+
+A simplified explanation:
+
+**Step 1: Identify roots**
+
+The collector identifies references that can lead to live objects, including references held by stacks and global variables.
+
+**Step 2: Mark reachable objects**
+
+It follows references from those roots and marks objects that remain reachable.
+
+**Step 3: Sweep unreachable objects**
+
+Objects that are not reachable can have their memory reclaimed.
+
+The collector performs much of its work concurrently with application execution.
+
+It also uses short stop-the-world phases for certain operations.
+
+A stop-the-world phase temporarily pauses application goroutines while the runtime performs specific GC work.
+
+### 9.3 Does Garbage Collection Delete Every Unused Variable?
+
+No.
+
+Garbage collection does not simply inspect variable names and delete unused variables.
+
+It determines whether allocated objects are reachable through references.
+
+An object that is no longer useful but remains reachable cannot be reclaimed.
+
+This is why accidentally keeping references in global maps, caches, or long-lived slices can cause memory usage to grow.
+
+### 9.4 Garbage Collection and Performance
+
+Garbage collection has a performance cost.
+
+It consumes CPU resources and uses memory to track and manage objects.
+
+Applications that allocate large amounts of short-lived memory can create additional GC pressure.
+
+For backend development, consider:
+
+- Avoid unnecessary allocations in frequently executed code.
+- Reuse buffers when profiling shows allocation overhead is significant.
+- Avoid retaining references to objects that are no longer needed.
+- Use bounded caches.
+- Profile before applying memory optimizations.
+
+Do not try to disable garbage collection simply because it uses CPU. First understand the application's actual allocation and memory behavior.
+
+---
+
+## 10. Reading Memory Statistics with runtime.MemStats
+
+The `runtime.MemStats` structure contains useful information about memory allocation and garbage collection.
+
+You can retrieve it using:
+
+```go
+var stats runtime.MemStats
+
+runtime.ReadMemStats(&stats)
+```
+
+This provides a snapshot of runtime memory statistics.
+
+Some important fields include:
+
+| Field | Meaning |
+|---|---|
+| `Alloc` | Currently allocated heap objects in bytes |
+| `TotalAlloc` | Cumulative bytes allocated for heap objects |
+| `Sys` | Total bytes of memory obtained from the operating system by the runtime |
+| `HeapAlloc` | Currently allocated heap bytes |
+| `HeapSys` | Bytes of heap memory obtained from the operating system |
+| `HeapObjects` | Number of allocated heap objects |
+| `NumGC` | Number of completed garbage collection cycles |
+
+### 10.1 Understanding Important Fields
+
+**Alloc**
+
+Represents bytes currently allocated to heap objects.
+
+It can increase when your application creates objects and decrease after garbage collection reclaims unreachable objects.
+
+**TotalAlloc**
+
+Represents the cumulative amount of memory allocated for heap objects since the program started.
+
+It does not decrease after garbage collection.
+
+**Sys**
+
+Represents memory obtained from the operating system by the Go runtime.
+
+It includes more than currently live heap objects.
+
+**NumGC**
+
+Counts completed garbage collection cycles.
+
+It can help you understand whether your application is triggering frequent collections.
+
+### 10.2 Complete Memory Statistics Example
+
+**File:** `memory-stats.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func main() {
+var stats runtime.MemStats
+
+runtime.ReadMemStats(&stats)
+
+fmt.Printf("Allocated: %d bytes\n", stats.Alloc)
+fmt.Printf("Total Allocated: %d bytes\n", stats.TotalAlloc)
+fmt.Printf("System Memory: %d bytes\n", stats.Sys)
+fmt.Printf("Heap Allocated: %d bytes\n", stats.HeapAlloc)
+fmt.Printf("Heap System: %d bytes\n", stats.HeapSys)
+fmt.Printf("Heap Objects: %d\n", stats.HeapObjects)
+fmt.Printf("GC Cycles: %d\n", stats.NumGC)
+}
+```
+
+Run:
+
+```bash
+go run memory-stats.go
+```
+
+Example output:
+
+```text
+Allocated: 1600000 bytes
+Total Allocated: 1800000 bytes
+System Memory: 7000000 bytes
+Heap Allocated: 1600000 bytes
+Heap System: 3500000 bytes
+Heap Objects: 500
+GC Cycles: 0
+```
+
+These numbers are illustrative. Actual values depend on the Go version, application, and execution environment.
+
+### 10.3 Converting Bytes to Megabytes
+
+Memory statistics are reported in bytes.
+
+You can convert them into megabytes for easier reading.
+
+```go
+mb := float64(stats.Alloc) / 1024 / 1024
+```
+
+This uses the binary conversion convention of 1 MiB equals 1,048,576 bytes.
+
+For monitoring dashboards, choose a consistent unit and label it correctly.
+
+---
+
+## 11. Manually Requesting Garbage Collection
+
+Go provides:
+
+```go
+runtime.GC()
+```
+
+This requests a garbage collection cycle.
+
+The call blocks until the requested collection has completed.
+
+Example:
+
+**File:** `manual-gc.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func printMemory(label string) {
+var stats runtime.MemStats
+
+runtime.ReadMemStats(&stats)
+
+fmt.Printf(
+"%s: Alloc = %.2f MB, NumGC = %d\n",
+label,
+float64(stats.Alloc)/1024/1024,
+stats.NumGC,
+)
+}
+
+func main() {
+data := make([]byte, 20*1024*1024)
+
+printMemory("Before GC")
+
+_ = data
+
+data = nil
+
+runtime.GC()
+
+printMemory("After GC")
+}
+```
+
+Run:
+
+```bash
+go run manual-gc.go
+```
+
+Example output:
+
+```text
+Before GC: Alloc = 20.01 MB, NumGC = 0
+After GC: Alloc = 0.01 MB, NumGC = 1
+```
+
+The actual values and GC count may differ.
+
+### 11.1 Should You Call runtime.GC() in Production?
+
+Usually, no.
+
+The automatic garbage collector already manages memory.
+
+Calling `runtime.GC()` frequently can introduce unnecessary pauses and CPU overhead.
+
+It is useful for:
+
+- Experiments.
+- Controlled memory measurements.
+- Specific operational scenarios.
+- Understanding garbage collection behavior.
+
+For normal application development, let automatic garbage collection do its job.
+
+---
+
+## 12. The Go Netpoller
+
+The netpoller is an important part of the Go runtime.
+
+It helps Go efficiently manage network operations that may spend time waiting for external events.
+
+Consider a backend server handling hundreds of HTTP requests.
+
+Many requests might be waiting for:
+
+- Incoming network data.
+- A remote server response.
+- A database connection.
+- A socket becoming writable.
+
+Without efficient polling, an application could waste operating system threads while waiting for network activity.
+
+The Go runtime integrates network polling with goroutine scheduling.
+
+### 12.1 How the Netpoller Works
+
+A simplified process:
+
+1. A goroutine starts a network operation.
+2. The operation cannot complete immediately.
+3. The runtime registers the relevant network event with its platform-specific polling mechanism.
+4. The goroutine is parked while waiting.
+5. The runtime can schedule other runnable goroutines.
+6. When the network event becomes ready, the runtime makes the waiting goroutine runnable again.
+
+This allows many goroutines to wait for network operations without requiring one operating system thread per waiting goroutine.
+
+### 12.2 Platform-Specific Implementations
+
+The runtime uses operating-system facilities for network polling.
+
+Examples include:
+
+- `epoll` on Linux.
+- `kqueue` on BSD-based systems and macOS.
+- I/O completion facilities on Windows.
+
+The implementation details differ between platforms.
+
+You generally do not interact with the netpoller directly when writing ordinary Go network applications.
+
+Packages such as `net` and `net/http` use the runtime's network support.
+
+### 12.3 Why the Netpoller Matters for Backend Development
+
+Suppose you build an API that receives many concurrent HTTP requests.
+
+Some requests may spend more time waiting for database or network responses than executing CPU instructions.
+
+Go can efficiently manage these waiting goroutines.
+
+However, the netpoller does not remove all resource limits.
+
+Your database may allow only a limited number of connections. Your remote API may have rate limits. Your application may still consume substantial memory if it creates too many concurrent requests.
+
+Efficient scheduling does not mean unlimited capacity.
+
+---
+
+## 13. Runtime Metrics with runtime/metrics
+
+The `runtime/metrics` package provides a structured way to access runtime performance metrics.
+
+It was introduced to offer a more extensible metrics interface than relying only on `runtime.MemStats`.
+
+Import it using:
+
+```go
+import "runtime/metrics"
+```
+
+The package exposes runtime metrics through named metric descriptions and samples.
+
+This is particularly useful when building monitoring systems and performance dashboards.
+
+### 13.1 Why runtime/metrics Exists
+
+The `runtime` package exposes useful information, but applications often need a broader and more standardized set of runtime measurements.
+
+The `runtime/metrics` package provides metrics for areas such as:
+
+- Memory allocation.
+- Heap usage.
+- Garbage collection.
+- Scheduler activity.
+- Goroutine counts.
+- Runtime memory classes.
+
+Each metric has a name and a value of a particular type.
+
+### 13.2 Listing Available Metrics
+
+Use `metrics.All()` to retrieve the available metric descriptions.
+
+Example:
+
+**File:** `list-metrics.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime/metrics"
+)
+
+func main() {
+descriptions := metrics.All()
+
+for _, description := range descriptions {
+fmt.Println(description.Name)
+}
+}
+```
+
+Run:
+
+```bash
+go run list-metrics.go
+```
+
+Example output:
+
+```text
+/cgo/go-to-c-calls:calls
+/cpu/classes/gc/mark/assist:cpu-seconds
+/cpu/classes/gc/mark/dedicated:cpu-seconds
+/gc/cycles/automatic:gc-cycles
+/gc/heap/allocs:bytes
+/gc/heap/live:bytes
+/gc/heap/objects:objects
+/goroutines:goroutines
+/memory/classes/heap/free:bytes
+/memory/classes/heap/objects:bytes
+```
+
+The output is shortened and illustrative.
+
+The complete list depends on your Go version.
+
+### 13.3 Reading a Specific Metric
+
+To read a metric, create a sample with its name and pass it to `metrics.Read()`.
+
+For example:
+
+```go
+samples := []metrics.Sample{
+{Name: "/goroutines:goroutines"},
+}
+
+metrics.Read(samples)
+
+fmt.Println(samples[0].Value.Uint64())
+```
+
+The returned value depends on the metric's declared kind.
+
+You should inspect the metric description before reading its value.
+
+### 13.4 Reading Multiple Metrics
+
+You can collect several metrics in one call.
+
+**File:** `runtime-metrics.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime/metrics"
+)
+
+func main() {
+names := []string{
+"/goroutines:goroutines",
+"/gc/heap/live:bytes",
+"/gc/heap/allocs:bytes",
+"/gc/cycles/total:gc-cycles",
+}
+
+samples := make([]metrics.Sample, len(names))
+
+for i, name := range names {
+samples[i].Name = name
+}
+
+metrics.Read(samples)
+
+for _, sample := range samples {
+fmt.Print(sample.Name, ": ")
+
+switch sample.Value.Kind() {
+case metrics.KindUint64:
+fmt.Println(sample.Value.Uint64())
+
+case metrics.KindFloat64:
+fmt.Println(sample.Value.Float64())
+
+default:
+fmt.Println("Unsupported metric type")
+}
+}
+}
+```
+
+Run:
+
+```bash
+go run runtime-metrics.go
+```
+
+Example output:
+
+```text
+/goroutines:goroutines: 1
+/gc/heap/live:bytes: 0
+/gc/heap/allocs:bytes: 0
+/gc/cycles/total:gc-cycles: 0
+```
+
+The sample values above are illustrative. Real measurements depend on application activity.
+
+Some metrics may not contain meaningful values until the corresponding runtime activity has occurred.
+
+### 13.5 Important Metric Names
+
+Here are several useful metric names:
+
+| Metric | Purpose |
+|---|---|
+| `/goroutines:goroutines` | Current goroutine count |
+| `/gc/heap/live:bytes` | Estimated live heap bytes |
+| `/gc/heap/allocs:bytes` | Cumulative allocated heap bytes |
+| `/gc/cycles/total:gc-cycles` | Total completed GC cycles |
+| `/memory/classes/heap/objects:bytes` | Memory occupied by heap objects |
+| `/cpu/classes/total:cpu-seconds` | Cumulative CPU time attributed to runtime and application execution |
+
+Metric names and availability can vary between Go releases.
+
+Always inspect `metrics.All()` when building version-sensitive monitoring tools.
+
+### 13.6 runtime.MemStats vs runtime/metrics
+
+Both packages provide runtime information, but their interfaces differ.
+
+| Feature | runtime.MemStats | runtime/metrics |
+|---|---|---|
+| Interface | Structured Go type | Named metric samples |
+| Memory information | Yes | Yes |
+| GC information | Yes | Yes |
+| Scheduler information | Limited | Broader |
+| Extensibility | Fixed structure | Metric-based interface |
+| Monitoring integration | Possible | Particularly suitable |
+
+For simple memory inspection, `runtime.MemStats` is convenient.
+
+For collecting multiple runtime measurements in monitoring systems, `runtime/metrics` is a strong choice.
+
+---
+
+## 14. Reading Go Build Information
+
+The Go runtime package provides information about the running program's Go version.
+
+Use:
+
+```go
+runtime.Version()
+```
+
+Example:
+
+**File:** `go-version.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func main() {
+fmt.Println("Go version:", runtime.Version())
+}
+```
+
+Run:
+
+```bash
+go run go-version.go
+```
+
+Example output:
+
+```text
+Go version: go1.24.0
+```
+
+Your version will depend on the Go toolchain used to build the executable.
+
+### 14.1 Using debug.ReadBuildInfo
+
+Go also provides the `runtime/debug` package.
+
+It includes `ReadBuildInfo()`, which retrieves build information embedded in the executable when available.
+
+This can include:
+
+- Go toolchain version.
+- Main module information.
+- Dependency versions.
+- Build settings.
+
+Example:
+
+**File:** `build-info.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime/debug"
+)
+
+func main() {
+info, ok := debug.ReadBuildInfo()
+
+if !ok {
+fmt.Println("Build information unavailable")
+return
+}
+
+fmt.Println("Go Version:", info.GoVersion)
+fmt.Println("Main Module:", info.Main.Path)
+
+fmt.Println("Dependencies:")
+
+for _, dependency := range info.Deps {
+fmt.Printf(
+"%s %s\n",
+dependency.Path,
+dependency.Version,
+)
+}
+
+fmt.Println("Build Settings:")
+
+for _, setting := range info.Settings {
+fmt.Printf(
+"%s = %s\n",
+setting.Key,
+setting.Value,
+)
+}
+}
+```
+
+Run:
+
+```bash
+go run build-info.go
+```
+
+Example output:
+
+```text
+Go Version: go1.24.0
+Main Module: example.com/myapp
+Dependencies:
+Build Settings:
+GOARCH = amd64
+GOOS = linux
+CGO_ENABLED = 1
+```
+
+The exact output depends on the build environment and module configuration.
+
+A simple program may not have external dependencies.
+
+### 14.2 Inspecting Build Information from the Command Line
+
+You can also inspect a compiled executable using the Go command.
+
+Build your application:
+
+```bash
+go build -o app .
+```
+
+Inspect its embedded build information:
+
+```bash
+go version -m app
+```
+
+Example output:
+
+```text
+app: go1.24.0
+path example.com/myapp
+mod example.com/myapp (devel)
+build GOOS=linux
+build GOARCH=amd64
+build CGO_ENABLED=1
+```
+
+This is useful when debugging production binaries.
+
+For example, if a server is running an unexpected Go version, build information can help identify which toolchain produced the executable.
+
+---
+
+## 15. Complete Example: Runtime Information Tool
+
+Now combine the concepts into one small application.
+
+The program will display:
+
+- Go version.
+- Operating system and architecture.
+- Available logical CPUs.
+- Current GOMAXPROCS.
+- Current goroutine count.
+- Heap allocation.
+- Total heap allocation.
+- Runtime memory usage.
+- Garbage collection cycles.
+- Selected runtime metrics.
+- Embedded build information.
+
+This example uses only the Go standard library.
+
+### 15.1 Project Structure
+
+```text
+go-runtime-info/
+├── go.mod
+└── main.go
+```
+
+Create the project:
+
+```bash
+mkdir go-runtime-info
+cd go-runtime-info
+
+go mod init example.com/go-runtime-info
+```
+
+### 15.2 Complete Implementation
+
+**File:** `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+"runtime/debug"
+"runtime/metrics"
+)
+
+func printSystemInfo() {
+fmt.Println("=== SYSTEM INFORMATION ===")
+
+fmt.Println("Go Version:", runtime.Version())
+fmt.Println("OS:", runtime.GOOS)
+fmt.Println("Architecture:", runtime.GOARCH)
+fmt.Println("Logical CPUs:", runtime.NumCPU())
+fmt.Println("GOMAXPROCS:", runtime.GOMAXPROCS(0))
+fmt.Println("Goroutines:", runtime.NumGoroutine())
+}
+
+func printMemoryInfo() {
+fmt.Println("\n=== MEMORY INFORMATION ===")
+
+var stats runtime.MemStats
+
+runtime.ReadMemStats(&stats)
+
+mb := 1024 * 1024
+
+fmt.Printf(
+"Heap Allocated: %.2f MB\n",
+float64(stats.HeapAlloc)/float64(mb),
+)
+
+fmt.Printf(
+"Total Allocated: %.2f MB\n",
+float64(stats.TotalAlloc)/float64(mb),
+)
+
+fmt.Printf(
+"System Memory: %.2f MB\n",
+float64(stats.Sys)/float64(mb),
+)
+
+fmt.Println("Heap Objects:", stats.HeapObjects)
+fmt.Println("GC Cycles:", stats.NumGC)
+}
+
+func printRuntimeMetrics() {
+fmt.Println("\n=== RUNTIME METRICS ===")
+
+names := []string{
+"/goroutines:goroutines",
+"/gc/heap/live:bytes",
+"/gc/cycles/total:gc-cycles",
+}
+
+samples := make([]metrics.Sample, len(names))
+
+for i, name := range names {
+samples[i].Name = name
+}
+
+metrics.Read(samples)
+
+for _, sample := range samples {
+fmt.Print(sample.Name, ": ")
+
+switch sample.Value.Kind() {
+case metrics.KindUint64:
+fmt.Println(sample.Value.Uint64())
+
+case metrics.KindFloat64:
+fmt.Println(sample.Value.Float64())
+
+default:
+fmt.Println("Unsupported metric type")
+}
+}
+}
+
+func printBuildInfo() {
+fmt.Println("\n=== BUILD INFORMATION ===")
+
+info, ok := debug.ReadBuildInfo()
+
+if !ok {
+fmt.Println("Build information unavailable")
+return
+}
+
+fmt.Println("Go Toolchain:", info.GoVersion)
+fmt.Println("Main Module:", info.Main.Path)
+
+fmt.Println("Dependencies:")
+
+if len(info.Deps) == 0 {
+fmt.Println("No external dependencies")
+}
+
+for _, dependency := range info.Deps {
+fmt.Printf(
+"- %s %s\n",
+dependency.Path,
+dependency.Version,
+)
+}
+}
+
+func main() {
+printSystemInfo()
+printMemoryInfo()
+printRuntimeMetrics()
+printBuildInfo()
+}
+```
+
+### 15.3 Run the Application
+
+Run directly:
+
+```bash
+go run .
+```
+
+Or build an executable:
+
+```bash
+go build -o runtime-info .
+```
+
+Execute it:
+
+```bash
+./runtime-info
+```
+
+### 15.4 Expected Output
+
+```text
+=== SYSTEM INFORMATION ===
+Go Version: go1.24.0
+OS: linux
+Architecture: amd64
+Logical CPUs: 8
+GOMAXPROCS: 8
+Goroutines: 1
+
+=== MEMORY INFORMATION ===
+Heap Allocated: 0.15 MB
+Total Allocated: 0.20 MB
+System Memory: 7.00 MB
+Heap Objects: 150
+GC Cycles: 0
+
+=== RUNTIME METRICS ===
+/goroutines:goroutines: 1
+/gc/heap/live:bytes: 0
+/gc/cycles/total:gc-cycles: 0
+
+=== BUILD INFORMATION ===
+Go Toolchain: go1.24.0
+Main Module: example.com/go-runtime-info
+Dependencies:
+No external dependencies
+```
+
+The output is illustrative. Actual numbers and metric values will differ between environments and runs.
+
+### 15.5 Understanding the Implementation
+
+The application separates responsibilities into four functions.
+
+**printSystemInfo**
+
+Reads information about the execution environment, including the Go version, operating system, architecture, CPU count, GOMAXPROCS, and goroutine count.
+
+**printMemoryInfo**
+
+Uses `runtime.ReadMemStats()` to inspect memory allocation and garbage collection statistics.
+
+**printRuntimeMetrics**
+
+Uses `runtime/metrics` to collect selected runtime measurements through a single metrics read operation.
+
+**printBuildInfo**
+
+Uses `debug.ReadBuildInfo()` to inspect information embedded in the executable.
+
+The `main()` function calls these functions in sequence.
+
+This structure keeps the code readable and makes each part easier to extend.
+
+### 15.6 Production Considerations
+
+This example is an educational diagnostic tool, not a complete production monitoring system.
+
+For a real backend application:
+
+- Collect metrics periodically rather than only at startup.
+- Export metrics through an appropriate monitoring interface.
+- Avoid logging large amounts of runtime information on every request.
+- Track goroutine counts over time.
+- Monitor memory trends instead of relying on a single snapshot.
+- Compare metrics before and after performance changes.
+- Protect any diagnostic HTTP endpoints from unauthorized access.
+
+Runtime information is most useful when collected consistently and interpreted alongside application-level metrics.
+
+---
+
+## 16. Common Mistakes
+
+### Mistake 1: Thinking GOMAXPROCS Controls Goroutine Count
+
+`GOMAXPROCS` does not limit how many goroutines can exist.
+
+It controls the maximum number of Ps available for simultaneous Go execution.
+
+You can have thousands of goroutines with `GOMAXPROCS` set to two.
+
+### Mistake 2: Assuming Every Goroutine Uses One Operating System Thread
+
+Goroutines are not equivalent to operating system threads.
+
+The Go runtime multiplexes goroutines over operating system threads.
+
+Creating thousands of goroutines does not automatically create thousands of operating system threads.
+
+### Mistake 3: Calling runtime.GC() Frequently
+
+The garbage collector already runs automatically.
+
+Calling `runtime.GC()` after every request or memory allocation can introduce unnecessary overhead.
+
+Use manual garbage collection for controlled experiments or specific operational requirements, not as a routine optimization.
+
+### Mistake 4: Assuming Every Local Variable Lives on the Stack
+
+Go uses escape analysis to determine where values should be allocated.
+
+A local variable may escape to the heap if its lifetime requires it.
+
+The source-code location of a variable does not guarantee its physical storage location.
+
+### Mistake 5: Treating TotalAlloc as Current Memory Usage
+
+`TotalAlloc` is cumulative.
+
+It measures the total bytes allocated for heap objects since the program started.
+
+It does not decrease when garbage collection reclaims memory.
+
+Use `Alloc` or `HeapAlloc` when investigating currently allocated heap objects.
+
+### Mistake 6: Assuming NumCPU Always Equals GOMAXPROCS
+
+`runtime.NumCPU()` and `runtime.GOMAXPROCS(0)` report different information.
+
+One reports logical CPUs available to the process. The other reports the current Go execution parallelism setting.
+
+Modern container-aware defaults can make these values differ.
+
+### Mistake 7: Assuming a Low Goroutine Count Means a Healthy Application
+
+A low goroutine count does not guarantee good performance.
+
+Your application might still have slow database queries, excessive memory allocation, lock contention, or blocked operations.
+
+Monitor multiple indicators together.
+
+### Mistake 8: Treating Runtime Metrics as Permanent API Guarantees
+
+Runtime metric names and availability can change across Go releases.
+
+Do not assume every metric exists in every version.
+
+Inspect the available metrics and handle unsupported or unavailable metrics appropriately.
+
+---
+
+## 17. Practice Exercises
+
+Complete these exercises without immediately looking at the solutions.
+
+The goal is to understand the runtime APIs and apply them in small programs.
+
+### Exercise 1: System Information Reporter
+
+Create a Go program that prints:
+
+- Go version.
+- Operating system.
+- Architecture.
+- Logical CPU count.
+- Current GOMAXPROCS.
+- Current goroutine count.
+
+**Requirements:**
+
+1. Use the `runtime` package.
+2. Create a separate function named `printSystemInfo()`.
+3. Print each value with a descriptive label.
+4. Run the program on your computer.
+
+Expected output format:
+
+```text
+Go Version: go1.24.0
+Operating System: linux
+Architecture: amd64
+CPU Count: 8
+GOMAXPROCS: 8
+Goroutines: 1
+```
+
+The values will depend on your environment.
+
+### Exercise 2: Memory Monitoring
+
+Create a program that demonstrates memory allocation and garbage collection.
+
+**Requirements:**
+
+1. Read memory statistics using `runtime.ReadMemStats()`.
+2. Allocate a byte slice of approximately 10 MB.
+3. Print heap allocation before and after allocation.
+4. Release the slice reference.
+5. Request garbage collection using `runtime.GC()`.
+6. Print heap allocation again.
+
+Use a helper function to avoid repeating the memory-reporting logic.
+
+Expected behavior:
+
+- Heap allocation increases after creating the byte slice.
+- Heap allocation can decrease after garbage collection.
+- TotalAlloc remains cumulative.
+
+Do not expect exact memory values because the runtime and compiler introduce additional allocations.
+
+### Exercise 3: Runtime Metrics Dashboard
+
+Create a small command-line program that reads runtime metrics.
+
+**Requirements:**
+
+1. Use `runtime/metrics`.
+2. Read the goroutine count.
+3. Read live heap memory.
+4. Read total GC cycles.
+5. Display memory in MiB.
+6. Print each metric with a descriptive label.
+
+Your application should produce output similar to:
+
+```text
+=== RUNTIME DASHBOARD ===
+
+Goroutines: 1
+Live Heap: 1.25 MiB
+Total GC Cycles: 2
+```
+
+The values are examples, not fixed expected results.
+
+---
+
+### Solutions
+
+Try solving all three exercises before reading these implementations.
+
+#### Solution 1: System Information Reporter
+
+**File:** `exercise-1.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func printSystemInfo() {
+fmt.Println("Go Version:", runtime.Version())
+fmt.Println("Operating System:", runtime.GOOS)
+fmt.Println("Architecture:", runtime.GOARCH)
+fmt.Println("CPU Count:", runtime.NumCPU())
+fmt.Println("GOMAXPROCS:", runtime.GOMAXPROCS(0))
+fmt.Println("Goroutines:", runtime.NumGoroutine())
+}
+
+func main() {
+printSystemInfo()
+}
+```
+
+Run:
+
+```bash
+go run exercise-1.go
+```
+
+The program reads each value directly from the runtime package.
+
+#### Solution 2: Memory Monitoring
+
+**File:** `exercise-2.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func printMemory(label string) {
+var stats runtime.MemStats
+
+runtime.ReadMemStats(&stats)
+
+mb := float64(stats.HeapAlloc) / 1024 / 1024
+
+fmt.Printf("%s: %.2f MB\n", label, mb)
+}
+
+func main() {
+printMemory("Before allocation")
+
+data := make([]byte, 10*1024*1024)
+
+for i := range data {
+data[i] = 1
+}
+
+printMemory("After allocation")
+
+data = nil
+
+runtime.GC()
+
+printMemory("After garbage collection")
+}
+```
+
+Run:
+
+```bash
+go run exercise-2.go
+```
+
+The program allocates a byte slice, removes its reference, and requests garbage collection.
+
+Filling the slice ensures the allocated memory is used.
+
+#### Solution 3: Runtime Metrics Dashboard
+
+**File:** `exercise-3.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime/metrics"
+)
+
+func main() {
+names := []string{
+"/goroutines:goroutines",
+"/gc/heap/live:bytes",
+"/gc/cycles/total:gc-cycles",
+}
+
+samples := make([]metrics.Sample, len(names))
+
+for i, name := range names {
+samples[i].Name = name
+}
+
+metrics.Read(samples)
+
+fmt.Println("=== RUNTIME DASHBOARD ===")
+
+for _, sample := range samples {
+switch sample.Name {
+case "/goroutines:goroutines":
+fmt.Println(
+"Goroutines:",
+sample.Value.Uint64(),
+)
+
+case "/gc/heap/live:bytes":
+mib := float64(sample.Value.Uint64()) / 1024 / 1024
+
+fmt.Printf("Live Heap: %.2f MiB\n", mib)
+
+case "/gc/cycles/total:gc-cycles":
+fmt.Println(
+"Total GC Cycles:",
+sample.Value.Uint64(),
+)
+}
+}
+}
+```
+
+Run:
+
+```bash
+go run exercise-3.go
+```
+
+This solution demonstrates how to collect multiple runtime measurements using `runtime/metrics`.
+
+---
+
+## Summary
+
+- The Go runtime manages important execution responsibilities, including goroutine scheduling, memory allocation, garbage collection, and network polling.
+- Go compiles into native machine code and includes the runtime components required by the application.
+- Goroutines are lightweight execution units managed by the Go scheduler.
+- The G-M-P model describes how goroutines, operating system threads, and runtime processors work together.
+- `GOMAXPROCS` controls the maximum number of Ps available for simultaneous Go execution.
+- `runtime.NumCPU()` reports the logical CPU count available to the process.
+- `runtime.NumGoroutine()` reports the current number of goroutines.
+- `runtime.ReadMemStats()` provides memory allocation and garbage collection statistics.
+- `runtime.GC()` requests a garbage collection cycle, but automatic garbage collection is normally sufficient.
+- Go uses automatic garbage collection to reclaim unreachable heap objects.
+- The netpoller helps the runtime efficiently manage waiting network operations.
+- `runtime/metrics` provides a structured interface for collecting runtime performance measurements.
+- `runtime.Version()` reports the Go toolchain version used to build the executable.
+- `runtime/debug.ReadBuildInfo()` provides embedded build and dependency information.
+- Runtime measurements are most useful when collected over time and combined with application-level monitoring.
+- Always profile and measure before attempting runtime-related performance optimizations.

@@ -1,23 +1,65 @@
 ---
 title: "Memory Management"
-description: "Learn about memory management in Go."
 order: 2
 section: "Go - Performance & Internals"
-slug: "memory-management"
+description: "Understand how Go allocates, reuses, and manages memory through allocation paths, size classes, spans, sync.Pool, escape analysis, and garbage collection."
 ---
 
-## Overview
+Imagine you manage a warehouse. Every time a customer requests something, you need to provide storage for it. When the customer finishes using it, the storage should become available for another customer. If you keep creating new storage instead of reusing available space, your warehouse becomes unnecessarily large and expensive to manage.
 
-Memory Management fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Go handles memory management in a similar way. When your application creates values, Go allocates memory for them. When objects are no longer reachable, the garbage collector can reclaim their memory. Understanding how this process works helps you write applications that use less memory, create fewer unnecessary objects, and perform better under heavy workloads.
 
-## Key Concepts
+---
 
-- Understand the core idea behind memory management.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Understanding Memory Management in Go
 
-## Example
+Memory management is the process of allocating, using, and reclaiming memory while a program executes.
+
+Go provides automatic memory management through its runtime. You generally do not need to manually allocate and free memory, but you should understand how allocations happen and how unnecessary memory usage affects performance.
+
+The Go runtime manages several important memory-related responsibilities:
+
+- Allocating memory for variables and objects.
+- Managing stack and heap memory.
+- Organizing heap memory into spans and allocation classes.
+- Reusing available memory where possible.
+- Tracking reachable objects.
+- Reclaiming unreachable objects through garbage collection.
+
+### 1.1 Why Memory Management Matters
+
+Consider a backend application that handles 10,000 requests.
+
+Each request might create temporary objects such as:
+
+- Request structures.
+- Strings.
+- JSON decoding buffers.
+- Database result structures.
+- Response objects.
+- Temporary slices and maps.
+
+Some objects are small, while others may contain large amounts of data.
+
+If your application creates unnecessary allocations for every request, memory usage and garbage collection overhead can increase.
+
+Reducing unnecessary allocations can improve:
+
+- Application throughput.
+- Memory efficiency.
+- Garbage collection performance.
+- Response latency.
+- Server resource utilization.
+
+However, fewer allocations do not automatically mean faster code. Optimization should always be based on profiling and benchmarks.
+
+### 1.2 Automatic Memory Management
+
+In some programming languages, developers explicitly allocate and free memory.
+
+Go takes a different approach.
+
+For example:
 
 ```go
 package main
@@ -25,12 +67,1729 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Memory Management")
+message := "Hello Go"
+numbers := make([]int, 5)
+
+fmt.Println(message)
+fmt.Println(numbers)
 }
 ```
 
-## Next Steps
+Go manages the memory required by these values.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying memory management to a small project.
+You do not need to call a manual memory-freeing function when the variables are no longer needed.
+
+The compiler and runtime cooperate to determine allocation locations and object lifetimes.
+
+---
+
+## 2. How Go Allocates Memory
+
+When your program creates a value, Go needs somewhere to store it.
+
+The compiler determines certain allocation properties during compilation, while the runtime manages dynamic allocation during execution.
+
+Two important memory areas are:
+
+- Stack.
+- Heap.
+
+### 2.1 Stack Allocation
+
+Each goroutine has its own stack.
+
+The stack stores information associated with function execution, including local variables and function call information.
+
+Go starts goroutines with relatively small stacks and allows them to grow when necessary.
+
+Example:
+
+**File:** `stack-allocation.go`
+
+```go
+package main
+
+import "fmt"
+
+func calculate() int {
+number := 100
+result := number * 2
+
+return result
+}
+
+func main() {
+value := calculate()
+
+fmt.Println(value)
+}
+```
+
+Run:
+
+```bash
+go run stack-allocation.go
+```
+
+Expected output:
+
+```text
+200
+```
+
+The function uses local values while executing.
+
+The compiler may keep these values on the stack because their lifetimes do not require them to survive beyond the function call.
+
+However, the actual allocation location depends on compiler analysis and optimization.
+
+### 2.2 Heap Allocation
+
+The heap stores objects that need lifetimes beyond their current stack frame or otherwise cannot be safely allocated on the stack.
+
+Example:
+
+**File:** `heap-allocation.go`
+
+```go
+package main
+
+import "fmt"
+
+func createNumber() *int {
+number := 100
+
+return &number
+}
+
+func main() {
+value := createNumber()
+
+fmt.Println(*value)
+}
+```
+
+Run:
+
+```bash
+go run heap-allocation.go
+```
+
+Expected output:
+
+```text
+100
+```
+
+The returned pointer refers to a value that must remain valid after `createNumber()` returns.
+
+The compiler's escape analysis determines that the value needs to outlive its original stack frame and arranges an appropriate allocation, typically on the heap.
+
+You do not manually free the memory.
+
+### 2.3 Stack vs Heap
+
+| Feature | Stack | Heap |
+|---|---|---|
+| Organization | Per goroutine | Managed by runtime |
+| Typical use | Function execution data | Longer-lived objects |
+| Allocation | Usually inexpensive | May require allocator work |
+| Cleanup | Stack frames are discarded | Unreachable objects are reclaimed by GC |
+| Management | Automatic | Automatic |
+| Sharing | Values can be referenced elsewhere when safe | Objects can be referenced by multiple goroutines with proper synchronization |
+
+One important detail: a variable being declared inside a function does not guarantee stack allocation.
+
+The compiler decides based on escape analysis and other optimization requirements.
+
+---
+
+## 3. Escape Analysis
+
+Escape analysis is a compiler process that determines whether a value can safely remain on the stack or needs to escape to the heap.
+
+This is important because heap allocations can introduce additional memory-management overhead.
+
+### 3.1 Understanding Escape
+
+Consider this function:
+
+```go
+func getNumber() int {
+number := 100
+
+return number
+}
+```
+
+The function returns an integer value rather than a pointer to its local variable.
+
+The compiler can generally keep the value in registers or stack storage as appropriate.
+
+Now consider:
+
+```go
+func getNumberPointer() *int {
+number := 100
+
+return &number
+}
+```
+
+The returned pointer must remain valid after the function returns.
+
+The compiler handles this lifetime requirement by allowing the value to escape to the heap when necessary.
+
+### 3.2 Inspecting Escape Analysis
+
+Go provides compiler diagnostic options.
+
+Use:
+
+```bash
+go build -gcflags="-m" .
+```
+
+For more detailed information:
+
+```bash
+go build -gcflags="-m=2" .
+```
+
+These commands display compiler optimization and escape analysis information.
+
+Example output may include:
+
+```text
+./main.go:5:2: moved to heap: number
+```
+
+The exact output depends on your Go version and source code.
+
+### 3.3 Why Escape Analysis Matters
+
+Unnecessary heap allocations can increase:
+
+- Heap usage.
+- Garbage collection work.
+- Allocation latency.
+- Memory pressure.
+
+When optimizing performance-sensitive code, inspect escape analysis to understand why values are allocated.
+
+Do not attempt to eliminate every heap allocation. Some heap allocations are necessary for correct program behavior.
+
+---
+
+## 4. Understanding Go's Memory Allocator
+
+The Go runtime uses an allocator to manage heap memory.
+
+Instead of requesting memory from the operating system separately for every small object, Go manages memory in larger units and divides it into smaller allocation regions.
+
+This makes frequent allocations more efficient.
+
+At a high level, Go's allocator uses:
+
+- Size classes.
+- Spans.
+- Per-processor allocation caches.
+- Central free lists.
+- Larger heap regions.
+
+Understanding these concepts helps explain how Go manages thousands of small objects.
+
+### 4.1 What Are Size Classes?
+
+Objects have different memory requirements.
+
+For example:
+
+- A small integer object.
+- A structure containing several fields.
+- A medium-sized byte slice.
+- A large data buffer.
+
+Managing every object independently would introduce unnecessary overhead.
+
+Go groups many small allocation requests into size classes.
+
+A size class represents a category of allocation sizes.
+
+For example, an allocation request might be served by a class designed for objects of approximately 32 bytes.
+
+If the requested object needs 30 bytes, the allocator may provide a 32-byte slot.
+
+The remaining space is internal fragmentation.
+
+### 4.2 Why Size Classes Are Useful
+
+Size classes allow the allocator to manage small objects efficiently.
+
+Instead of finding an arbitrary amount of memory for every allocation, the allocator can provide an appropriately sized slot from an existing span.
+
+Benefits include:
+
+- Faster small-object allocation.
+- Efficient memory organization.
+- Easier reuse of freed slots.
+- Reduced need for individual operating system allocation requests.
+
+Size classes are an implementation detail. Their exact sizes and behavior can change between Go releases.
+
+### 4.3 What Is a Span?
+
+A span is a contiguous region of heap memory managed by the Go allocator.
+
+A span contains one or more objects of a particular size class when used for small-object allocation.
+
+Think of a span as a shelf in a warehouse.
+
+The shelf contains several storage spaces of the same general size. When an object is allocated, the allocator assigns an available slot.
+
+When an object becomes unreachable and is reclaimed, its slot can become available for reuse.
+
+### 4.4 How Spans Work
+
+A simplified allocation process:
+
+1. The runtime obtains memory for heap management.
+2. The allocator organizes memory into spans.
+3. Spans are assigned to appropriate allocation categories.
+4. Small objects are placed into available slots.
+5. Unused slots can be reused after objects are reclaimed.
+6. Completely unused spans can become available for other allocation purposes.
+
+Large objects follow different allocation paths and are generally managed using spans dedicated to those allocations.
+
+### 4.5 Size Classes and Spans Together
+
+The relationship is straightforward:
+
+- A size class describes the size category of an allocation.
+- A span provides the memory region containing slots for objects in that category.
+- The allocator manages available slots and distributes them to allocation requests.
+
+This organization reduces the overhead of repeatedly asking the operating system for small amounts of memory.
+
+---
+
+## 5. Go Allocation Paths
+
+Not every memory allocation follows exactly the same path.
+
+The Go allocator uses different strategies depending on the size of the requested object and the available memory.
+
+A simplified model includes three categories.
+
+### 5.1 Small Object Allocations
+
+Small allocations are commonly served through per-P allocation caches.
+
+The runtime uses structures called `mcache` to provide efficient allocation paths.
+
+A P can often satisfy an allocation using its local cache without accessing a shared allocator structure.
+
+When the local cache needs more memory, the runtime obtains another span from central allocator structures.
+
+This reduces synchronization overhead during frequent small allocations.
+
+### 5.2 Large Object Allocations
+
+Large objects generally require dedicated spans rather than small-object slots.
+
+For example, a large byte buffer may need a substantial contiguous allocation.
+
+The allocator obtains an appropriate region from the heap management system.
+
+Large allocations can create significant memory pressure, especially when they occur frequently.
+
+### 5.3 Tiny Object Allocations
+
+Go also has a specialized optimization for certain very small pointer-free allocations.
+
+The allocator can combine multiple tiny allocations into a shared block.
+
+This reduces allocation overhead for small objects.
+
+This optimization is an implementation detail, so application code should not depend on its exact behavior.
+
+### 5.4 Simplified Allocation Flow
+
+```text
+Application requests memory
+|
+v
+Compiler and runtime determine
+allocation requirements
+|
+v
+Is the value stack-eligible?
+/ \
+Yes No
+| |
+Stack Heap
+|
+v
+Determine size
+|
++------+------+
+| |
+Small Large
+| |
+v v
+Size-class Dedicated
+allocation spans
+|
+v
+Available span?
+/ \
+Yes No
+| |
+Allocate Obtain span
+|
+v
+Allocate
+```
+
+This is a conceptual overview rather than an exact representation of every allocator code path.
+
+---
+
+## 6. Reducing Memory Allocations
+
+One of the most practical ways to improve Go application performance is to reduce unnecessary allocations.
+
+Every allocation has a cost.
+
+Although Go's allocator is optimized, repeatedly creating unnecessary objects can increase memory consumption and garbage collection work.
+
+There are several useful techniques.
+
+### 6.1 Preallocation
+
+Preallocation means allocating enough capacity before adding elements to a collection.
+
+Consider this example:
+
+```go
+numbers := []int{}
+
+for i := 0; i < 1000; i++ {
+numbers = append(numbers, i)
+}
+```
+
+The slice starts with no capacity.
+
+As more elements are appended, Go may need to allocate larger backing arrays and copy existing elements.
+
+You can reduce these reallocations by providing an initial capacity.
+
+```go
+numbers := make([]int, 0, 1000)
+
+for i := 0; i < 1000; i++ {
+numbers = append(numbers, i)
+}
+```
+
+The second approach allocates capacity for the expected number of elements.
+
+This can reduce allocation count and copying.
+
+### 6.2 Preallocating Maps
+
+Maps can also benefit from an initial size hint.
+
+Without a size hint:
+
+```go
+users := make(map[int]string)
+```
+
+With an expected size:
+
+```go
+users := make(map[int]string, 1000)
+```
+
+The second version tells Go that you expect approximately 1,000 entries.
+
+This can reduce map growth overhead.
+
+The size argument is a hint, not a strict capacity limit.
+
+### 6.3 Reusing Buffers
+
+Applications frequently create temporary buffers for:
+
+- JSON encoding.
+- File processing.
+- HTTP responses.
+- String formatting.
+- Data transformation.
+
+Creating a new buffer for every operation may produce unnecessary allocations.
+
+You can sometimes reuse a buffer.
+
+Example:
+
+**File:** `buffer-reuse.go`
+
+```go
+package main
+
+import (
+"bytes"
+"fmt"
+)
+
+func main() {
+var buffer bytes.Buffer
+
+for i := 1; i <= 3; i++ {
+buffer.Reset()
+
+fmt.Fprintf(&buffer, "Request number %d", i)
+
+fmt.Println(buffer.String())
+}
+}
+```
+
+Run:
+
+```bash
+go run buffer-reuse.go
+```
+
+Expected output:
+
+```text
+Request number 1
+Request number 2
+Request number 3
+```
+
+`Reset()` removes the current contents while allowing the buffer to retain its underlying storage for reuse.
+
+This avoids repeatedly constructing a new buffer in this example.
+
+### 6.4 Avoid Unnecessary Temporary Objects
+
+Consider:
+
+```go
+func process() string {
+message := "Hello"
+return message + " World"
+}
+```
+
+String concatenation creates a resulting string.
+
+In a performance-sensitive loop, repeated concatenations can produce unnecessary allocations.
+
+For building larger strings, consider `strings.Builder`.
+
+Example:
+
+**File:** `string-builder.go`
+
+```go
+package main
+
+import (
+"fmt"
+"strings"
+)
+
+func main() {
+var builder strings.Builder
+
+builder.Grow(100)
+
+for i := 0; i < 5; i++ {
+builder.WriteString("Go ")
+}
+
+fmt.Println(builder.String())
+}
+```
+
+Run:
+
+```bash
+go run string-builder.go
+```
+
+Expected output:
+
+```text
+Go Go Go Go Go
+```
+
+`Grow()` reserves additional capacity to reduce future allocations when the expected size is known.
+
+### 6.5 Avoid Unnecessary Interface Boxing
+
+Go uses interfaces to represent values through method sets.
+
+Passing a concrete value into an interface may require additional representation or allocation in some situations.
+
+This is sometimes informally described as interface boxing.
+
+However, interface conversions do not always cause heap allocations.
+
+The compiler can optimize many interface operations, and some values can be stored without allocating separate heap objects.
+
+Consider:
+
+```go
+func printValue(value any) {
+fmt.Println(value)
+}
+```
+
+Calling this function with different types uses the empty interface:
+
+```go
+printValue(100)
+printValue("Go")
+```
+
+This is perfectly valid Go.
+
+The important point is not to avoid interfaces everywhere. Interfaces are valuable for abstraction and testing.
+
+Instead, avoid unnecessary dynamic conversions in extremely allocation-sensitive paths, and inspect compiler output and benchmarks before changing your design.
+
+### 6.6 Use Appropriate Data Structures
+
+Choosing the correct data structure can reduce allocations.
+
+For example:
+
+- Use arrays when the size is fixed.
+- Use slices with appropriate capacity when the size is predictable.
+- Use maps when key-based lookup is required.
+- Avoid creating temporary slices when direct iteration is sufficient.
+- Avoid unnecessary copies of large structures.
+
+The best choice depends on the application's actual workload.
+
+---
+
+## 7. Understanding sync.Pool
+
+Go provides `sync.Pool` for temporarily reusing objects between independent operations.
+
+It is useful when an application repeatedly creates and discards temporary objects.
+
+Instead of allocating a new object every time, the application can attempt to retrieve a previously used object.
+
+Import it using:
+
+```go
+import "sync"
+```
+
+### 7.1 Why sync.Pool Exists
+
+Imagine an HTTP server that creates a temporary buffer for every request.
+
+If thousands of requests arrive, repeatedly allocating and discarding buffers may increase garbage collection pressure.
+
+A pool can reduce repeated allocations by keeping reusable objects available.
+
+Think of it as a shared equipment shelf.
+
+Workers borrow an item, use it, clean it, and return it for another worker.
+
+### 7.2 Creating a Pool
+
+A `sync.Pool` has a `New` function that creates an object when the pool cannot provide one.
+
+Example:
+
+**File:** `sync-pool.go`
+
+```go
+package main
+
+import (
+"bytes"
+"fmt"
+"sync"
+)
+
+func main() {
+pool := sync.Pool{
+New: func() any {
+fmt.Println("Creating new buffer")
+return new(bytes.Buffer)
+},
+}
+
+buffer := pool.Get().(*bytes.Buffer)
+
+buffer.WriteString("Hello Go")
+
+fmt.Println(buffer.String())
+
+buffer.Reset()
+
+pool.Put(buffer)
+}
+```
+
+Run:
+
+```bash
+go run sync-pool.go
+```
+
+Expected output:
+
+```text
+Creating new buffer
+Hello Go
+```
+
+The pool creates a buffer because it initially has no reusable object.
+
+The buffer is returned to the pool after its contents are reset.
+
+### 7.3 Understanding Get and Put
+
+Two important methods are:
+
+**Get()**
+
+Attempts to retrieve an available object.
+
+If no object is available, the pool may call its `New` function.
+
+**Put(value)**
+
+Returns an object to the pool for potential reuse.
+
+The pool does not guarantee that a returned object will be available for the next `Get()` call.
+
+The runtime may discard pooled objects during garbage collection.
+
+### 7.4 A Practical Buffer Pool
+
+**File:** `buffer-pool.go`
+
+```go
+package main
+
+import (
+"bytes"
+"fmt"
+"sync"
+)
+
+var bufferPool = sync.Pool{
+New: func() any {
+return new(bytes.Buffer)
+},
+}
+
+func process(message string) string {
+buffer := bufferPool.Get().(*bytes.Buffer)
+
+buffer.Reset()
+
+defer bufferPool.Put(buffer)
+
+buffer.WriteString("Processed: ")
+buffer.WriteString(message)
+
+return buffer.String()
+}
+
+func main() {
+fmt.Println(process("First request"))
+fmt.Println(process("Second request"))
+fmt.Println(process("Third request"))
+}
+```
+
+Run:
+
+```bash
+go run buffer-pool.go
+```
+
+Expected output:
+
+```text
+Processed: First request
+Processed: Second request
+Processed: Third request
+```
+
+The function retrieves a buffer, clears it, uses it, and returns it to the pool.
+
+`String()` produces a string containing the current buffer contents. The returned string remains valid even after the buffer is reused.
+
+### 7.5 Important sync.Pool Rules
+
+Follow these rules when using a pool:
+
+1. Reset objects before reuse.
+2. Do not return an object while another goroutine is still using it.
+3. Never assume a particular object will be returned by the next `Get()`.
+4. Avoid storing objects that retain sensitive or unnecessary data.
+5. Avoid pooling objects with very large retained capacities unless justified.
+6. Use benchmarks to verify that pooling actually improves performance.
+
+### 7.6 When Should You Use sync.Pool?
+
+Good candidates include:
+
+- Temporary byte buffers.
+- Frequently created encoding buffers.
+- Short-lived formatting structures.
+- Reusable temporary objects in high-throughput operations.
+
+Poor candidates include:
+
+- Database connection management.
+- Long-lived application state.
+- Objects that must never be discarded.
+- Objects whose ownership must remain predictable.
+
+A database connection pool has different requirements and should use `database/sql` connection management rather than `sync.Pool`.
+
+### 7.7 sync.Pool Is Not a Cache
+
+A cache stores values that an application expects to retrieve later.
+
+A `sync.Pool` stores temporary reusable objects that may disappear at any time.
+
+The distinction is important.
+
+Never use `sync.Pool` when your application's correctness depends on an object remaining available.
+
+---
+
+## 8. Memory Leaks in Go
+
+Go has automatic garbage collection, but memory leaks are still possible.
+
+A memory leak occurs when memory remains occupied by objects that the application no longer needs.
+
+The garbage collector cannot reclaim objects that are still reachable.
+
+This means incorrect reference management can cause memory usage to grow continuously.
+
+### 8.1 Retained References
+
+Consider a global slice:
+
+```go
+var cache [][]byte
+```
+
+Every time you append a large byte slice, the application retains a reference to it.
+
+Even if the original operation finishes, the object remains reachable through the global slice.
+
+The garbage collector cannot reclaim it.
+
+Example:
+
+**File:** `retained-reference.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+var cache [][]byte
+
+func storeData() {
+data := make([]byte, 5*1024*1024)
+
+cache = append(cache, data)
+}
+
+func main() {
+for i := 0; i < 5; i++ {
+storeData()
+}
+
+var stats runtime.MemStats
+
+runtime.ReadMemStats(&stats)
+
+fmt.Printf(
+"Heap allocation: %.2f MB\n",
+float64(stats.HeapAlloc)/1024/1024,
+)
+
+fmt.Println("Cached objects:", len(cache))
+}
+```
+
+Run:
+
+```bash
+go run retained-reference.go
+```
+
+Example output:
+
+```text
+Heap allocation: 25.00 MB
+Cached objects: 5
+```
+
+The exact memory usage will vary.
+
+The important point is that all five slices remain reachable through `cache`.
+
+### 8.2 Fixing Retained References
+
+If the application no longer needs the stored objects, remove the references.
+
+For example:
+
+```go
+cache = nil
+```
+
+Or remove individual entries when appropriate.
+
+However, clearing a slice requires understanding its backing array and ownership.
+
+For a long-lived cache, implement an explicit eviction strategy.
+
+Examples include:
+
+- Maximum entry count.
+- Maximum memory size.
+- Time-based expiration.
+- Least-recently-used eviction.
+
+### 8.3 Memory Leaks from Maps
+
+Maps can retain objects for as long as their entries remain.
+
+Consider:
+
+```go
+var sessions = make(map[string][]byte)
+```
+
+If sessions are added but never removed, the map can grow continuously.
+
+A session cleanup strategy is essential.
+
+Example:
+
+```go
+delete(sessions, sessionID)
+```
+
+Removing the entry allows its value to become collectible if no other references exist.
+
+### 8.4 Memory Leaks from Sub-Slices
+
+A subtle memory problem can happen when a small slice references a large backing array.
+
+Example:
+
+```go
+func getSmallPart(data []byte) []byte {
+return data[:10]
+}
+```
+
+If the returned slice is retained, the entire backing array may remain reachable.
+
+Suppose the original slice contains 100 MB of data.
+
+Keeping only a 10-byte view can still retain the original 100 MB backing array.
+
+A safer approach when independent storage is required is:
+
+```go
+func getSmallPart(data []byte) []byte {
+result := make([]byte, 10)
+
+copy(result, data[:10])
+
+return result
+}
+```
+
+This creates a separate small allocation.
+
+Use this technique when the original backing array should become collectible.
+
+### 8.5 Goroutine-Related Memory Leaks
+
+Goroutines can also keep memory alive.
+
+A goroutine blocked forever may retain references to local variables and other objects.
+
+For example:
+
+```go
+go func() {
+data := make([]byte, 10*1024*1024)
+
+_ = data
+
+select {}
+}()
+```
+
+This goroutine never finishes.
+
+Its references can remain reachable for the lifetime of the application.
+
+Always design goroutines with clear termination conditions, cancellation, and ownership rules.
+
+---
+
+## 9. Comparing Allocation-Heavy and Allocation-Light Code
+
+Now let's compare two approaches to processing data.
+
+The first repeatedly allocates temporary slices.
+
+The second preallocates storage and reuses it.
+
+We will measure:
+
+- Number of allocations.
+- Total allocated bytes.
+- Current heap allocation.
+- Garbage collection cycles.
+
+This example demonstrates how memory usage can differ even when both implementations produce the same result.
+
+### 9.1 Project Structure
+
+```text
+memory-comparison/
+├── go.mod
+└── main.go
+```
+
+Create the project:
+
+```bash
+mkdir memory-comparison
+cd memory-comparison
+
+go mod init example.com/memory-comparison
+```
+
+### 9.2 Complete Implementation
+
+**File:** `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+const (
+iterations = 1000
+items = 1000
+)
+
+func allocationHeavy() int {
+total := 0
+
+for i := 0; i < iterations; i++ {
+numbers := make([]int, items)
+
+for j := range numbers {
+numbers[j] = j
+total += numbers[j]
+}
+}
+
+return total
+}
+
+func allocationLight() int {
+total := 0
+
+numbers := make([]int, items)
+
+for i := 0; i < iterations; i++ {
+for j := range numbers {
+numbers[j] = j
+total += numbers[j]
+}
+}
+
+return total
+}
+
+type Result struct {
+AllocBytes uint64
+TotalAlloc uint64
+NumGC uint32
+HeapAlloc uint64
+Mallocs uint64
+}
+
+func measure(fn func() int) Result {
+runtime.GC()
+
+var before runtime.MemStats
+var after runtime.MemStats
+
+runtime.ReadMemStats(&before)
+
+result := fn()
+
+runtime.ReadMemStats(&after)
+
+fmt.Println("Result:", result)
+
+return Result{
+AllocBytes: after.TotalAlloc - before.TotalAlloc,
+TotalAlloc: after.TotalAlloc,
+NumGC: after.NumGC - before.NumGC,
+HeapAlloc: after.HeapAlloc,
+Mallocs: after.Mallocs - before.Mallocs,
+}
+}
+
+func printResult(name string, result Result) {
+fmt.Println("\n", name)
+
+fmt.Printf(
+"Allocated: %.2f MB\n",
+float64(result.AllocBytes)/1024/1024,
+)
+
+fmt.Println("Allocations:", result.Mallocs)
+fmt.Println("GC Cycles:", result.NumGC)
+
+fmt.Printf(
+"Current Heap: %.2f MB\n",
+float64(result.HeapAlloc)/1024/1024,
+)
+}
+
+func main() {
+fmt.Println("=== ALLOCATION HEAVY ===")
+
+heavy := measure(allocationHeavy)
+
+fmt.Println("\n=== ALLOCATION LIGHT ===")
+
+light := measure(allocationLight)
+
+printResult("Heavy Result", heavy)
+printResult("Light Result", light)
+}
+```
+
+### 9.3 Run the Application
+
+```bash
+go run .
+```
+
+Example output:
+
+```text
+=== ALLOCATION HEAVY ===
+Result: 499500000
+
+=== ALLOCATION LIGHT ===
+Result: 499500000
+
+Heavy Result
+Allocated: 7.63 MB
+Allocations: 1000
+GC Cycles: 0
+Current Heap: 0.01 MB
+
+Light Result
+Allocated: 0.01 MB
+Allocations: 1
+GC Cycles: 0
+Current Heap: 0.01 MB
+```
+
+The figures are illustrative. Actual results depend on compiler optimization, Go version, and runtime behavior.
+
+### 9.4 Understanding the Allocation-Heavy Version
+
+The `allocationHeavy()` function creates a new slice during every iteration.
+
+Each slice requires a new backing array.
+
+Because these allocations happen repeatedly, the total number of allocations increases.
+
+The slices become unreachable after each iteration, making their memory eligible for garbage collection.
+
+### 9.5 Understanding the Allocation-Light Version
+
+The `allocationLight()` function creates one slice before the loop.
+
+It reuses the same backing array for all iterations.
+
+This reduces repeated allocation overhead.
+
+Both functions calculate the same total, but their memory allocation behavior differs.
+
+### 9.6 Why the Measurement Uses TotalAlloc
+
+The `TotalAlloc` field records cumulative heap allocation.
+
+We subtract the starting value from the ending value:
+
+```go
+allocated := after.TotalAlloc - before.TotalAlloc
+```
+
+This measures the total bytes allocated during the function execution.
+
+We also calculate allocation count:
+
+```go
+allocations := after.Mallocs - before.Mallocs
+```
+
+This tells us how many heap allocation events occurred during the measured period.
+
+### 9.7 Important Benchmarking Considerations
+
+The example is educational and should not be treated as a complete benchmark.
+
+For more reliable performance comparisons:
+
+- Run multiple iterations.
+- Compare several benchmark samples.
+- Use the same Go version and machine.
+- Avoid unrelated background activity.
+- Verify that compiler optimizations do not eliminate the work.
+- Measure both memory usage and execution time.
+
+Go's built-in benchmark system is useful for this purpose.
+
+For example:
+
+```bash
+go test -bench=. -benchmem
+```
+
+The `-benchmem` option reports allocation statistics alongside benchmark results.
+
+---
+
+## 10. Measuring Allocations with Testing and pprof
+
+Go provides built-in tools for measuring allocation behavior.
+
+Two particularly useful tools are:
+
+- `testing.B` benchmarks.
+- `pprof` memory profiling.
+
+### 10.1 Benchmarking Allocations
+
+Create a benchmark file.
+
+**File:** `memory_test.go`
+
+```go
+package main
+
+import "testing"
+
+func BenchmarkAllocationHeavy(b *testing.B) {
+for i := 0; i < b.N; i++ {
+allocationHeavy()
+}
+}
+
+func BenchmarkAllocationLight(b *testing.B) {
+for i := 0; i < b.N; i++ {
+allocationLight()
+}
+}
+```
+
+Run:
+
+```bash
+go test -bench=. -benchmem
+```
+
+Example output:
+
+```text
+BenchmarkAllocationHeavy-8 1000 1200000 ns/op 800000 B/op 1000 allocs/op
+BenchmarkAllocationLight-8 10000 120000 ns/op 8192 B/op 1 allocs/op
+```
+
+The values are illustrative.
+
+Important benchmark measurements:
+
+| Measurement | Meaning |
+|---|---|
+| `ns/op` | Nanoseconds per operation |
+| `B/op` | Bytes allocated per operation |
+| `allocs/op` | Heap allocations per operation |
+
+These measurements help identify unnecessary allocations.
+
+### 10.2 Memory Profiling with pprof
+
+Go supports heap profiling through the `runtime/pprof` package.
+
+You can write a heap profile to a file.
+
+Example:
+
+**File:** `heap-profile.go`
+
+```go
+package main
+
+import (
+"os"
+"runtime"
+"runtime/pprof"
+)
+
+func main() {
+data := make([]byte, 50*1024*1024)
+
+for i := range data {
+data[i] = 1
+}
+
+runtime.GC()
+
+file, err := os.Create("heap.prof")
+if err != nil {
+panic(err)
+}
+
+defer file.Close()
+
+if err := pprof.WriteHeapProfile(file); err != nil {
+panic(err)
+}
+}
+```
+
+Run:
+
+```bash
+go run heap-profile.go
+```
+
+Inspect the profile:
+
+```bash
+go tool pprof heap.prof
+```
+
+Inside the interactive pprof interface, useful commands include:
+
+```text
+top
+list main
+web
+```
+
+The `top` command displays functions associated with memory usage.
+
+The `list` command displays source-level allocation information where available.
+
+The `web` command can generate a graphical profile when the required visualization tools are installed.
+
+### 10.3 Why Profiling Matters
+
+Without profiling, developers often optimize code that is not responsible for meaningful memory usage.
+
+A heap profile helps identify which parts of an application contribute most to memory allocation or retention.
+
+Use profiling before introducing complicated pooling or reuse strategies.
+
+---
+
+## 11. Common Mistakes
+
+### Mistake 1: Assuming Go Has No Memory Leaks
+
+Automatic garbage collection does not prevent all memory leaks.
+
+Objects that remain reachable cannot be reclaimed.
+
+Global maps, caches, retained slices, and blocked goroutines can keep unnecessary objects alive.
+
+Always manage object references and long-lived data structures carefully.
+
+### Mistake 2: Allocating Slices Without Considering Capacity
+
+Repeatedly appending elements to a slice with insufficient capacity can cause backing-array reallocations.
+
+When the expected size is known, use `make()` with an appropriate capacity.
+
+```go
+items := make([]int, 0, 1000)
+```
+
+Do not blindly allocate excessive capacity, because unused capacity also consumes memory.
+
+### Mistake 3: Using sync.Pool as Permanent Storage
+
+A `sync.Pool` does not guarantee that stored objects remain available.
+
+The runtime can discard pooled objects during garbage collection.
+
+Use it only for temporary object reuse, never for application data that must remain accessible.
+
+### Mistake 4: Reusing Objects Without Resetting Them
+
+A reused buffer may contain data from a previous operation.
+
+Always reset or overwrite reusable objects before using them again.
+
+This prevents incorrect results and accidental exposure of previously stored information.
+
+### Mistake 5: Assuming Every Interface Conversion Allocates
+
+Interface conversions do not automatically create heap allocations.
+
+Compiler optimizations can eliminate many potential allocations.
+
+Inspect escape analysis and benchmark actual behavior instead of avoiding interfaces unnecessarily.
+
+### Mistake 6: Keeping Small Sub-Slices of Large Arrays
+
+A small slice can retain a large backing array.
+
+Copy the required data into a smaller independent allocation when the original backing array should become collectible.
+
+### Mistake 7: Pooling Everything
+
+Pooling adds complexity and can retain large objects longer than necessary.
+
+Some objects are cheap to allocate, so pooling them may provide no benefit.
+
+Measure performance before introducing `sync.Pool`.
+
+### Mistake 8: Optimizing Allocations Without Measuring Performance
+
+Reducing allocation count does not always improve overall performance.
+
+A complicated reuse strategy may increase synchronization, CPU usage, or code complexity.
+
+Use benchmarks and profiles to determine whether an optimization is worthwhile.
+
+---
+
+## 12. Practice Exercises
+
+Complete these exercises before reading the solutions.
+
+The goal is to understand allocation behavior and apply memory optimization techniques.
+
+### Exercise 1: Slice Preallocation
+
+Write a program that creates a slice containing integers from 1 to 10,000.
+
+**Requirements:**
+
+1. Create one version without preallocation.
+2. Create another version using `make()` with an initial capacity.
+3. Calculate the sum of all numbers.
+4. Use `runtime.MemStats` to measure allocations.
+5. Compare the total allocated bytes and allocation counts.
+
+Expected result:
+
+Both versions should calculate the same sum.
+
+The preallocated version should generally require fewer backing-array allocations.
+
+### Exercise 2: Reusable Buffer with sync.Pool
+
+Create a program that processes 100 messages using reusable byte buffers.
+
+**Requirements:**
+
+1. Create a `sync.Pool`.
+2. Use `bytes.Buffer` as the pooled object.
+3. Set the pool's `New` function.
+4. Retrieve a buffer for each message.
+5. Reset the buffer before writing.
+6. Return the buffer after processing.
+7. Print each processed message.
+
+Expected output format:
+
+```text
+Processed: Message 1
+Processed: Message 2
+Processed: Message 3
+...
+Processed: Message 100
+```
+
+Remember that `sync.Pool` does not guarantee reuse for every operation.
+
+### Exercise 3: Detect Retained Memory
+
+Create a program that demonstrates memory retention through a global slice.
+
+**Requirements:**
+
+1. Create a global slice of byte slices.
+2. Append five allocations of approximately 5 MB each.
+3. Read and print heap allocation.
+4. Remove references to the stored objects.
+5. Request garbage collection.
+6. Read memory statistics again.
+7. Explain why the garbage collector could not reclaim the objects before the references were removed.
+
+Expected behavior:
+
+Heap allocation should increase after adding the objects and can decrease after removing references and requesting garbage collection.
+
+---
+
+### Solutions
+
+Try implementing the exercises independently before comparing your work.
+
+#### Solution 1: Slice Preallocation
+
+**File:** `exercise-1.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+const size = 10000
+
+func measure(name string, fn func() int) {
+runtime.GC()
+
+var before runtime.MemStats
+var after runtime.MemStats
+
+runtime.ReadMemStats(&before)
+
+result := fn()
+
+runtime.ReadMemStats(&after)
+
+fmt.Println("\n", name)
+fmt.Println("Sum:", result)
+
+fmt.Println(
+"Allocations:",
+after.Mallocs-before.Mallocs,
+)
+
+fmt.Printf(
+"Allocated: %.2f KB\n",
+float64(after.TotalAlloc-before.TotalAlloc)/1024,
+)
+}
+
+func withoutPreallocation() int {
+numbers := []int{}
+
+for i := 1; i <= size; i++ {
+numbers = append(numbers, i)
+}
+
+total := 0
+
+for _, number := range numbers {
+total += number
+}
+
+return total
+}
+
+func withPreallocation() int {
+numbers := make([]int, 0, size)
+
+for i := 1; i <= size; i++ {
+numbers = append(numbers, i)
+}
+
+total := 0
+
+for _, number := range numbers {
+total += number
+}
+
+return total
+}
+
+func main() {
+measure("Without Preallocation", withoutPreallocation)
+
+measure("With Preallocation", withPreallocation)
+}
+```
+
+Run:
+
+```bash
+go run exercise-1.go
+```
+
+Both implementations calculate the same result.
+
+Preallocation generally reduces the number of backing-array allocations.
+
+#### Solution 2: Reusable Buffer with sync.Pool
+
+**File:** `exercise-2.go`
+
+```go
+package main
+
+import (
+"bytes"
+"fmt"
+"sync"
+)
+
+func main() {
+pool := sync.Pool{
+New: func() any {
+return new(bytes.Buffer)
+},
+}
+
+for i := 1; i <= 100; i++ {
+buffer := pool.Get().(*bytes.Buffer)
+
+buffer.Reset()
+
+fmt.Fprintf(buffer, "Processed: Message %d", i)
+
+fmt.Println(buffer.String())
+
+pool.Put(buffer)
+}
+}
+```
+
+Run:
+
+```bash
+go run exercise-2.go
+```
+
+The program retrieves reusable buffers and returns them to the pool after processing.
+
+The pool may create additional buffers when previously returned objects are unavailable.
+
+#### Solution 3: Detect Retained Memory
+
+**File:** `exercise-3.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+var cache [][]byte
+
+func printMemory(label string) {
+var stats runtime.MemStats
+
+runtime.ReadMemStats(&stats)
+
+fmt.Printf(
+"%s: %.2f MB\n",
+label,
+float64(stats.HeapAlloc)/1024/1024,
+)
+}
+
+func main() {
+for i := 0; i < 5; i++ {
+data := make([]byte, 5*1024*1024)
+
+for j := range data {
+data[j] = 1
+}
+
+cache = append(cache, data)
+}
+
+printMemory("Before cleanup")
+
+cache = nil
+
+runtime.GC()
+
+printMemory("After cleanup")
+}
+```
+
+Run:
+
+```bash
+go run exercise-3.go
+```
+
+The global slice retains references to all five byte slices.
+
+As long as those references exist, the garbage collector considers the underlying allocations reachable.
+
+Setting `cache` to `nil` removes those references. After garbage collection, the objects can be reclaimed if no other references exist.
+
+---
+
+## Summary
+
+- Go provides automatic memory management through its runtime and garbage collector.
+- The compiler and runtime cooperate to determine where values are allocated.
+- Stack memory is associated with goroutine execution, while heap memory stores objects with longer or otherwise escaping lifetimes.
+- Escape analysis determines whether values can remain on the stack or need heap allocation.
+- Go's allocator organizes memory using size classes, spans, and per-processor allocation caches.
+- Small allocations generally use size-class-based allocation paths, while large allocations use dedicated spans.
+- Preallocating slices and maps can reduce unnecessary allocation and resizing overhead.
+- Reusing buffers can reduce repeated allocations in performance-sensitive code.
+- Interface conversions do not always cause heap allocations, so inspect actual compiler behavior.
+- `sync.Pool` provides temporary object reuse but does not guarantee that pooled objects remain available.
+- Memory leaks can occur when unnecessary references remain in maps, global variables, slices, caches, or blocked goroutines.
+- Small sub-slices can retain large backing arrays, so copying data may sometimes reduce memory retention.
+- `runtime.MemStats` helps measure heap allocation, cumulative allocation, and garbage collection activity.
+- Go benchmarks with `-benchmem` help compare allocation behavior.
+- `pprof` helps identify memory allocation and retention hotspots.
+- Always measure and profile before introducing memory optimizations. Correctness, maintainability, and predictable resource usage should come before reducing allocation counts.

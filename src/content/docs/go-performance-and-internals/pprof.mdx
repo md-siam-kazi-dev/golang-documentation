@@ -1,38 +1,1448 @@
 ---
 title: "pprof"
-description: "Learn about pprof in Go."
 order: 9
 section: "Go - Performance & Internals"
-slug: "pprof"
+description: "Learn how to collect, inspect, compare, and interpret Go runtime profiles with pprof to diagnose application performance problems."
 ---
 
-pprof is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine a doctor examining a patient. A single measurement, such as temperature, cannot explain every health problem. The doctor may also need blood pressure, heart rate, and other measurements to understand what is happening.
 
-## Overview
+Performance investigation works the same way. A Go application can be slow because of CPU-intensive calculations, excessive memory allocation, blocked goroutines, lock contention, or too many operating-system threads. `pprof` gives you different profiling views so you can investigate these problems instead of guessing.
 
-pprof fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+---
 
-## Key Concepts
+## 1. What Is pprof?
 
-- Understand the core idea behind pprof.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+`pprof` is Go's profiling system for collecting and analyzing runtime performance data.
 
-## Example
+It helps developers understand how an application uses CPU, memory, goroutines, synchronization, and operating-system threads.
+
+Go provides profiling support through two main packages:
+
+- `runtime/pprof` for collecting profiles directly from Go code.
+- `net/http/pprof` for exposing profiling information through HTTP endpoints.
+
+The command-line tool `go tool pprof` reads profile files and helps you inspect their contents.
+
+### Why Use pprof?
+
+Use pprof when you need to investigate:
+
+- High CPU consumption.
+- Excessive memory allocation.
+- Unexpected heap growth.
+- Too many goroutines.
+- Goroutines waiting for channels or synchronization.
+- Mutex contention.
+- Excessive operating-system thread creation.
+
+Each profile provides a different perspective.
+
+For example, a slow HTTP endpoint might have several possible causes:
+
+- A function performs expensive calculations.
+- A database operation blocks a goroutine.
+- Multiple goroutines compete for a mutex.
+- The application repeatedly allocates large objects.
+
+CPU profiling alone cannot explain every one of these problems.
+
+The important principle is to choose the profile that matches the suspected bottleneck.
+
+---
+
+## 2. Understanding Go Profile Types
+
+Go provides several built-in profile types.
+
+The most important ones are CPU, heap, allocs, goroutine, block, mutex, and threadcreate.
+
+### 1. CPU Profile
+
+The CPU profile records sampled execution stacks while the application uses the processor.
+
+It helps identify functions consuming the most CPU time.
+
+Use it when:
+
+- CPU usage is unexpectedly high.
+- Calculations take too long.
+- A background worker consumes excessive processing time.
+- An endpoint performs expensive computation.
+
+Typical endpoint:
+
+```text
+/debug/pprof/profile
+```
+
+### 2. Heap Profile
+
+The heap profile describes memory allocated on the heap.
+
+It can show both memory currently in use and total allocated memory, depending on the selected sample index.
+
+Use it when:
+
+- Memory usage keeps increasing.
+- Objects remain reachable longer than expected.
+- A cache retains too much data.
+- You suspect a memory leak.
+
+Typical endpoint:
+
+```text
+/debug/pprof/heap
+```
+
+### 3. Allocs Profile
+
+The `allocs` profile describes memory allocation activity.
+
+It is particularly useful for identifying functions that allocate large amounts of memory, including allocations that may no longer be in use.
+
+Use it when:
+
+- An application creates many temporary objects.
+- Garbage collection runs frequently.
+- You want to reduce allocations.
+- A benchmark reports high bytes allocated per operation.
+
+Typical endpoint:
+
+```text
+/debug/pprof/allocs
+```
+
+The heap and allocs profiles share allocation information, but their sample indexes can provide different views.
+
+For example:
+
+- `inuse_space` shows bytes currently in use.
+- `alloc_space` shows total allocated bytes.
+- `inuse_objects` shows objects currently in use.
+- `alloc_objects` shows total allocated objects.
+
+### 4. Goroutine Profile
+
+The goroutine profile shows the current goroutines and their stack traces.
+
+It helps identify:
+
+- Unexpectedly high goroutine counts.
+- Goroutines waiting on channels.
+- Goroutines blocked on mutexes.
+- Goroutines waiting for network or other operations.
+- Potential goroutine leaks.
+
+Typical endpoint:
+
+```text
+/debug/pprof/goroutine
+```
+
+A goroutine leak can happen when goroutines remain blocked forever because they never receive a value or cancellation signal.
+
+### 5. Block Profile
+
+The block profile records time goroutines spend blocked on synchronization operations.
+
+Examples include:
+
+- Channel sends.
+- Channel receives.
+- Mutex operations.
+- Wait groups.
+- Other synchronization primitives.
+
+Use it when goroutines spend too much time waiting for other goroutines.
+
+Typical endpoint:
+
+```text
+/debug/pprof/block
+```
+
+Block profiling is disabled by default unless a nonzero sampling rate is configured.
+
+### 6. Mutex Profile
+
+The mutex profile helps identify lock contention.
+
+It records the time associated with contention on synchronization primitives such as mutexes.
+
+Use it when:
+
+- Many goroutines compete for a shared mutex.
+- A shared cache becomes a bottleneck.
+- Throughput decreases as concurrency increases.
+- Critical sections take too long.
+
+Typical endpoint:
+
+```text
+/debug/pprof/mutex
+```
+
+Mutex profiling is disabled by default unless a nonzero fraction is configured.
+
+### 7. Threadcreate Profile
+
+The threadcreate profile shows stack traces associated with the creation of operating-system threads.
+
+It helps investigate applications that create more OS threads than expected.
+
+Use it when:
+
+- The application has unusual thread growth.
+- Many goroutines enter operations that require additional threads.
+- You suspect excessive thread creation.
+- You want to investigate runtime thread behavior.
+
+Typical endpoint:
+
+```text
+/debug/pprof/threadcreate
+```
+
+This profile is about operating-system threads, not the number of Go goroutines.
+
+### Profile Type Comparison
+
+| Profile | Main purpose |
+|---|---|
+| `cpu` | CPU consumption |
+| `heap` | Heap memory usage |
+| `allocs` | Memory allocation activity |
+| `goroutine` | Current goroutine stacks |
+| `block` | Time spent blocked |
+| `mutex` | Lock contention |
+| `threadcreate` | OS thread creation |
+
+Choose a profile based on the problem you are investigating. Collecting every profile is not always necessary.
+
+---
+
+## 3. Enabling Block and Mutex Profiling
+
+CPU and heap profiling are commonly used without additional configuration.
+
+Block and mutex profiling require enabling their sampling rates.
+
+Go provides these functions through the `runtime` package.
+
+### Block Profiling
+
+Use:
+
+```go
+runtime.SetBlockProfileRate(rate)
+```
+
+The rate controls the approximate sampling frequency for blocking events.
+
+For example:
+
+```go
+runtime.SetBlockProfileRate(1)
+```
+
+This enables detailed block profiling by sampling every blocking event as configured by the runtime.
+
+A value of zero disables block profiling.
+
+A nonzero value represents an approximate sampling rate based on nanoseconds of blocking time.
+
+### Mutex Profiling
+
+Use:
+
+```go
+runtime.SetMutexProfileFraction(rate)
+```
+
+For example:
+
+```go
+runtime.SetMutexProfileFraction(1)
+```
+
+This enables detailed mutex contention profiling.
+
+A value of one samples every mutex contention event.
+
+A value of zero disables mutex profiling.
+
+Higher sampling rates provide more detail but can introduce additional overhead.
+
+### Example: Enable Both Profiles
+
+File: `main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+"log"
+"net/http"
+_ "net/http/pprof"
+"runtime"
+)
 
 func main() {
-	fmt.Println("Hello from pprof")
+runtime.SetBlockProfileRate(1)
+runtime.SetMutexProfileFraction(1)
+
+log.Println("Profiling enabled on :6060")
+
+log.Fatal(http.ListenAndServe("127.0.0.1:6060", nil))
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying pprof to a small project.
+```bash
+go run .
+```
+
+The application exposes pprof endpoints on localhost.
+
+Collect a block profile:
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/block
+```
+
+Collect a mutex profile:
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/mutex
+```
+
+The example server does not generate contention by itself. You need an application workload that actually blocks goroutines or creates mutex contention to produce useful profile data.
+
+### Production Considerations
+
+Detailed block and mutex profiling can add overhead.
+
+Do not automatically enable maximum profiling detail in every production environment.
+
+Enable the required profiles during a controlled investigation, measure the overhead, and disable them when they are no longer needed.
+
+---
+
+## 4. Exposing Profiles with net/http/pprof
+
+For long-running services, HTTP profiling is often the most convenient approach.
+
+The `net/http/pprof` package registers profiling handlers on the default HTTP mux when imported.
+
+Use:
+
+```go
+import _ "net/http/pprof"
+```
+
+The blank import runs the package initialization code without requiring you to reference the package directly.
+
+### Important HTTP Endpoints
+
+| Endpoint | Description |
+|---|---|
+| `/debug/pprof/` | Lists available profiles |
+| `/debug/pprof/profile` | Collects a CPU profile |
+| `/debug/pprof/heap` | Provides a heap profile |
+| `/debug/pprof/allocs` | Provides allocation information |
+| `/debug/pprof/goroutine` | Shows goroutine stacks |
+| `/debug/pprof/block` | Shows blocking information |
+| `/debug/pprof/mutex` | Shows mutex contention |
+| `/debug/pprof/threadcreate` | Shows thread creation information |
+| `/debug/pprof/cmdline` | Shows the process command line |
+| `/debug/pprof/symbol` | Resolves program counters to function names |
+| `/debug/pprof/trace` | Provides an execution trace |
+
+The CPU endpoint accepts a duration parameter.
+
+For example:
+
+```text
+/debug/pprof/profile?seconds=30
+```
+
+This requests a CPU profile collected over 30 seconds.
+
+### Example: Start a Profiling Server
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"log"
+"net/http"
+_ "net/http/pprof"
+"runtime"
+)
+
+func main() {
+runtime.SetBlockProfileRate(1)
+runtime.SetMutexProfileFraction(1)
+
+log.Println("Application listening on :8080")
+
+log.Fatal(http.ListenAndServe("127.0.0.1:8080", nil))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Open the profile index:
+
+```text
+http://localhost:8080/debug/pprof/
+```
+
+You should see a list of available profiles.
+
+You can also inspect an endpoint directly:
+
+```bash
+curl http://localhost:8080/debug/pprof/goroutine?debug=1
+```
+
+The `debug=1` parameter requests a human-readable representation for supported debug endpoints.
+
+### Using a Separate Profiling Listener
+
+For a real application, it is often better to expose profiling endpoints on a separate private listener.
+
+This keeps profiling access separate from the public API.
+
+You can create a dedicated mux:
+
+File: `profiling.go`
+
+```go
+package main
+
+import (
+"net/http"
+"net/http/pprof"
+)
+
+func profilingHandler() http.Handler {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/debug/pprof/", pprof.Index)
+mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+
+mux.Handle("/debug/pprof/heap", pprof.Handler("heap"))
+mux.Handle("/debug/pprof/allocs", pprof.Handler("allocs"))
+mux.Handle("/debug/pprof/goroutine", pprof.Handler("goroutine"))
+mux.Handle("/debug/pprof/block", pprof.Handler("block"))
+mux.Handle("/debug/pprof/mutex", pprof.Handler("mutex"))
+mux.Handle("/debug/pprof/threadcreate", pprof.Handler("threadcreate"))
+
+return mux
+}
+```
+
+Start the listener:
+
+```go
+go func() {
+log.Fatal(
+http.ListenAndServe(
+"127.0.0.1:6060",
+profilingHandler(),
+),
+)
+}()
+```
+
+The listener is bound to localhost, so it is not directly reachable from other machines.
+
+If remote profiling is necessary, use a properly secured private network or authenticated management layer.
+
+---
+
+## 5. Understanding go tool pprof
+
+The `go tool pprof` command is the main tool for inspecting profile files.
+
+You can open a profile interactively:
+
+```bash
+go tool pprof cpu.prof
+```
+
+You can also pass a profile URL:
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/heap
+```
+
+Once inside the interactive prompt, you can inspect functions, source code, and call relationships.
+
+The most useful commands include:
+
+- `top`
+- `list`
+- `web`
+- `peek`
+- `disasm`
+- `help`
+- `quit`
+
+### 1. top
+
+The `top` command displays the functions responsible for the largest profile contributions.
+
+```text
+(pprof) top
+```
+
+Example:
+
+```text
+flat flat% sum% cum cum%
+4.2s 42.0% 42.0% 8.5s 85.0% main.processRecords
+2.1s 21.0% 63.0% 2.1s 21.0% main.calculateHash
+1.5s 15.0% 78.0% 1.5s 15.0% main.sortRecords
+```
+
+These values are illustrative.
+
+Important columns:
+
+- `flat`: cost directly attributed to the function.
+- `flat%`: percentage of the total directly attributed to the function.
+- `cum`: cost attributed to the function and its children.
+- `cum%`: cumulative percentage.
+
+The meaning of cost depends on the profile type.
+
+For a CPU profile, the cost represents sampled CPU time. For a heap profile, it represents the selected memory measurement.
+
+You can limit the number of displayed functions:
+
+```text
+(pprof) top10
+```
+
+Or use:
+
+```bash
+go tool pprof -top -nodecount=10 cpu.prof
+```
+
+### 2. list
+
+The `list` command displays source code with profile information.
+
+For example:
+
+```text
+(pprof) list processRecords
+```
+
+Or:
+
+```bash
+go tool pprof -list=processRecords cpu.prof
+```
+
+It helps identify expensive source-code lines inside a function.
+
+For memory profiles, it can show allocation attribution. For CPU profiles, it can show where sampled CPU time is concentrated.
+
+Use it after `top` identifies a function worth investigating.
+
+### 3. web
+
+The `web` command generates a visual call graph.
+
+Inside pprof:
+
+```text
+(pprof) web
+```
+
+Or start the HTTP viewer:
+
+```bash
+go tool pprof -http=:8081 cpu.prof
+```
+
+Open:
+
+```text
+http://localhost:8081
+```
+
+The viewer can display call graphs and other visualizations, including flame graphs when supported by the installed Go version.
+
+Graph rendering may require Graphviz.
+
+On Ubuntu or Debian:
+
+```bash
+sudo apt install graphviz
+```
+
+The call graph helps you understand how expensive functions are connected.
+
+### 4. peek
+
+The `peek` command displays functions that match a specified name.
+
+For example:
+
+```text
+(pprof) peek processRecords
+```
+
+It is useful when you want to inspect a particular function's callers and callees without displaying its complete source code.
+
+You can use it to understand where a function is called and which functions it calls.
+
+### 5. disasm
+
+The `disasm` command displays assembly instructions for a function.
+
+For example:
+
+```text
+(pprof) disasm calculateHash
+```
+
+It helps investigate low-level performance questions, such as:
+
+- Which machine instructions execute in a hot function?
+- Did the compiler inline or transform an operation?
+- Is a particular instruction sequence responsible for unexpected cost?
+
+Assembly inspection is usually unnecessary during ordinary application optimization.
+
+Start with `top` and `list`. Use `disasm` when source-level analysis is not enough.
+
+---
+
+## 6. Comparing Profiles with -base
+
+A single profile shows application behavior at one point in time.
+
+Comparing profiles helps you understand how performance changes after a code modification or between different workloads.
+
+The `-base` option lets pprof subtract one profile from another.
+
+For example:
+
+```bash
+go tool pprof -base=before.prof after.prof
+```
+
+This compares the profile in `after.prof` against the baseline in `before.prof`.
+
+The resulting profile represents the difference between them.
+
+### Example: Compare CPU Profiles
+
+Collect a baseline profile:
+
+```bash
+go tool pprof -output=before.prof \
+http://localhost:6060/debug/pprof/profile?seconds=30
+```
+
+Apply an optimization and collect another profile:
+
+```bash
+go tool pprof -output=after.prof \
+http://localhost:6060/debug/pprof/profile?seconds=30
+```
+
+Compare them:
+
+```bash
+go tool pprof -base=before.prof -top after.prof
+```
+
+The output shows differences between the profiles.
+
+### Compare Heap Profiles
+
+You can also compare heap profiles:
+
+```bash
+go tool pprof -base=before-heap.prof after-heap.prof
+```
+
+This is useful when checking whether an optimization reduces retained memory.
+
+### Important Considerations
+
+Profile comparisons are most useful when the two profiles are collected under comparable conditions.
+
+Try to keep these factors consistent:
+
+- Application version, except for the intended change.
+- Input data.
+- Request volume.
+- Profiling duration.
+- Concurrency level.
+- Runtime configuration.
+
+If the workloads are very different, profile differences may reflect workload changes rather than code improvements.
+
+---
+
+## 7. Using Labels in Profiles
+
+Profile labels allow you to attach contextual information to profiling samples.
+
+They can help distinguish different operations inside the same application.
+
+For example, an HTTP server might process:
+
+- Login requests.
+- Report generation.
+- Product searches.
+- Background synchronization.
+
+Without labels, a profile may combine all these operations.
+
+Labels can help filter the profile by request type or another useful context.
+
+Go provides label support through the `runtime/pprof` package.
+
+### Adding Labels
+
+Use:
+
+```go
+pprof.Do(ctx, labels, function)
+```
+
+The labels are attached to profiling samples produced while the function executes.
+
+### Example: Label Different Operations
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"context"
+"fmt"
+"runtime/pprof"
+)
+
+func processLogin() {
+var result uint64
+
+for i := uint64(0); i < 10_000_000; i++ {
+result += i
+}
+
+fmt.Println("Login result:", result)
+}
+
+func processReport() {
+var result uint64
+
+for i := uint64(0); i < 20_000_000; i++ {
+result += i * i
+}
+
+fmt.Println("Report result:", result)
+}
+
+func main() {
+ctx := context.Background()
+
+pprof.Do(
+ctx,
+pprof.Labels("operation", "login"),
+func(ctx context.Context) {
+processLogin()
+},
+)
+
+pprof.Do(
+ctx,
+pprof.Labels("operation", "report"),
+func(ctx context.Context) {
+processReport()
+},
+)
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+The example demonstrates how to attach labels to execution contexts.
+
+For labels to be useful in a profile, collect a profile while the labelled work is running.
+
+### Filtering by Label
+
+After collecting a CPU profile, open it:
+
+```bash
+go tool pprof cpu.prof
+```
+
+Filter by label:
+
+```text
+(pprof) tagfocus=operation:report
+```
+
+This focuses the profile on samples carrying the selected label.
+
+You can also use a command-line filter:
+
+```bash
+go tool pprof -tagfocus='operation=report' cpu.prof
+```
+
+Label filtering is useful when an application performs several different workloads and you want to understand one operation separately.
+
+### Label Best Practices
+
+Use labels that provide meaningful diagnostic context.
+
+Good examples include:
+
+- Operation type.
+- Request category.
+- Processing stage.
+- Background job type.
+
+Avoid putting unique request IDs, user IDs, or other high-cardinality values into labels.
+
+Labels should help group samples, not create an unmanageable number of distinct values.
+
+---
+
+## 8. Complete Example: Expose and Analyze CPU, Heap, and Goroutine Profiles
+
+Now build a small Go application that exposes pprof endpoints and generates three kinds of profiling data.
+
+The application will:
+
+- Perform CPU-intensive calculations.
+- Retain some allocated memory.
+- Start background goroutines.
+- Expose profiling endpoints on localhost.
+
+We will collect CPU, heap, and goroutine profiles and interpret the results.
+
+### Project Structure
+
+```text
+pprof-demo/
+├── go.mod
+└── main.go
+```
+
+File: `go.mod`
+
+```go
+module pprof-demo
+
+go 1.22
+```
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"math"
+"net/http"
+_ "net/http/pprof"
+"sync"
+"time"
+)
+
+var (
+cache [][]byte
+mu sync.Mutex
+)
+
+func calculateWork() {
+var result float64
+
+for i := 1; i < 5_000_000; i++ {
+result += math.Sqrt(float64(i))
+}
+
+if result < 0 {
+fmt.Println(result)
+}
+}
+
+func allocateWork() {
+data := make([]byte, 1024*1024)
+
+for i := range data {
+data[i] = byte(i)
+}
+
+mu.Lock()
+cache = append(cache, data)
+mu.Unlock()
+}
+
+func backgroundWorker() {
+for {
+time.Sleep(5 * time.Second)
+}
+}
+
+func workHandler(w http.ResponseWriter, r *http.Request) {
+calculateWork()
+allocateWork()
+
+fmt.Fprintln(w, "Work completed")
+}
+
+func main() {
+http.HandleFunc("/work", workHandler)
+
+for i := 0; i < 5; i++ {
+go backgroundWorker()
+}
+
+log.Println("Application listening on :8080")
+
+log.Fatal(http.ListenAndServe("127.0.0.1:8080", nil))
+}
+```
+
+### Step 1: Run the Application
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Application listening on :8080
+```
+
+The application starts five background goroutines and exposes a `/work` endpoint.
+
+### Step 2: Generate a Workload
+
+Open another terminal:
+
+```bash
+for i in $(seq 1 10); do
+curl -s http://localhost:8080/work
+done
+```
+
+Expected output:
+
+```text
+Work completed
+Work completed
+Work completed
+...
+```
+
+Each request performs calculations and retains approximately one megabyte of allocated data.
+
+### Step 3: Collect a CPU Profile
+
+Run:
+
+```bash
+go tool pprof -output=cpu.prof \
+http://localhost:8080/debug/pprof/profile?seconds=20
+```
+
+The command collects a CPU profile for 20 seconds.
+
+Generate requests during that period so the profiler observes the workload.
+
+Inspect:
+
+```bash
+go tool pprof -top cpu.prof
+```
+
+Look for:
+
+- `calculateWork`
+- `math.Sqrt`
+- Runtime functions
+
+The exact profile depends on request volume and execution time.
+
+The purpose is to identify which functions consume the most sampled CPU time.
+
+### Step 4: Collect a Heap Profile
+
+Run:
+
+```bash
+go tool pprof -output=heap.prof \
+http://localhost:8080/debug/pprof/heap
+```
+
+Inspect retained memory:
+
+```bash
+go tool pprof -sample_index=inuse_space -top heap.prof
+```
+
+Look for allocations associated with `allocateWork`.
+
+The global `cache` slice retains the allocated byte slices.
+
+Because the objects remain reachable, the garbage collector cannot reclaim them.
+
+Inspect total allocation activity:
+
+```bash
+go tool pprof -sample_index=alloc_space -top heap.prof
+```
+
+This provides a different view of memory allocation.
+
+### Step 5: Collect a Goroutine Profile
+
+Run:
+
+```bash
+go tool pprof -output=goroutine.prof \
+http://localhost:8080/debug/pprof/goroutine
+```
+
+Inspect:
+
+```bash
+go tool pprof -top goroutine.prof
+```
+
+You can also request a readable stack dump:
+
+```bash
+curl "http://localhost:8080/debug/pprof/goroutine?debug=1"
+```
+
+Look for the five background workers.
+
+Their stacks should show that they are waiting inside `time.Sleep`.
+
+This is expected behavior for this example.
+
+A goroutine waiting on a timer is not automatically a goroutine leak. The important question is whether the goroutine is expected to remain alive and whether it has a way to stop when its work is no longer needed.
+
+### Step 6: Interpret the Results
+
+The three profiles reveal different aspects of the application.
+
+| Profile | What it reveals |
+|---|---|
+| CPU | The calculation function consumes processor time |
+| Heap | The global cache retains allocated byte slices |
+| Goroutine | Background workers remain active and wait on timers |
+
+This is why different profiles are useful.
+
+A CPU profile cannot explain why memory remains allocated. A heap profile cannot explain why a goroutine is waiting.
+
+### Step 7: Fix the Memory Retention
+
+The example intentionally keeps every allocated byte slice in a global cache.
+
+If the cache is unnecessary, remove the retained references.
+
+For this demonstration, replace `allocateWork` with:
+
+```go
+func allocateWork() {
+data := make([]byte, 1024*1024)
+
+for i := range data {
+data[i] = byte(i)
+}
+}
+```
+
+Now the slice is no longer retained after the function returns.
+
+The allocation still happens, but the object can become unreachable and eventually be collected.
+
+For a real cache, use an appropriate size limit, expiration policy, or eviction strategy.
+
+### Step 8: Stop Background Workers Properly
+
+The original workers run forever.
+
+A production service should provide a way to stop background work during shutdown.
+
+For example, use a cancellation context:
+
+```go
+func backgroundWorker(ctx context.Context) {
+ticker := time.NewTicker(5 * time.Second)
+defer ticker.Stop()
+
+for {
+select {
+case <-ctx.Done():
+return
+case <-ticker.C:
+log.Println("Background work")
+}
+}
+}
+```
+
+Start the workers with a shared context and cancel it during graceful shutdown.
+
+This makes the worker lifecycle explicit and helps prevent goroutines from remaining active after the application no longer needs them.
+
+---
+
+## 9. Security and Production Usage
+
+Profiling endpoints can reveal sensitive information about your application.
+
+They may expose:
+
+- Function names.
+- Source file paths.
+- Goroutine stack traces.
+- Memory allocation patterns.
+- Runtime behavior.
+- Command-line arguments.
+
+A public pprof endpoint can also consume CPU and memory when someone requests expensive profiles.
+
+### Avoid Public Exposure
+
+Do not automatically expose pprof on your public API listener.
+
+Prefer a separate listener bound to localhost:
+
+```go
+http.ListenAndServe("127.0.0.1:6060", profilingHandler())
+```
+
+For remote investigation, use:
+
+- A private network.
+- An SSH tunnel.
+- A secured management endpoint.
+- Appropriate authentication and access restrictions.
+
+### Use Profiling Carefully
+
+Collecting profiles has overhead.
+
+For production investigations:
+
+1. Identify the suspected problem.
+2. Enable only the profiles you need.
+3. Collect data under representative load.
+4. Save the profiles securely.
+5. Analyze them outside the production process when possible.
+6. Disable additional profiling when the investigation ends.
+
+### Keep Profiles Secure
+
+Profile files may contain implementation details and information about runtime behavior.
+
+Do not upload production profiles to public repositories or share them without considering their contents.
+
+---
+
+## 10. Common Mistakes
+
+### 1. Using the Wrong Profile Type
+
+Developers sometimes use CPU profiling to investigate every performance problem.
+
+However, CPU profiling does not directly explain mutex contention, retained memory, or goroutine leaks.
+
+**Better approach:** Choose the profile that matches the suspected bottleneck.
+
+### 2. Confusing Heap and Allocs Profiles
+
+A large allocation total does not necessarily mean the application retains a large amount of memory.
+
+**Better approach:** Use `alloc_space` to investigate allocation activity and `inuse_space` to investigate retained memory.
+
+### 3. Forgetting to Enable Block Profiling
+
+The block profile may contain little or no useful data when block profiling has not been enabled.
+
+**Better approach:** Configure `runtime.SetBlockProfileRate` before collecting the profile.
+
+### 4. Forgetting to Enable Mutex Profiling
+
+The mutex profile is disabled by default.
+
+**Better approach:** Configure `runtime.SetMutexProfileFraction` when investigating lock contention.
+
+### 5. Collecting Profiles Under Different Workloads
+
+Comparing profiles from different workloads can produce misleading results.
+
+**Better approach:** Keep request volume, input data, duration, and concurrency consistent when comparing profiles.
+
+### 6. Assuming Every Waiting Goroutine Is a Leak
+
+Some goroutines are expected to wait for timers, channels, network activity, or application events.
+
+**Better approach:** Inspect stack traces and determine whether the goroutine should still be active.
+
+### 7. Ignoring Profile Collection Overhead
+
+Detailed profiling can affect application performance.
+
+**Better approach:** Enable only the necessary profiling features and measure their overhead.
+
+### 8. Exposing pprof Publicly
+
+Profiling endpoints can reveal internal application details.
+
+**Better approach:** Keep them on localhost or behind appropriate security controls.
+
+### 9. Using Labels with Unique Identifiers
+
+Labels containing a different user ID or request ID for every operation can create high-cardinality profile data.
+
+**Better approach:** Use labels for meaningful groups, such as operation type or processing stage.
+
+### 10. Optimizing Without Comparing Profiles
+
+A code change may look more efficient but produce no measurable improvement.
+
+**Better approach:** Collect baseline and updated profiles under comparable workloads, then compare them with `-base`.
+
+---
+
+## 11. Practice Exercises
+
+### Exercise 1: Explore All Profile Types
+
+Create a Go HTTP server that exposes pprof endpoints.
+
+Requirements:
+
+- Enable block profiling.
+- Enable mutex profiling.
+- Create an endpoint that performs CPU-intensive work.
+- Create a shared resource protected by a mutex.
+- Start several background goroutines.
+- Collect CPU, heap, goroutine, block, mutex, and threadcreate profiles.
+
+Questions:
+
+1. Which profile helps identify CPU-intensive functions?
+2. Which profile helps identify goroutines waiting on synchronization?
+3. Why does the threadcreate profile not show the total goroutine count?
+
+### Exercise 2: Compare Before and After
+
+Create an application with a function that repeatedly allocates temporary byte slices.
+
+Requirements:
+
+- Collect a heap profile before optimization.
+- Reduce unnecessary allocations.
+- Collect another heap profile.
+- Compare both profiles using `-base`.
+- Inspect the relevant function with `list`.
+
+Questions:
+
+1. What does the `-base` option do?
+2. Why should both profiles use comparable workloads?
+3. Why can allocation improvements reduce garbage collection pressure?
+
+### Exercise 3: Use Labels and Inspect Source Code
+
+Create a program that performs two different operations, such as report generation and string processing.
+
+Requirements:
+
+- Use `pprof.Do` to label each operation.
+- Collect a CPU profile while both operations execute.
+- Filter the profile using `tagfocus`.
+- Use `top` to identify expensive functions.
+- Use `list` and `disasm` to investigate one function.
+
+Questions:
+
+1. Why are labels useful in applications with different workloads?
+2. What does `tagfocus` do?
+3. When is assembly inspection more useful than source-level inspection?
+
+### Solutions
+
+#### Solution 1: Explore All Profile Types
+
+The main configuration is:
+
+```go
+runtime.SetBlockProfileRate(1)
+runtime.SetMutexProfileFraction(1)
+```
+
+Expose the endpoints using `net/http/pprof`.
+
+Collect profiles with commands such as:
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/profile?seconds=20
+```
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/heap
+```
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/goroutine
+```
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/block
+```
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/mutex
+```
+
+```bash
+go tool pprof http://localhost:6060/debug/pprof/threadcreate
+```
+
+CPU profiling identifies sampled processor usage. Block profiling identifies synchronization waiting, while mutex profiling identifies lock contention.
+
+The threadcreate profile records OS thread creation information, not the total number of goroutines.
+
+#### Solution 2: Compare Before and After
+
+Collect the baseline:
+
+```bash
+go tool pprof -output=before.prof \
+http://localhost:6060/debug/pprof/heap
+```
+
+Apply the optimization and collect another profile:
+
+```bash
+go tool pprof -output=after.prof \
+http://localhost:6060/debug/pprof/heap
+```
+
+Compare:
+
+```bash
+go tool pprof -base=before.prof -top after.prof
+```
+
+Inspect the function:
+
+```bash
+go tool pprof -list=processRecords after.prof
+```
+
+The `-base` option subtracts the baseline profile from the new profile.
+
+Comparable workloads make the difference more meaningful because they reduce the influence of unrelated changes in request volume and application behavior.
+
+Reducing unnecessary allocations can reduce the amount of memory the garbage collector needs to process.
+
+#### Solution 3: Use Labels and Inspect Source Code
+
+Attach labels to operations:
+
+```go
+pprof.Do(
+ctx,
+pprof.Labels("operation", "report"),
+func(ctx context.Context) {
+generateReport()
+},
+)
+```
+
+Collect a CPU profile while the operation executes.
+
+Filter it:
+
+```bash
+go tool pprof -tagfocus='operation=report' cpu.prof
+```
+
+Inspect expensive functions:
+
+```bash
+go tool pprof -top cpu.prof
+```
+
+Inspect source code:
+
+```bash
+go tool pprof -list=generateReport cpu.prof
+```
+
+Inspect assembly:
+
+```bash
+go tool pprof -disasm=generateReport cpu.prof
+```
+
+Labels help separate different categories of work inside one application.
+
+`tagfocus` filters profile samples according to their labels.
+
+Assembly inspection is useful when source-level analysis does not explain an unexpected performance cost or when you need to understand compiler-generated machine instructions.
+
+---
+
+## Summary
+
+- `pprof` is Go's profiling system for investigating CPU, memory, goroutines, blocking, mutex contention, and thread creation.
+- The main profile types are `cpu`, `heap`, `allocs`, `goroutine`, `block`, `mutex`, and `threadcreate`.
+- `runtime/pprof` collects profiles directly from Go applications.
+- `net/http/pprof` exposes profiling information through HTTP endpoints.
+- `runtime.SetBlockProfileRate` enables block profiling.
+- `runtime.SetMutexProfileFraction` enables mutex contention profiling.
+- `go tool pprof -top` identifies expensive functions, while `list` connects profile information to source code.
+- `web` visualizes call relationships, `peek` examines function relationships, and `disasm` displays assembly instructions.
+- The `-base` option compares profiles and helps measure performance changes.
+- `pprof.Do` and profile labels help distinguish different operations within the same application.
+- CPU, heap, and goroutine profiles reveal different aspects of application behavior.
+- Keep profiling endpoints private, collect representative workloads, and account for profiling overhead.
+- Use measurements to identify bottlenecks, make targeted improvements, and verify the results with new profiles and benchmarks.

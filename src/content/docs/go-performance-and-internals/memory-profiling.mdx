@@ -1,36 +1,1513 @@
 ---
 title: "Memory Profiling"
-description: "Learn about memory profiling in Go."
 order: 8
 section: "Go - Performance & Internals"
-slug: "memory-profiling"
+description: "Learn how to analyze Go heap usage, identify memory leaks and allocation hotspots, and optimize memory consumption with pprof."
 ---
 
-## Overview
+Imagine a warehouse that receives thousands of packages every day. Some packages are delivered immediately, while others remain stored for weeks. If the warehouse keeps receiving packages but never removes the unnecessary ones, its storage eventually becomes full.
 
-Memory Profiling fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A Go application has a similar problem. It continuously allocates memory while processing requests, creating objects, and building data structures. Some objects become unnecessary and are collected by the garbage collector, but others remain reachable and continue occupying memory.
 
-## Key Concepts
+Memory profiling helps you understand where memory is being allocated, which objects remain in use, and which parts of your application are responsible for excessive memory consumption.
 
-- Understand the core idea behind memory profiling.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is Memory Profiling?
+
+Memory profiling is the process of measuring and analyzing how a program allocates and uses memory.
+
+Go provides memory profiling through the `runtime/pprof` package and the `net/http/pprof` package.
+
+A memory profile can help answer questions such as:
+
+- Which functions allocate the most memory?
+- Which objects currently occupy the most heap memory?
+- Why does memory usage keep increasing?
+- Which functions create unnecessary allocations?
+- Does an optimization actually reduce memory consumption?
+
+Memory profiling is especially useful for long-running applications, APIs, background workers, and services processing large datasets.
+
+### Why Memory Profiling Matters
+
+Consider an API that processes customer requests.
+
+Every request may allocate:
+
+- Strings.
+- Slices.
+- Maps.
+- Structs.
+- Temporary buffers.
+- Encoded response data.
+
+Some allocations are short-lived. Others remain in memory because the application keeps references to them.
+
+If your application allocates too much memory, you may experience:
+
+- More frequent garbage collection.
+- Higher CPU usage from garbage collection.
+- Increased memory consumption.
+- Container memory-limit violations.
+- Out-of-memory termination.
+- Unpredictable latency.
+
+The goal is not to eliminate every allocation. The goal is to understand which allocations are necessary and which ones can be reduced.
+
+---
+
+## 2. Heap Profiles vs Allocs Profiles
+
+Go provides different ways to examine memory behavior.
+
+Two important profile types are:
+
+- Heap profiles.
+- Allocation profiles, commonly accessed through the `allocs` profile.
+
+They both describe memory allocation activity, but they answer different questions depending on the selected sample index.
+
+### Heap Profile
+
+A heap profile describes memory allocated on the heap.
+
+It can show:
+
+- Memory currently in use.
+- Total memory allocated over time.
+- Functions responsible for allocations.
+- Objects that remain reachable.
+
+The heap profile is useful when investigating memory usage that remains high after the application has finished processing a workload.
+
+### Allocs Profile
+
+The `allocs` profile also describes memory allocation activity.
+
+It is useful for investigating which functions have allocated memory, including allocations that may no longer be in use.
+
+For example, imagine an API processes 10,000 requests.
+
+Each request allocates a temporary response buffer. The buffer becomes unreachable after the request finishes and can eventually be collected.
+
+The application may have low live heap usage but still have allocated a large amount of memory.
+
+The `allocs` profile helps identify this allocation activity.
+
+### The Important Difference
+
+The profile data can be viewed using different sample indexes.
+
+| Sample index | What it measures |
+|---|---|
+| `inuse_space` | Bytes currently in use |
+| `inuse_objects` | Objects currently in use |
+| `alloc_space` | Total bytes allocated |
+| `alloc_objects` | Total number of allocated objects |
+
+These sample indexes are essential when interpreting memory profiles.
+
+A profile can contain allocation information while showing different perspectives depending on the selected sample index.
+
+---
+
+## 3. Understanding inuse_space and alloc_space
+
+Two of the most important memory profiling measurements are `inuse_space` and `alloc_space`.
+
+### inuse_space
+
+`inuse_space` measures bytes allocated and still in use at the time represented by the heap profile.
+
+It helps identify memory that remains occupied.
+
+For example:
+
+```text
+Function inuse_space
+-------------------------------
+cacheRecords 120 MB
+loadConfiguration 20 MB
+processRequest 10 MB
+```
+
+If `cacheRecords` retains 120 MB, investigate whether those records need to remain in memory.
+
+This measurement is useful when investigating memory growth and suspected leaks.
+
+### alloc_space
+
+`alloc_space` measures the total number of bytes allocated over the relevant profiling period.
+
+It includes allocations that may already have become unreachable and been collected.
+
+For example:
+
+```text
+Function alloc_space
+-------------------------------
+buildResponse 500 MB
+parseRequest 300 MB
+cacheRecords 120 MB
+```
+
+`buildResponse` may allocate 500 MB over time, even if most of those objects are short-lived.
+
+This measurement is useful when investigating allocation-heavy code and garbage collection pressure.
+
+### Comparing Both Measurements
+
+Consider these two functions:
+
+- `temporaryBuffer` allocates 100 MB but releases references quickly.
+- `globalCache` allocates 80 MB and keeps references to the objects.
+
+Their profiles may look different:
+
+| Function | alloc_space | inuse_space |
+|---|---:|---:|
+| `temporaryBuffer` | 100 MB | 2 MB |
+| `globalCache` | 80 MB | 80 MB |
+
+The first function creates substantial allocation traffic but retains very little memory.
+
+The second function retains nearly all its allocated memory.
+
+This distinction matters because allocation-heavy code and memory-retaining code require different optimizations.
+
+### Selecting a Sample Index
+
+Use:
+
+```bash
+go tool pprof -sample_index=inuse_space heap.prof
+```
+
+For total allocated memory:
+
+```bash
+go tool pprof -sample_index=alloc_space heap.prof
+```
+
+For the number of objects currently in use:
+
+```bash
+go tool pprof -sample_index=inuse_objects heap.prof
+```
+
+For the total number of allocated objects:
+
+```bash
+go tool pprof -sample_index=alloc_objects heap.prof
+```
+
+Choose the sample index based on the question you are investigating.
+
+---
+
+## 4. Creating a Heap Profile with runtime/pprof
+
+Go provides the `runtime/pprof` package for writing heap profiles directly from an application.
+
+The main function is:
+
+```go
+pprof.WriteHeapProfile(file)
+```
+
+It writes a snapshot of the heap profile to the supplied file.
+
+A typical workflow is:
+
+1. Execute the workload.
+2. Allow temporary objects to become unreachable.
+3. Optionally request garbage collection for a controlled experiment.
+4. Create a profile file.
+5. Call `pprof.WriteHeapProfile`.
+6. Inspect the generated profile.
+
+### Example: Write a Heap Profile
+
+File: `main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+"fmt"
+"os"
+"runtime"
+"runtime/pprof"
+)
+
+type Record struct {
+ID int
+Payload []byte
+}
+
+func createRecords(count int) []*Record {
+records := make([]*Record, count)
+
+for i := range records {
+records[i] = &Record{
+ID: i,
+Payload: make([]byte, 1024),
+}
+}
+
+return records
+}
 
 func main() {
-	fmt.Println("Hello from Memory Profiling")
+records := createRecords(10_000)
+
+fmt.Println("Records created:", len(records))
+
+runtime.GC()
+
+file, err := os.Create("heap.prof")
+if err != nil {
+panic(err)
+}
+
+if err := pprof.WriteHeapProfile(file); err != nil {
+file.Close()
+panic(err)
+}
+
+if err := file.Close(); err != nil {
+panic(err)
+}
+
+fmt.Println("Heap profile saved")
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying memory profiling to a small project.
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Records created: 10000
+Heap profile saved
+```
+
+Inspect the profile:
+
+```bash
+go tool pprof -top heap.prof
+```
+
+The profile should contain allocations related to `createRecords` and the record payloads.
+
+The exact output depends on the Go version, platform, and runtime allocation sampling.
+
+### Why Call runtime.GC?
+
+The example calls:
+
+```go
+runtime.GC()
+```
+
+This requests a garbage collection cycle before writing the profile.
+
+It helps produce a more controlled snapshot for this demonstration.
+
+However, manually forcing garbage collection is not generally necessary in production applications. It can introduce pauses and change the behavior you are trying to measure.
+
+Use it carefully when performing controlled experiments.
+
+---
+
+## 5. Profiling Tests with go test -memprofile
+
+You can collect memory profiles while running Go tests or benchmarks.
+
+Use:
+
+```bash
+go test -memprofile=mem.prof
+```
+
+This writes a memory profile while running the package tests.
+
+For allocation analysis, benchmarks are especially useful because they can repeatedly execute a specific function.
+
+### Example: Benchmark Memory Allocations
+
+File: `memory_test.go`
+
+```go
+package main
+
+import (
+"fmt"
+"testing"
+)
+
+func buildMessage(id int) string {
+return fmt.Sprintf("Customer record number %d", id)
+}
+
+func BenchmarkBuildMessage(b *testing.B) {
+b.ReportAllocs()
+
+for i := 0; i < b.N; i++ {
+_ = buildMessage(i)
+}
+}
+```
+
+Run:
+
+```bash
+go test -bench=BenchmarkBuildMessage \
+-benchmem \
+-memprofile=mem.prof
+```
+
+Expected output:
+
+```text
+goos: linux
+goarch: amd64
+pkg: example
+cpu: ...
+BenchmarkBuildMessage-8 ...
+PASS
+ok example
+```
+
+The exact benchmark measurements depend on your machine.
+
+The `-benchmem` option reports allocation statistics such as:
+
+- Allocations per operation.
+- Bytes allocated per operation.
+- Benchmark execution time.
+
+Inspect the memory profile:
+
+```bash
+go tool pprof -top mem.prof
+```
+
+To examine total allocated memory:
+
+```bash
+go tool pprof -sample_index=alloc_space -top mem.prof
+```
+
+To examine currently retained memory:
+
+```bash
+go tool pprof -sample_index=inuse_space -top mem.prof
+```
+
+### Why Use Benchmarks?
+
+A benchmark provides a repeatable workload.
+
+You can use it to compare allocation behavior before and after an optimization.
+
+For example, a function that processes strings may allocate several temporary objects. After changing the implementation, you can check whether bytes allocated per operation decrease.
+
+Remember that a benchmark profile represents the benchmark workload, not necessarily your production traffic.
+
+---
+
+## 6. Inspecting Memory Profiles with pprof
+
+Go provides the `go tool pprof` command for analyzing CPU and memory profiles.
+
+Open a memory profile:
+
+```bash
+go tool pprof heap.prof
+```
+
+You can also print the top allocation consumers directly:
+
+```bash
+go tool pprof -top heap.prof
+```
+
+The output may look similar to:
+
+```text
+File: example
+Type: inuse_space
+Showing nodes accounting for ...
+flat flat% sum% cum cum%
+8MB 50.00% 50.00% 8MB 50.00% main.createRecords
+4MB 25.00% 75.00% 4MB 25.00% main.loadData
+2MB 12.50% 87.50% 2MB 12.50% main.buildResponse
+```
+
+These values are illustrative.
+
+### Understanding the Columns
+
+**Flat**
+
+Memory attributed directly to a function.
+
+**Cumulative**
+
+Memory attributed to a function and the functions it calls.
+
+**Flat percentage**
+
+The percentage of the selected memory measurement attributed directly to the function.
+
+**Cumulative percentage**
+
+The percentage attributed to the function and its descendants.
+
+The interpretation is similar to CPU profiles, but the measurements describe memory rather than processor time.
+
+### Select a Different Memory View
+
+For memory currently in use:
+
+```bash
+go tool pprof -sample_index=inuse_space -top heap.prof
+```
+
+For total allocated bytes:
+
+```bash
+go tool pprof -sample_index=alloc_space -top heap.prof
+```
+
+For allocated object counts:
+
+```bash
+go tool pprof -sample_index=alloc_objects -top heap.prof
+```
+
+A function may rank very differently depending on the selected measurement.
+
+For example, a temporary buffer builder might dominate `alloc_space` but contribute little to `inuse_space`.
+
+---
+
+## 7. Finding Allocation Hotspots with list
+
+After identifying an expensive function using `top`, inspect its source code.
+
+Use:
+
+```bash
+go tool pprof -list=createRecords heap.prof
+```
+
+Or open the interactive prompt:
+
+```bash
+go tool pprof heap.prof
+```
+
+Then run:
+
+```text
+(pprof) list createRecords
+```
+
+The output connects profile information to the source code.
+
+For example:
+
+```text
+ROUTINE ======================== main.createRecords
+8MB 8MB (flat, cum) 50.00%
+. . 10: func createRecords(count int) []*Record {
+1MB 1MB 11: records := make([]*Record, count)
+. . 12:
+7MB 7MB 13: for i := range records {
+7MB 7MB 14: records[i] = &Record{
+. . 15: ID: i,
+7MB 7MB 16: Payload: make([]byte, 1024),
+. . 17: }
+. . 18: }
+. . 19:
+. . 20: return records
+```
+
+This is illustrative output.
+
+The allocation annotations help identify which source lines are associated with memory usage.
+
+### Finding Allocation Hotspots
+
+Look for operations such as:
+
+- Creating large slices.
+- Allocating many structs.
+- Building strings repeatedly.
+- Copying large byte buffers.
+- Creating temporary maps.
+- Repeatedly decoding or encoding data.
+
+A high allocation count does not always mean the code is inefficient.
+
+Sometimes allocations are necessary. The important question is whether the allocation cost is justified by the work being performed.
+
+---
+
+## 8. Memory Profiling with net/http/pprof
+
+For a long-running Go application, you may want to inspect memory without restarting the service.
+
+The `net/http/pprof` package exposes profiling endpoints through an HTTP server.
+
+Import it:
+
+```go
+import _ "net/http/pprof"
+```
+
+The package registers profiling handlers on the default HTTP mux.
+
+An important endpoint is:
+
+```text
+/debug/pprof/heap
+```
+
+It provides a heap profile of the running application.
+
+### Example: HTTP Memory Profiling
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"net/http"
+_ "net/http/pprof"
+)
+
+var records [][]byte
+
+func allocateMemory() {
+for i := 0; i < 1000; i++ {
+data := make([]byte, 1024)
+
+for j := range data {
+data[j] = byte(j)
+}
+
+records = append(records, data)
+}
+}
+
+func allocateHandler(w http.ResponseWriter, r *http.Request) {
+allocateMemory()
+
+fmt.Fprintln(w, "Memory allocated")
+}
+
+func main() {
+http.HandleFunc("/allocate", allocateHandler)
+
+log.Println("Server listening on :8080")
+
+log.Fatal(http.ListenAndServe("127.0.0.1:8080", nil))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Generate allocations:
+
+```bash
+for i in $(seq 1 10); do
+curl -s http://localhost:8080/allocate
+done
+```
+
+Collect a heap profile:
+
+```bash
+go tool pprof http://localhost:8080/debug/pprof/heap
+```
+
+Inspect the result:
+
+```text
+(pprof) top
+```
+
+You can save the profile:
+
+```bash
+go tool pprof -output=heap.prof \
+http://localhost:8080/debug/pprof/heap
+```
+
+Then inspect it:
+
+```bash
+go tool pprof -top heap.prof
+```
+
+### Inspect Total Allocations
+
+The heap endpoint can also be used to inspect allocation history.
+
+For example:
+
+```bash
+go tool pprof -sample_index=alloc_space \
+http://localhost:8080/debug/pprof/heap
+```
+
+This helps identify functions responsible for large amounts of allocated memory.
+
+### Security Considerations
+
+Profiling endpoints expose internal information about your application.
+
+They should not be publicly accessible without appropriate protection.
+
+For production services, consider using a separate listener bound to localhost or a private management network.
+
+---
+
+## 9. Finding Memory Leaks in Go
+
+A memory leak occurs when an application retains memory that it no longer needs.
+
+Go has a garbage collector, but it cannot automatically remove objects that are still reachable.
+
+If your application keeps references to unnecessary objects, the garbage collector must treat those objects as live.
+
+This is why memory leaks can still happen in garbage-collected languages.
+
+### Common Causes of Memory Leaks
+
+**Unbounded caches**
+
+A cache that continuously stores new entries without an eviction policy can grow indefinitely.
+
+**Global references**
+
+Global variables may retain objects long after their original operation has finished.
+
+**Unclosed resources**
+
+Files, connections, and other resources may remain active if they are not released properly.
+
+**Goroutines that never exit**
+
+A goroutine waiting forever may retain references to data in its stack.
+
+**Large slices retaining backing arrays**
+
+A small slice can keep a much larger underlying array reachable.
+
+### Example: A Memory Leak
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+"time"
+)
+
+var cache [][]byte
+
+func storeData() {
+data := make([]byte, 1024*1024)
+
+cache = append(cache, data)
+}
+
+func printMemory() {
+var stats runtime.MemStats
+
+runtime.ReadMemStats(&stats)
+
+fmt.Printf(
+"HeapAlloc: %.2f MB\n",
+float64(stats.HeapAlloc)/1024/1024,
+)
+}
+
+func main() {
+for i := 0; i < 10; i++ {
+storeData()
+
+runtime.GC()
+
+printMemory()
+
+time.Sleep(200 * time.Millisecond)
+}
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected behavior:
+
+```text
+HeapAlloc: ...
+HeapAlloc: ...
+HeapAlloc: ...
+```
+
+The exact numbers vary, but memory usage should generally increase as the cache retains more data.
+
+The problem is this global variable:
+
+```go
+var cache [][]byte
+```
+
+Every new allocation is appended to the global slice.
+
+The objects remain reachable, so garbage collection cannot reclaim them.
+
+### Fixing the Leak
+
+If the cache is not actually needed, remove the retained references.
+
+For this example, replace `storeData` with:
+
+```go
+func storeData() {
+data := make([]byte, 1024*1024)
+
+data[0] = 1
+}
+```
+
+Now the allocated slice is no longer retained after the function returns.
+
+The compiler may optimize some work, so the example is intended to demonstrate reference lifetime rather than a precise production allocation benchmark.
+
+For real caches, implement an appropriate eviction policy, maximum size, or expiration strategy rather than removing all stored data.
+
+### Important Difference: Leak vs High Allocation Rate
+
+A program can allocate large amounts of memory without leaking.
+
+For example, an application might allocate 500 MB of temporary buffers and then release them.
+
+Its allocation profile may be large, while its live heap remains relatively small.
+
+A leak is different: unnecessary objects remain reachable and continue occupying memory.
+
+Use both `inuse_space` and `alloc_space` to distinguish these situations.
+
+---
+
+## 10. Understanding MemProfileRate
+
+Go's memory profiler uses sampling to collect allocation information.
+
+The sampling rate is controlled by:
+
+```go
+runtime.MemProfileRate
+```
+
+It specifies the average number of allocated bytes between memory profile samples.
+
+The default value is:
+
+```go
+runtime.MemProfileRate = 512 * 1024
+```
+
+This is approximately one sample per 512 KiB of allocated memory on average.
+
+### Why Sampling Matters
+
+Recording every allocation would introduce additional overhead.
+
+Sampling allows Go to collect useful memory profiling information without tracking every allocation individually.
+
+However, sampling means small allocations may not all appear as separate samples.
+
+The profiler uses sampling information to estimate allocation behavior.
+
+### Changing MemProfileRate
+
+You can change the rate early in your application:
+
+```go
+runtime.MemProfileRate = 64 * 1024
+```
+
+This requests more frequent sampling than the default.
+
+A lower value generally provides more detailed allocation information but increases profiling overhead.
+
+A higher value generally reduces overhead but provides less detailed information.
+
+### Example: Configure the Sampling Rate
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+"runtime/pprof"
+"os"
+)
+
+func main() {
+runtime.MemProfileRate = 64 * 1024
+
+data := make([]byte, 10*1024*1024)
+
+for i := range data {
+data[i] = byte(i)
+}
+
+file, err := os.Create("heap.prof")
+if err != nil {
+panic(err)
+}
+
+if err := pprof.WriteHeapProfile(file); err != nil {
+file.Close()
+panic(err)
+}
+
+if err := file.Close(); err != nil {
+panic(err)
+}
+
+fmt.Println("Profile created:", len(data))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Profile created: 10485760
+```
+
+Inspect:
+
+```bash
+go tool pprof -top heap.prof
+```
+
+### Important Rules
+
+Configure `runtime.MemProfileRate` early, preferably before substantial allocations occur.
+
+Changing it after the application has already allocated a large amount of memory does not retroactively collect samples for earlier allocations.
+
+Do not change the sampling rate casually in production.
+
+The default is suitable for many applications. Increase profiling detail only when you have a specific investigation that requires it.
+
+---
+
+## 11. Complete Example: Find and Fix an Allocation Problem
+
+Now build a practical example that creates unnecessary allocations while processing records.
+
+We will profile the application, identify the allocation hotspot, optimize the implementation, and compare the results.
+
+### Project Structure
+
+```text
+memory-profiling/
+├── go.mod
+├── main.go
+└── main_test.go
+```
+
+File: `go.mod`
+
+```go
+module memory-profiling
+
+go 1.22
+```
+
+### Step 1: Create the Allocation-Heavy Version
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+"runtime/pprof"
+"strings"
+)
+
+func processRecords(records []string) []string {
+var results []string
+
+for _, record := range records {
+result := strings.ToUpper(record)
+
+results = append(
+results,
+fmt.Sprintf("PROCESSED: %s", result),
+)
+}
+
+return results
+}
+
+func generateRecords(count int) []string {
+records := make([]string, count)
+
+for i := range records {
+records[i] = fmt.Sprintf(
+"customer-record-%d",
+i,
+)
+}
+
+return records
+}
+
+func main() {
+records := generateRecords(200_000)
+
+file, err := os.Create("heap.prof")
+if err != nil {
+panic(err)
+}
+
+result := processRecords(records)
+
+if err := pprof.WriteHeapProfile(file); err != nil {
+file.Close()
+panic(err)
+}
+
+if err := file.Close(); err != nil {
+panic(err)
+}
+
+fmt.Println("Processed:", len(result))
+fmt.Println("Profile saved")
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Processed: 200000
+Profile saved
+```
+
+The program generates 200,000 input records and processes them.
+
+The processing function creates uppercase strings and formatted output strings.
+
+These operations contribute to allocation activity.
+
+### Step 2: Inspect Total Allocations
+
+Run:
+
+```bash
+go tool pprof -sample_index=alloc_space -top heap.prof
+```
+
+Look for functions such as:
+
+- `processRecords`
+- `strings.ToUpper`
+- `fmt.Sprintf`
+- Runtime allocation functions
+
+The exact results depend on compiler optimizations, Go version, and the profiling workload.
+
+### Step 3: Inspect Retained Memory
+
+Run:
+
+```bash
+go tool pprof -sample_index=inuse_space -top heap.prof
+```
+
+The application still holds the `result` slice when the profile is written.
+
+Therefore, the profile may show substantial memory retained by the generated results.
+
+This is important: the profile reflects the program's state when it is collected.
+
+### Step 4: Inspect the Source
+
+Run:
+
+```bash
+go tool pprof -sample_index=alloc_space \
+-list=processRecords heap.prof
+```
+
+Inspect the operations responsible for allocation.
+
+The code performs two transformations:
+
+1. Convert each input string to uppercase.
+2. Format the transformed string with an additional prefix.
+
+The output is required, but the implementation can be simplified.
+
+### Step 5: Optimize the Implementation
+
+We can avoid using `fmt.Sprintf` for every record.
+
+We can also allocate the result slice with its final capacity.
+
+Replace `processRecords` with:
+
+```go
+func processRecords(records []string) []string {
+results := make([]string, 0, len(records))
+
+for _, record := range records {
+result := "PROCESSED: " + strings.ToUpper(record)
+
+results = append(results, result)
+}
+
+return results
+}
+```
+
+This avoids repeated slice growth and removes the formatting machinery from this simple operation.
+
+The uppercase transformation and output string still require memory. Optimization does not mean eliminating necessary allocations.
+
+### Step 6: Profile Again
+
+Run:
+
+```bash
+go run .
+```
+
+Inspect total allocations:
+
+```bash
+go tool pprof -sample_index=alloc_space -top heap.prof
+```
+
+Inspect retained memory:
+
+```bash
+go tool pprof -sample_index=inuse_space -top heap.prof
+```
+
+Compare the new results with the original profile.
+
+You may observe reduced allocation overhead, but the exact improvement depends on the workload and compiler.
+
+### Step 7: Benchmark Both Implementations
+
+Create a benchmark to measure allocation behavior.
+
+File: `main_test.go`
+
+```go
+package main
+
+import "testing"
+
+func BenchmarkProcessRecords(b *testing.B) {
+records := generateRecords(10_000)
+
+b.ReportAllocs()
+
+b.ResetTimer()
+
+for i := 0; i < b.N; i++ {
+processRecords(records)
+}
+}
+```
+
+Run:
+
+```bash
+go test -bench=BenchmarkProcessRecords -benchmem
+```
+
+Expected output:
+
+```text
+BenchmarkProcessRecords-8 ...
+PASS
+ok memory-profiling
+```
+
+The exact duration, iteration count, and allocation numbers depend on your environment.
+
+The important point is to compare the original and optimized versions under the same conditions.
+
+For a reliable comparison, use Go benchmark tooling such as `benchstat` as an external tool, or save separate benchmark results before and after the change.
+
+### What Did We Learn?
+
+This exercise demonstrates how to investigate memory performance:
+
+- `alloc_space` identifies allocation-heavy functions.
+- `inuse_space` identifies memory that remains in use.
+- `list` connects profile information to source code.
+- Code inspection helps identify unnecessary allocation work.
+- Preallocating a slice can avoid repeated growth.
+- Replacing unnecessary formatting can reduce overhead.
+- Benchmarks verify whether the optimization actually helps.
+
+The important lesson is to optimize based on measured allocation behavior, not assumptions.
+
+---
+
+## 12. Memory Profiling Best Practices
+
+Memory profiling is most useful when you collect profiles consistently and interpret them correctly.
+
+### Profile Under Realistic Conditions
+
+Use representative input sizes and application workloads.
+
+A profile generated from a tiny test dataset may not reveal problems that appear when processing millions of records.
+
+### Compare Multiple Profiles
+
+One heap snapshot may not reveal a memory leak.
+
+Collect profiles at different stages of application operation and compare retained memory.
+
+For example:
+
+1. Start the application.
+2. Generate a representative workload.
+3. Collect a heap profile.
+4. Repeat the workload.
+5. Collect another profile.
+6. Compare retained memory.
+
+If memory usage keeps increasing, investigate whether the application is retaining objects unnecessarily.
+
+### Understand Garbage Collection
+
+A heap profile is affected by garbage collection and object reachability.
+
+Temporary allocations may disappear from `inuse_space` after collection but remain represented in allocation history.
+
+Do not interpret a large `alloc_space` value as proof of a memory leak.
+
+### Measure Allocation Counts and Bytes
+
+Both measurements are useful.
+
+A function may create millions of small objects, while another creates a few very large objects.
+
+Use:
+
+- `alloc_objects` to understand allocation frequency.
+- `alloc_space` to understand total allocated bytes.
+- `inuse_objects` to understand retained object counts.
+- `inuse_space` to understand retained bytes.
+
+### Avoid Premature Optimization
+
+Not every allocation is a performance problem.
+
+Reducing allocations can make code more complicated and harder to maintain.
+
+Only optimize when profiling and benchmarks show that the improvement is worthwhile.
+
+### Protect Profiling Endpoints
+
+Keep pprof endpoints private or protected by appropriate access controls.
+
+A public profiling endpoint can reveal sensitive implementation details and consume resources while collecting profiles.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Confusing alloc_space with inuse_space
+
+A large allocation total does not necessarily mean the application retains a large amount of memory.
+
+Temporary allocations may already have been collected.
+
+**Better approach:** Use `alloc_space` for allocation activity and `inuse_space` for currently retained memory.
+
+### 2. Assuming Every Memory Increase Is a Leak
+
+Memory usage can increase because the application is doing more work or because the runtime has not yet returned unused memory to the operating system.
+
+**Better approach:** Compare heap profiles over time and investigate whether unnecessary objects remain reachable.
+
+### 3. Ignoring Slice Capacity
+
+Repeatedly appending to a slice without reserving capacity can cause the backing array to grow and copy data.
+
+**Better approach:** Use `make` with an appropriate capacity when the expected size is known.
+
+### 4. Calling runtime.GC Everywhere
+
+Forcing garbage collection can introduce additional CPU work and pauses.
+
+It can also change the memory behavior you are trying to investigate.
+
+**Better approach:** Allow the runtime to manage garbage collection normally. Use manual collection only for controlled experiments when appropriate.
+
+### 5. Changing MemProfileRate Too Late
+
+Changing the sampling rate after substantial allocations have already happened does not recreate samples for those earlier allocations.
+
+**Better approach:** Configure the rate early, before the workload begins.
+
+### 6. Ignoring Sampling
+
+Memory profiling uses sampling, so not every allocation appears as an individual sample.
+
+**Better approach:** Understand that pprof estimates allocation behavior and use benchmarks for more controlled comparisons.
+
+### 7. Profiling Before the Workload
+
+A profile collected before the expensive operation may contain little useful information.
+
+**Better approach:** Generate the workload before collecting the heap snapshot.
+
+### 8. Exposing Heap Profiles Publicly
+
+Heap profiles can reveal application structure and memory behavior.
+
+**Better approach:** Restrict profiling endpoints to trusted users and private networks.
+
+---
+
+## 14. Practice Exercises
+
+### Exercise 1: Compare Heap and Allocation Profiles
+
+Create a Go program that repeatedly allocates temporary byte slices and then releases them.
+
+Requirements:
+
+- Allocate several megabytes of temporary data.
+- Write a heap profile.
+- Inspect it using `inuse_space`.
+- Inspect it again using `alloc_space`.
+- Explain why the two results differ.
+
+Questions:
+
+1. What does `alloc_space` measure?
+2. What does `inuse_space` measure?
+3. Why can a program allocate large amounts of memory without retaining all of it?
+
+### Exercise 2: Find a Memory Leak
+
+Create a small application that stores byte slices in a global map.
+
+Requirements:
+
+- Add a new entry every time a function runs.
+- Generate multiple allocations.
+- Collect heap profiles at different stages.
+- Identify the function responsible for retained memory.
+- Fix the problem by introducing an appropriate retention policy.
+
+Questions:
+
+1. Why can the garbage collector not reclaim objects stored in the global map?
+2. How can `inuse_space` help identify the problem?
+3. Why is removing references different from manually forcing garbage collection?
+
+### Exercise 3: Profile an Allocation-Heavy Benchmark
+
+Create a benchmark for a function that builds response strings.
+
+Requirements:
+
+- Use the standard `testing` package.
+- Enable `b.ReportAllocs()`.
+- Collect a profile using `-memprofile`.
+- Inspect `alloc_space`.
+- Use `list` to find the expensive source lines.
+- Optimize the implementation.
+- Run the benchmark again.
+
+Questions:
+
+1. What does `B/op` measure?
+2. What does `allocs/op` measure?
+3. Why should you compare both benchmark results and memory profiles?
+
+### Solutions
+
+#### Solution 1: Compare Heap and Allocation Profiles
+
+A controlled experiment can use a temporary allocation:
+
+```go
+func allocateTemporaryData() {
+data := make([]byte, 10*1024*1024)
+
+for i := range data {
+data[i] = byte(i)
+}
+}
+```
+
+Call the function and then collect a heap profile after the temporary data is no longer reachable.
+
+For a controlled experiment, you can request garbage collection before writing the profile.
+
+Inspect:
+
+```bash
+go tool pprof -sample_index=inuse_space heap.prof
+```
+
+Then inspect:
+
+```bash
+go tool pprof -sample_index=alloc_space heap.prof
+```
+
+The allocation profile can show the memory allocated by the function even though the temporary data is no longer retained.
+
+The live heap profile may show much less memory from that function after garbage collection.
+
+#### Solution 2: Find a Memory Leak
+
+A simple example of unnecessary retention is:
+
+```go
+var cache = make(map[int][]byte)
+
+func storeData(id int) {
+cache[id] = make([]byte, 1024*1024)
+}
+```
+
+Every call stores another one-megabyte slice in the global map.
+
+The map retains references to those slices, so they remain reachable.
+
+A simple bounded-cache demonstration could remove old entries:
+
+```go
+func storeData(id int) {
+cache[id] = make([]byte, 1024*1024)
+
+if len(cache) > 10 {
+delete(cache, id-10)
+}
+}
+```
+
+This is only a simple example of bounded retention. A production cache should use a policy appropriate to its access patterns and key distribution.
+
+Use `inuse_space` to investigate how much memory remains retained by the map and the function responsible for creating the values.
+
+Removing references allows the garbage collector to reclaim objects during a later collection cycle. Calling `runtime.GC()` does not fix a leak when references still exist.
+
+#### Solution 3: Profile an Allocation-Heavy Benchmark
+
+A basic benchmark looks like this:
+
+```go
+func BenchmarkBuildResponse(b *testing.B) {
+b.ReportAllocs()
+
+for i := 0; i < b.N; i++ {
+buildResponse("customer-record")
+}
+}
+```
+
+Collect a memory profile:
+
+```bash
+go test -bench=BenchmarkBuildResponse \
+-benchmem \
+-memprofile=mem.prof
+```
+
+Inspect allocation bytes:
+
+```bash
+go tool pprof -sample_index=alloc_space -top mem.prof
+```
+
+Inspect a specific function:
+
+```bash
+go tool pprof -sample_index=alloc_space \
+-list=buildResponse mem.prof
+```
+
+`B/op` measures allocated bytes per benchmark operation, while `allocs/op` measures the number of allocations per operation.
+
+Compare both measurements because an optimization may reduce allocation count without reducing total allocated bytes, or reduce allocated bytes while leaving the number of allocations similar.
+
+---
+
+## Summary
+
+- Memory profiling helps identify allocation hotspots, excessive memory usage, and objects that remain reachable.
+- Go provides memory profiling through `runtime/pprof`, `net/http/pprof`, and the testing tools.
+- `pprof.WriteHeapProfile` writes a heap profile to a file.
+- `go test -memprofile` collects memory profiles during tests and benchmarks.
+- Heap profiles and the `allocs` profile can be analyzed using different sample indexes.
+- `inuse_space` measures memory currently in use, while `alloc_space` measures total allocated bytes.
+- `inuse_objects` measures retained object counts, while `alloc_objects` measures total allocated object counts.
+- `go tool pprof -top` identifies memory-heavy functions, and `list` connects profile data to source code.
+- The `/debug/pprof/heap` endpoint provides heap profiles from running applications.
+- Go applications can still have memory leaks when unnecessary objects remain reachable.
+- `runtime.MemProfileRate` controls the average allocation sampling interval and should be configured before substantial allocations occur.
+- Use realistic workloads, compare profiles over time, and benchmark before and after optimization.
+- Memory optimization should focus on unnecessary allocations and retention rather than eliminating every allocation.

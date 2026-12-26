@@ -1,38 +1,1591 @@
 ---
 title: "Compiler Optimizations"
-description: "Learn about compiler optimizations in Go."
 order: 11
 section: "Go - Performance & Internals"
-slug: "compiler-optimizations"
+description: "Understand how the Go compiler optimizes code through inlining, bounds check elimination, constant folding, dead code elimination, and profile-guided optimization."
 ---
 
-Compiler Optimizations is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine two people solving the same problem. One follows every instruction step by step, while the other recognizes unnecessary steps and completes the task more efficiently. Both produce the same result, but one does less work.
 
-## Overview
+The Go compiler works in a similar way. Before generating machine code, it analyzes your program and applies optimizations that can reduce function calls, remove unnecessary calculations, avoid redundant checks, and improve CPU efficiency.
 
-Compiler Optimizations fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Understanding these optimizations helps you write efficient Go code, investigate performance problems, and understand why seemingly similar implementations can produce different machine code.
 
-## Key Concepts
+---
 
-- Understand the core idea behind compiler optimizations.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Are Compiler Optimizations?
 
-## Example
+Compiler optimizations are transformations that improve generated machine code without changing the program's observable behavior.
+
+Go uses a compiler that performs several optimization passes during compilation. These optimizations happen automatically when you build a program with the normal compiler settings.
+
+Common optimizations include:
+
+- Function inlining.
+- Bounds check elimination.
+- Dead code elimination.
+- Constant folding.
+- Simplification of expressions.
+- Loop-related optimizations.
+- Register allocation and instruction selection.
+
+For example, consider:
+
+```go
+func add(a, b int) int {
+return a + b
+}
+
+func main() {
+result := add(10, 20)
+println(result)
+}
+```
+
+The compiler may replace the function call with the calculation directly inside `main`.
+
+It can also determine that the arguments are constants and simplify the calculation further. The final machine code may therefore be much simpler than the original source code.
+
+### Why Compiler Optimizations Matter
+
+Compiler optimizations can improve:
+
+- Execution speed.
+- CPU instruction count.
+- Memory access patterns.
+- Function call overhead.
+- Code size in some situations.
+- Overall application efficiency.
+
+However, not every optimization is guaranteed to happen. The compiler considers factors such as function complexity, data flow, control flow, safety, and the target architecture.
+
+The goal is not to force every optimization manually. It is to understand what the compiler can already do and recognize when your code prevents it from doing so.
+
+---
+
+## 2. Understanding Function Inlining
+
+Inlining is one of the most important Go compiler optimizations.
+
+Normally, calling a function involves a function call instruction and the associated calling convention. The compiler may remove some of that overhead by inserting the function's body directly into the caller.
+
+This transformation is called function inlining.
+
+### Without Inlining
+
+Consider this example:
+
+**File: `main.go`**
+
+```go
+package main
+
+func add(a, b int) int {
+return a + b
+}
+
+func main() {
+result := add(10, 20)
+println(result)
+}
+```
+
+Conceptually, execution looks like this:
+
+```text
+main()
+|
+|-- call add(10, 20)
+|
+|-- calculate a + b
+|
+|-- return result
+|
+|-- print result
+```
+
+The function call introduces some overhead, although the actual cost depends on the architecture and generated code.
+
+### With Inlining
+
+If the compiler decides that `add` is suitable for inlining, it can transform the call conceptually into:
+
+```go
+func main() {
+result := 10 + 20
+println(result)
+}
+```
+
+The separate call is no longer necessary.
+
+This can improve performance, particularly when small functions are called frequently.
+
+### How to Check Inlining
+
+Go provides compiler diagnostics through `-gcflags`.
+
+Run:
+
+```bash
+go build -gcflags="-m" .
+```
+
+For more detailed optimization messages:
+
+```bash
+go build -gcflags="-m=2" .
+```
+
+Example output may include:
+
+```text
+./main.go:3:6: can inline add
+./main.go:7:17: inlining call to add
+```
+
+The exact messages and line numbers depend on the Go version and source code.
+
+### Understanding the Output
+
+- `can inline add` means the compiler considers the function suitable for inlining.
+- `inlining call to add` means a particular call site was actually inlined.
+
+These messages are different. A function being eligible for inlining does not mean every call to it will necessarily be inlined.
+
+### Running the Example
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+30
+```
+
+The result is the same whether the function call is inlined or not.
+
+---
+
+## 3. The Inlining Cost Model
+
+Go does not inline every function automatically.
+
+The compiler uses an inlining cost model to decide whether replacing a function call with its body is beneficial.
+
+The model considers the complexity of the function and the potential effect of inserting its body into another function.
+
+### Functions That Are Good Candidates
+
+Small functions are often good candidates:
+
+```go
+func square(value int) int {
+return value * value
+}
+
+func isPositive(value int) bool {
+return value > 0
+}
+
+func increment(value int) int {
+return value + 1
+}
+```
+
+These functions perform simple operations and have relatively low complexity.
+
+Inlining can remove call overhead and expose additional optimization opportunities.
+
+For example, if the compiler inlines `square(5)`, it may simplify the expression to a constant result.
+
+### Functions That May Not Be Inlined
+
+Large or complex functions are less likely to be inlined.
+
+For example:
+
+```go
+func processUsers(users []string) int {
+total := 0
+
+for _, user := range users {
+if len(user) > 5 {
+total += len(user)
+}
+}
+
+return total
+}
+```
+
+A function with complex control flow, many operations, or other restrictions may exceed the compiler's inlining budget.
+
+Inlining decisions can also depend on compiler version and optimization settings.
+
+### Inlining Is Not Always Better
+
+Inlining has benefits, but excessive inlining can increase generated code size.
+
+Larger machine code can affect instruction cache behavior. This means reducing function calls does not guarantee that every workload becomes faster.
+
+Let the compiler make its normal decisions unless profiling and benchmarks demonstrate a reason to investigate them.
+
+### Inspect Inlining Decisions
+
+Create a small project:
+
+**File: `main.go`**
 
 ```go
 package main
 
 import "fmt"
 
+func multiply(a, b int) int {
+return a * b
+}
+
+func calculate(value int) int {
+return multiply(value, 10)
+}
+
 func main() {
-	fmt.Println("Hello from Compiler Optimizations")
+fmt.Println(calculate(5))
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying compiler optimizations to a small project.
+```bash
+go build -gcflags="-m=2" .
+```
+
+Look for messages describing whether `multiply` and `calculate` can be inlined and whether calls to them are actually inlined.
+
+Run the program:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+50
+```
+
+---
+
+## 4. Bounds Check Elimination
+
+Go protects slice and array access with bounds checks.
+
+When you access an element, the runtime must ensure that the index is valid. If the index is outside the valid range, the program panics rather than accessing invalid memory.
+
+For example:
+
+```go
+values := []int{10, 20, 30}
+
+println(values[1])
+```
+
+The compiler must ensure that index `1` is valid.
+
+This safety check has a cost, particularly inside frequently executed loops.
+
+Bounds check elimination, commonly called BCE, allows the compiler to remove checks when it can prove that an access is safe.
+
+### Example: A Simple Loop
+
+**File: `main.go`**
+
+```go
+package main
+
+func sum(values []int) int {
+total := 0
+
+for i := 0; i < len(values); i++ {
+total += values[i]
+}
+
+return total
+}
+
+func main() {
+values := []int{10, 20, 30, 40}
+
+println(sum(values))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+100
+```
+
+The loop condition ensures that `i` remains between zero and `len(values)-1`.
+
+The compiler can often prove that the indexed access is safe and eliminate the bounds check.
+
+### Why BCE Matters
+
+Imagine a loop processing millions of elements.
+
+If the compiler can eliminate unnecessary bounds checks, it can reduce the instructions executed for each iteration.
+
+This may improve performance in:
+
+- Numerical processing.
+- Large slice operations.
+- Image processing.
+- Data parsing.
+- High-throughput backend workloads.
+
+The improvement depends on the workload and generated code.
+
+---
+
+## 5. Understanding BCE Diagnostics
+
+You can inspect bounds check elimination decisions with compiler diagnostics.
+
+Build using:
+
+```bash
+go build -gcflags="-d=ssa/check_bce/debug=1" .
+```
+
+This enables diagnostic output for bounds checks.
+
+Example output might look like:
+
+```text
+./main.go:8:18: Found IsInBounds
+```
+
+The exact messages depend on the Go compiler version.
+
+A message such as `Found IsInBounds` indicates that the compiler encountered a bounds check at that source location. It does not necessarily mean the check remains in the final machine code.
+
+Compiler diagnostic messages should be interpreted carefully.
+
+### A Case Where BCE May Be More Difficult
+
+Consider:
+
+```go
+func first(values []int) int {
+return values[0]
+}
+```
+
+This function requires a bounds check because the slice might be empty.
+
+The compiler cannot safely assume that every caller passes a non-empty slice.
+
+Now consider:
+
+```go
+func sum(values []int) int {
+total := 0
+
+for i := 0; i < len(values); i++ {
+total += values[i]
+}
+
+return total
+}
+```
+
+The loop condition provides information that can help the compiler prove the access is safe.
+
+The difference is that the second function establishes a valid index range before accessing each element.
+
+### BCE and Function Boundaries
+
+The compiler's ability to prove an index is safe depends on the information available at the access site.
+
+Inlining may expose additional information from a caller and make some checks easier to eliminate.
+
+However, you should not assume that inlining always removes bounds checks. Inspect compiler output and benchmark the actual workload.
+
+---
+
+## 6. BCE Hints and Code Structure
+
+Sometimes a small change in code structure makes it easier for the compiler to prove that an index is safe.
+
+This is often called helping or hinting bounds check elimination.
+
+It does not mean adding an unsafe compiler directive. It means writing code so that the safety conditions are clear.
+
+### Example: Reusing a Slice Length
+
+Consider:
+
+```go
+func process(values []int) int {
+total := 0
+
+for i := 0; i < len(values); i++ {
+total += values[i]
+}
+
+return total
+}
+```
+
+This is already a compiler-friendly pattern.
+
+The compiler can often reason about the relationship between the loop condition and the indexed access.
+
+### Example: Range Loops
+
+A range loop also provides a straightforward way to iterate over valid slice elements.
+
+**File: `main.go`**
+
+```go
+package main
+
+func sum(values []int) int {
+total := 0
+
+for _, value := range values {
+total += value
+}
+
+return total
+}
+
+func main() {
+println(sum([]int{10, 20, 30, 40}))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+100
+```
+
+The range loop automatically iterates over valid elements.
+
+For simple iteration, it is usually a clear and safe choice. Do not rewrite readable range loops into complicated indexed code merely to chase a possible optimization.
+
+### Example: Accessing Two Slices
+
+Consider processing two slices:
+
+```go
+func addSlices(a, b []int) []int {
+if len(a) != len(b) {
+return nil
+}
+
+result := make([]int, len(a))
+
+for i := 0; i < len(a); i++ {
+result[i] = a[i] + b[i]
+}
+
+return result
+}
+```
+
+The length check establishes that both slices have the same length.
+
+The loop condition ensures that the index is valid for both slices.
+
+This structure gives the compiler useful information when analyzing the indexed accesses.
+
+### Avoid Unsafe Tricks
+
+Never remove safety checks by using unsafe pointers simply to make a benchmark faster.
+
+A bounds check protects memory safety. If you remove a check without proving that the access is valid, you can introduce memory corruption or crashes.
+
+Prefer clear code that allows the compiler to prove safety.
+
+---
+
+## 7. Dead Code Elimination
+
+Dead code elimination removes computations that cannot affect the program's observable behavior.
+
+If a value is calculated but never used, the compiler may remove the calculation entirely.
+
+### Example: Unused Calculation
+
+**File: `main.go`**
+
+```go
+package main
+
+func main() {
+value := 100 * 200
+_ = value
+
+println("Hello, Go")
+}
+```
+
+The calculated value does not affect the printed output.
+
+The compiler may remove the unused calculation from the generated machine code.
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Hello, Go
+```
+
+### Example: Unreachable Code
+
+Consider:
+
+```go
+func calculate() int {
+return 100
+
+println("This cannot execute")
+}
+```
+
+The statement after `return` is unreachable.
+
+The compiler can identify that it will never execute and remove it.
+
+The compiler also removes other computations when it can prove that they do not contribute to observable results.
+
+### Why Dead Code Elimination Matters
+
+Dead code elimination can:
+
+- Remove unnecessary calculations.
+- Reduce generated instructions.
+- Simplify control flow.
+- Improve execution efficiency.
+- Prevent unused computations from consuming CPU time.
+
+It also matters when writing benchmarks. If a benchmark calculates something and discards the result, the compiler may remove work you intended to measure.
+
+Make benchmark results observable when necessary.
+
+---
+
+## 8. Constant Folding
+
+Constant folding is an optimization where the compiler evaluates expressions whose values are already known at compile time.
+
+Instead of generating instructions to calculate a constant expression at runtime, the compiler can replace it with its result.
+
+### Example: Constant Arithmetic
+
+**File: `main.go`**
+
+```go
+package main
+
+func main() {
+result := 100 * 20 + 50
+
+println(result)
+}
+```
+
+The expression can be evaluated during compilation:
+
+```text
+100 * 20 + 50
+|
+v
+2050
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+2050
+```
+
+The compiler does not need to perform the same arithmetic at runtime if the expression is fully known at compile time.
+
+### Constant Folding with Functions
+
+Consider:
+
+```go
+func double(value int) int {
+return value * 2
+}
+
+func main() {
+result := double(10)
+println(result)
+}
+```
+
+If the compiler inlines the function and can determine the argument, it may simplify the calculation to a constant.
+
+This illustrates how optimizations can work together.
+
+Inlining can expose an expression, and constant folding can simplify it.
+
+### Constant Folding Limitations
+
+The compiler cannot evaluate expressions at compile time when their values depend on runtime information.
+
+For example:
+
+```go
+func calculate(value int) int {
+return value * 2
+}
+```
+
+The result depends on the function argument. Unless the compiler can determine the argument at a particular call site and optimize that call, the calculation must be performed at runtime.
+
+---
+
+## 9. Loop Optimizations
+
+Loops often execute many times, so even small improvements can matter.
+
+Go's compiler performs optimizations that simplify operations around loops and improve the generated code.
+
+Depending on the source code and compiler version, these may include:
+
+- Removing unnecessary calculations.
+- Simplifying conditions.
+- Eliminating redundant bounds checks.
+- Reusing values where possible.
+- Improving register usage.
+- Simplifying control flow.
+
+Do not assume that every optimization commonly found in other compilers is implemented in exactly the same way by Go.
+
+### Example: Moving Invariant Work Outside a Loop
+
+Consider:
+
+```go
+func process(values []int) int {
+total := 0
+
+for i := 0; i < len(values); i++ {
+total += values[i]
+}
+
+return total
+}
+```
+
+The length of the slice does not change during this loop.
+
+A compiler may be able to reuse information about the length rather than repeatedly performing unnecessary work.
+
+Writing the loop clearly gives the compiler an opportunity to recognize such relationships.
+
+### Avoid Repeated Expensive Calculations
+
+Consider a function that calculates a value inside a loop:
+
+```go
+func calculate(values []int) int {
+total := 0
+
+for i := 0; i < len(values); i++ {
+factor := 100 * 20
+total += values[i] * factor
+}
+
+return total
+}
+```
+
+The factor is constant and independent of the loop iteration.
+
+The compiler can fold the multiplication into a constant. It may also simplify the loop's generated instructions.
+
+You do not need to manually move every constant expression outside a loop just to help the compiler.
+
+### Loop Performance Depends on More Than Instructions
+
+Other factors can dominate loop performance:
+
+- Memory locality.
+- Cache behavior.
+- Branch prediction.
+- Data size.
+- Allocation patterns.
+- CPU architecture.
+
+A loop with fewer source-code statements is not necessarily faster.
+
+Use benchmarks and profiles to identify real bottlenecks.
+
+---
+
+## 10. Build Flags and Compiler Diagnostics
+
+Go provides build flags that help you inspect or control compiler behavior.
+
+These flags are useful when investigating optimizations, debugging performance, or comparing generated code.
+
+### Common Compiler Flags
+
+| Flag | Purpose |
+|---|---|
+| `-gcflags="-m"` | Displays optimization and escape analysis messages. |
+| `-gcflags="-m=2"` | Displays more detailed optimization diagnostics. |
+| `-gcflags="-N"` | Disables compiler optimizations. |
+| `-gcflags="-l"` | Disables inlining. |
+| `-gcflags="-d=ssa/check_bce/debug=1"` | Displays bounds check diagnostics. |
+| `-S` | Displays assembly output from the compiler. |
+
+### Inspect Inlining
+
+```bash
+go build -gcflags="-m=2" .
+```
+
+This is useful for understanding which functions are inlined and why certain functions are not.
+
+### Disable Inlining
+
+```bash
+go build -gcflags="-l" .
+```
+
+This disables inlining for the package being compiled.
+
+You can also disable general compiler optimizations:
+
+```bash
+go build -gcflags="-N -l" .
+```
+
+This is useful for certain debugging tasks, but the resulting binary may perform very differently from a normal production build.
+
+### Compare Normal and Unoptimized Builds
+
+Build normally:
+
+```bash
+go build -o app .
+```
+
+Build without compiler optimizations and inlining:
+
+```bash
+go build -gcflags="-N -l" -o app-debug .
+```
+
+Both binaries should preserve the program's intended behavior, but their generated code and performance may differ.
+
+### Package-Specific Flags
+
+When building multiple packages, you may need to target the package explicitly.
+
+For example:
+
+```bash
+go build -gcflags="example.com/myapp/internal/worker=-m=2" ./...
+```
+
+The package pattern tells the compiler which package should receive the flags.
+
+Be careful when using compiler flags in production build scripts. Diagnostic and optimization-disabling flags are usually investigation tools, not normal deployment settings.
+
+---
+
+## 11. Profile-Guided Optimization (PGO)
+
+Profile-Guided Optimization, or PGO, allows the compiler to use information collected from a representative program execution when making optimization decisions.
+
+Instead of relying only on static source-code analysis, the compiler can use profile data to understand which functions and call paths are important in real workloads.
+
+Go supports PGO through CPU profiles.
+
+### Why PGO Is Useful
+
+Imagine a backend service with hundreds of functions.
+
+Some functions execute millions of times, while others run only occasionally. Optimizing every function equally is not necessarily useful.
+
+A representative CPU profile can reveal which functions consume the most CPU time.
+
+PGO can use that information to guide compiler optimizations, including inlining decisions.
+
+### Basic PGO Workflow
+
+First, generate a CPU profile from a representative workload.
+
+For example:
+
+```bash
+go test -run=^$ -bench=BenchmarkSearch -cpuprofile=default.pgo
+```
+
+This command creates a profile file named `default.pgo`.
+
+Then build the application with the profile available in the main package directory:
+
+```bash
+go build -pgo=default.pgo -o app .
+```
+
+The compiler can use the profile when optimizing the application.
+
+### PGO Considerations
+
+- The profile should represent realistic application behavior.
+- A profile from an unrelated workload may guide optimization poorly.
+- Profiles should be refreshed when application behavior changes significantly.
+- PGO does not replace ordinary benchmarking.
+- Performance improvements depend on the workload and application.
+
+For production services, profile representative traffic or realistic workloads rather than relying on an artificial benchmark that exercises only one small function.
+
+PGO is an additional optimization tool. Good algorithms, efficient data structures, and careful memory management remain important.
+
+---
+
+## 12. Inspecting Assembly with go build -S
+
+Go source code describes what a program should do. Assembly shows the low-level instructions generated by the compiler.
+
+Inspecting assembly can help you understand:
+
+- Whether a function call was removed.
+- Whether a bounds check remains.
+- Which instructions perform arithmetic.
+- How loops are implemented.
+- Whether compiler optimizations changed the generated code.
+
+### Generate Assembly Output
+
+Create:
+
+**File: `main.go`**
+
+```go
+package main
+
+func add(a, b int) int {
+return a + b
+}
+
+func main() {
+result := add(10, 20)
+println(result)
+}
+```
+
+Generate assembly:
+
+```bash
+go build -gcflags="-S" .
+```
+
+The compiler writes assembly and diagnostic information to standard error.
+
+You can redirect it to a file:
+
+```bash
+go build -gcflags="-S" . 2> assembly.txt
+```
+
+Inspect the output:
+
+```bash
+less assembly.txt
+```
+
+Search for a function:
+
+```bash
+grep -n "main.add" assembly.txt
+```
+
+The exact symbol names and assembly instructions depend on your architecture and Go version.
+
+### What to Look For
+
+Assembly output contains information such as:
+
+- Function symbols.
+- Instruction names.
+- Register usage.
+- Stack frame information.
+- Calls to other functions.
+- Conditional branches.
+- Memory operations.
+
+For example, an addition may be represented by an architecture-specific integer addition instruction.
+
+Do not expect assembly generated on AMD64 to look identical to assembly generated on ARM64.
+
+### Why Assembly Is Useful
+
+Suppose a benchmark suggests that one implementation is faster.
+
+You can inspect the assembly to investigate whether:
+
+- A function call disappeared through inlining.
+- A bounds check was eliminated.
+- A loop became simpler.
+- An unnecessary calculation was removed.
+
+Assembly is useful for explaining a performance result, but benchmarks are still necessary to establish whether the result matters.
+
+---
+
+## 13. Inspecting Compiled Binaries with objdump
+
+The `go tool objdump` command disassembles machine code from a compiled Go binary.
+
+Unlike compiler assembly output, which is produced during compilation, objdump lets you inspect the instructions contained in the built executable.
+
+### Build the Program
+
+```bash
+go build -o app .
+```
+
+### Disassemble the Binary
+
+Run:
+
+```bash
+go tool objdump app
+```
+
+This can produce a large amount of output.
+
+To inspect a particular function:
+
+```bash
+go tool objdump -s "main.add" app
+```
+
+The `-s` option selects a function using a regular expression.
+
+### Understanding the Output
+
+Example output may resemble:
+
+```text
+TEXT main.add(SB) /path/main.go
+main.go:4 0x... ADDQ BX, AX
+main.go:4 0x... RET
+```
+
+This is illustrative. Actual addresses, registers, and instruction names depend on the target architecture and compiler version.
+
+The output shows the instructions associated with the selected function.
+
+### Compiler Assembly vs Objdump
+
+| Command | What it shows |
+|---|---|
+| `go build -gcflags="-S"` | Compiler-generated assembly during the build. |
+| `go tool objdump app` | Disassembled machine code from an existing binary. |
+| `go tool objdump -s "main.add" app` | Disassembly of a selected function. |
+
+Use compiler assembly when investigating compiler decisions. Use objdump when examining the actual compiled executable.
+
+---
+
+## 14. Complete Example: Inlining and Bounds Check Behavior
+
+Now build a small project that demonstrates two compiler optimizations:
+
+1. Function inlining.
+2. Bounds check elimination.
+
+The goal is to compare the source code, compiler diagnostics, and generated behavior.
+
+### Project Structure
+
+```text
+compiler-demo/
+├── go.mod
+└── main.go
+```
+
+Create `go.mod`:
+
+```go
+module compiler-demo
+
+go 1.22
+```
+
+### Write the Program
+
+**File: `main.go`**
+
+```go
+package main
+
+import "fmt"
+
+func add(a, b int) int {
+return a + b
+}
+
+func sum(values []int) int {
+total := 0
+
+for i := 0; i < len(values); i++ {
+total += values[i]
+}
+
+return total
+}
+
+func main() {
+values := []int{10, 20, 30, 40, 50}
+
+result := add(10, 20)
+total := sum(values)
+
+fmt.Println("Addition:", result)
+fmt.Println("Sum:", total)
+}
+```
+
+### Run the Program
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Addition: 30
+Sum: 150
+```
+
+Both functions produce predictable results.
+
+### Inspect Inlining
+
+Run:
+
+```bash
+go build -gcflags="-m=2" .
+```
+
+You may see messages similar to:
+
+```text
+./main.go:5:6: can inline add
+./main.go:22:18: inlining call to add
+```
+
+The compiler recognizes that `add` is small enough to inline.
+
+The call inside `main` can be replaced with the function's calculation.
+
+The `sum` function may also be eligible for inlining depending on the compiler version and its cost model.
+
+### Inspect Bounds Checks
+
+Run:
+
+```bash
+go build -gcflags="-d=ssa/check_bce/debug=1" .
+```
+
+You may see diagnostic output identifying bounds checks in the program.
+
+The indexed access in `sum` is protected by the loop condition.
+
+The compiler can often prove that each index is valid and eliminate the corresponding check.
+
+However, the diagnostic output must be interpreted in context. Finding a bounds check in compiler diagnostics does not automatically mean that the check survives in the final machine code.
+
+### Inspect Assembly
+
+Run:
+
+```bash
+go build -gcflags="-S" . 2> assembly.txt
+```
+
+Search for the main function:
+
+```bash
+grep -n "main.main" assembly.txt
+```
+
+Search for the sum function:
+
+```bash
+grep -n "main.sum" assembly.txt
+```
+
+If `sum` is inlined into `main`, the compiler may not generate a separate callable version of the function for that call site, depending on whether another use requires it.
+
+Inspect the surrounding assembly to understand how the loop and addition are implemented.
+
+### Inspect the Binary
+
+Build a normal executable:
+
+```bash
+go build -o compiler-demo .
+```
+
+Inspect the main function:
+
+```bash
+go tool objdump -s "main.main" compiler-demo
+```
+
+If the compiler generated a separate `main.sum` symbol, inspect it:
+
+```bash
+go tool objdump -s "main.sum" compiler-demo
+```
+
+The presence or absence of a separate symbol depends on the compiler's decisions and whether the function is needed elsewhere.
+
+### Compare with Inlining Disabled
+
+Build again:
+
+```bash
+go build -gcflags="-l" -o compiler-demo-noinline .
+```
+
+Inspect the binary:
+
+```bash
+go tool objdump -s "main.main" compiler-demo-noinline
+```
+
+The compiler cannot inline functions when inlining is disabled for the relevant package.
+
+This can make function calls easier to identify in the generated machine code.
+
+### Compare with General Optimizations Disabled
+
+Run:
+
+```bash
+go build -gcflags="-N -l" -o compiler-demo-unoptimized .
+```
+
+This disables general compiler optimizations and inlining.
+
+Inspect the resulting executable:
+
+```bash
+go tool objdump -s "main.main" compiler-demo-unoptimized
+```
+
+The assembly may be longer or contain more instructions than the normal optimized build.
+
+### What You Learned
+
+This experiment demonstrates an important distinction:
+
+- Source code describes the intended logic.
+- Compiler diagnostics explain optimization decisions.
+- Assembly shows generated instructions.
+- Benchmarks measure actual execution performance.
+
+Inlining can remove function call overhead. Bounds check elimination can remove unnecessary safety checks when the compiler proves that an access is valid.
+
+Neither optimization should be assumed without inspecting the relevant compiler output.
+
+---
+
+## 15. Common Mistakes
+
+### 1. Assuming Every Small Function Is Inlined
+
+A small function is often a good inlining candidate, but inlining depends on compiler rules and the call site.
+
+Use:
+
+```bash
+go build -gcflags="-m=2" .
+```
+
+Inspect the actual compiler decision rather than assuming that every small function is inlined.
+
+### 2. Assuming BCE Always Happens
+
+A slice access is not automatically safe just because it appears inside a function.
+
+The compiler must prove that the index is valid.
+
+Use clear loop conditions and inspect BCE diagnostics when bounds checks are important to performance.
+
+### 3. Disabling Optimizations in Production
+
+Using:
+
+```bash
+go build -gcflags="-N -l"
+```
+
+can significantly change program performance.
+
+These flags are useful for debugging and investigation, not as normal production build settings.
+
+Use the default compiler settings unless you have a specific, measured reason to change them.
+
+### 4. Optimizing Based Only on Assembly
+
+Assembly can show what instructions were generated, but it does not directly tell you whether a change improves application performance.
+
+CPU architecture, cache behavior, memory access, and workload characteristics all matter.
+
+Use benchmarks to measure the result.
+
+### 5. Confusing Compiler Diagnostics with Guaranteed Behavior
+
+A message saying that a function can be inlined does not prove that every call was inlined.
+
+Likewise, a BCE diagnostic does not necessarily mean a bounds check remains in the final executable.
+
+Read compiler output in context and inspect the generated code when necessary.
+
+### 6. Using Unsafe Code to Force BCE
+
+Unsafe pointers can bypass ordinary safety checks, but they introduce significant correctness risks.
+
+Do not use unsafe code just to eliminate a bounds check.
+
+Prefer code structures that allow the compiler to prove an access is valid.
+
+### 7. Assuming PGO Automatically Makes Every Program Faster
+
+PGO depends on representative profile data.
+
+A profile that does not reflect real application behavior may provide little benefit or guide optimizations toward an unimportant workload.
+
+Measure normal and PGO builds under equivalent conditions.
+
+### 8. Comparing Different Compiler Configurations
+
+A benchmark built with optimizations disabled should not be compared directly with a normal production build as if the difference came only from a source-code change.
+
+Keep Go versions, build flags, inputs, and execution conditions consistent.
+
+---
+
+## 16. Practice Exercises
+
+### Exercise 1: Investigate Function Inlining
+
+Create a Go program with these functions:
+
+- `add(a, b int) int`
+- `multiply(a, b int) int`
+- `calculate(a, b int) int`
+
+Make `calculate` call the other two functions.
+
+Requirements:
+
+- Run the program and verify its output.
+- Inspect compiler diagnostics using `-gcflags="-m=2"`.
+- Identify which functions can be inlined.
+- Identify which calls are actually inlined.
+- Build another version with inlining disabled.
+- Compare the generated assembly.
+
+### Exercise 2: Investigate Bounds Check Elimination
+
+Create a function that calculates the sum of a slice.
+
+Requirements:
+
+- Implement the function using an indexed loop.
+- Implement it using a range loop.
+- Inspect both versions with BCE diagnostics.
+- Compare their generated assembly.
+- Explain why the compiler can often prove that the indexed accesses are safe.
+- Do not use unsafe pointers.
+
+### Exercise 3: Compare Optimized and Unoptimized Builds
+
+Create a program that processes a large slice using small helper functions.
+
+Requirements:
+
+- Build normally.
+- Build with `-gcflags="-N -l"`.
+- Run both executables.
+- Benchmark the two builds using equivalent workloads.
+- Inspect their assembly with `go tool objdump`.
+- Explain the differences you observe.
+- Generate a representative CPU profile and investigate whether PGO might help.
+
+### Solutions
+
+#### Solution 1: Investigate Function Inlining
+
+**File: `main.go`**
+
+```go
+package main
+
+import "fmt"
+
+func add(a, b int) int {
+return a + b
+}
+
+func multiply(a, b int) int {
+return a * b
+}
+
+func calculate(a, b int) int {
+return add(a, b) + multiply(a, b)
+}
+
+func main() {
+fmt.Println(calculate(10, 5))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+65
+```
+
+Inspect compiler decisions:
+
+```bash
+go build -gcflags="-m=2" .
+```
+
+Build without inlining:
+
+```bash
+go build -gcflags="-l" -o noinline .
+```
+
+Inspect assembly:
+
+```bash
+go build -gcflags="-S" . 2> assembly.txt
+```
+
+Small functions such as `add` and `multiply` are likely inlining candidates. The compiler may also inline `calculate` depending on its cost model and call site.
+
+#### Solution 2: Investigate Bounds Check Elimination
+
+**File: `main.go`**
+
+```go
+package main
+
+import "fmt"
+
+func sumIndexed(values []int) int {
+total := 0
+
+for i := 0; i < len(values); i++ {
+total += values[i]
+}
+
+return total
+}
+
+func sumRange(values []int) int {
+total := 0
+
+for _, value := range values {
+total += value
+}
+
+return total
+}
+
+func main() {
+values := []int{10, 20, 30, 40}
+
+fmt.Println(sumIndexed(values))
+fmt.Println(sumRange(values))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+100
+100
+```
+
+Inspect BCE diagnostics:
+
+```bash
+go build -gcflags="-d=ssa/check_bce/debug=1" .
+```
+
+Both implementations iterate over valid elements. The indexed loop uses a condition based on the slice length, while the range loop automatically visits valid elements.
+
+The compiler can often eliminate unnecessary bounds checks in both patterns.
+
+#### Solution 3: Compare Optimized and Unoptimized Builds
+
+Create a benchmark:
+
+**File: `main_test.go`**
+
+```go
+package main
+
+import "testing"
+
+var result int
+
+func increment(value int) int {
+return value + 1
+}
+
+func process(values []int) int {
+total := 0
+
+for _, value := range values {
+total += increment(value)
+}
+
+return total
+}
+
+func BenchmarkProcess(b *testing.B) {
+values := make([]int, 100000)
+
+for i := range values {
+values[i] = i
+}
+
+b.ResetTimer()
+
+for i := 0; i < b.N; i++ {
+result = process(values)
+}
+}
+```
+
+Run the benchmark normally:
+
+```bash
+go test -run=^$ -bench=BenchmarkProcess -benchmem
+```
+
+Collect repeated measurements:
+
+```bash
+go test -run=^$ -bench=BenchmarkProcess -count=10 > normal.txt
+```
+
+To investigate unoptimized code, build a standalone program with the same processing workload:
+
+```bash
+go build -o optimized .
+```
+
+Then build without optimizations:
+
+```bash
+go build -gcflags="-N -l" -o unoptimized .
+```
+
+Inspect the machine code:
+
+```bash
+go tool objdump optimized
+```
+
+```bash
+go tool objdump unoptimized
+```
+
+For PGO investigation, collect a CPU profile from a representative workload:
+
+```bash
+go test -run=^$ -bench=BenchmarkProcess -cpuprofile=default.pgo
+```
+
+Then build the application with the profile:
+
+```bash
+go build -pgo=default.pgo -o app .
+```
+
+Compare performance using equivalent workloads. The normal optimized build will generally be more efficient than a build with optimizations disabled, but actual differences depend on the application and hardware.
+
+---
+
+## Summary
+
+- Compiler optimizations improve generated machine code while preserving observable program behavior.
+- Function inlining replaces eligible function calls with their bodies and can expose additional optimization opportunities.
+- The compiler uses an inlining cost model, so not every function or call site is inlined.
+- Use `-gcflags="-m=2"` to inspect inlining and other optimization diagnostics.
+- Bounds check elimination removes checks when the compiler can prove that an indexed access is safe.
+- Clear loop conditions and straightforward slice access patterns help the compiler reason about bounds.
+- Dead code elimination removes computations that cannot affect observable results.
+- Constant folding evaluates known expressions during compilation.
+- Loop optimizations simplify repeated operations and can reduce unnecessary work.
+- Use `-gcflags="-N -l"` to investigate code with general optimizations and inlining disabled.
+- Use `go build -gcflags="-S"` to inspect compiler-generated assembly.
+- Use `go tool objdump` to inspect machine code in an existing executable.
+- Profile-Guided Optimization uses representative profile data to guide compiler decisions.
+- Compiler diagnostics and assembly explain what the compiler does, while benchmarks establish whether an optimization improves real performance.
+- Prefer readable, safe Go code and measure before attempting manual optimization.

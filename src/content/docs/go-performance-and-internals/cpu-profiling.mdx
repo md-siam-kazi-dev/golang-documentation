@@ -1,38 +1,1470 @@
 ---
 title: "CPU Profiling"
-description: "Learn about cpu profiling in Go."
 order: 7
 section: "Go - Performance & Internals"
-slug: "cpu-profiling"
+description: "Learn how to measure CPU usage in Go applications with pprof, interpret profiles, and optimize hot code paths."
 ---
 
-CPU Profiling is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine a restaurant kitchen during its busiest hour. Orders are arriving, but customers are waiting too long. You could randomly tell every cook to work faster, buy new equipment, or change the menu. However, none of those decisions guarantees that you will fix the real problem.
 
-## Overview
+A better approach is to observe the kitchen and identify where the time is actually being spent. Perhaps one cook spends most of the shift preparing a single complicated dish. CPU profiling does the same thing for a Go application: it helps you discover which functions consume the most CPU time so you can optimize the code that matters.
 
-CPU Profiling fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+---
 
-## Key Concepts
+## 1. What Is CPU Profiling?
 
-- Understand the core idea behind cpu profiling.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+CPU profiling is a technique for measuring how much processor time different parts of a program consume.
 
-## Example
+A CPU profile records samples of the application's execution over a period of time. Go uses these samples to show which functions were active when the samples were collected.
+
+For example, consider an application with these functions:
+
+- `handleRequest` processes incoming requests.
+- `calculateReport` prepares report data.
+- `sortRecords` sorts records.
+- `calculateHash` performs repeated calculations.
+
+If `calculateHash` consumes a large portion of the application's CPU time, it may be a good optimization target.
+
+### CPU Time vs Wall-Clock Time
+
+These two measurements are different.
+
+**CPU time** measures the time a processor spends executing instructions for your program.
+
+**Wall-clock time** measures the actual elapsed time between starting and finishing an operation.
+
+For example, a function might take two seconds to finish because it waits for a database response. During that time, it might use very little CPU.
+
+Another function might finish in one second while continuously performing calculations. It may consume nearly one second of CPU time on one processor core.
+
+CPU profiling helps identify computational work, not every possible source of application latency.
+
+### Why Profile CPU?
+
+Profiling is useful when:
+
+- An application consumes unexpectedly high CPU.
+- A particular endpoint becomes slower under load.
+- Processing large datasets takes too long.
+- A background worker uses excessive processor time.
+- A new release performs worse than an earlier version.
+- You want to verify whether an optimization actually helped.
+
+Without profiling, developers often optimize code based on assumptions.
+
+A function that looks complicated is not necessarily expensive. A small function called millions of times may consume more CPU than a large function called once.
+
+The main principle is simple:
+
+**Measure first, identify the bottleneck, optimize it, and measure again.**
+
+---
+
+## 2. How Go CPU Profiling Works
+
+Go provides CPU profiling through the `runtime/pprof` package.
+
+The profiler periodically samples the execution of your program. Each sample records information about the active goroutine's call stack.
+
+A call stack describes the functions involved in the current execution path.
+
+For example:
+
+```text
+main
+└── processRequest
+└── generateReport
+└── calculateHash
+```
+
+If the profiler repeatedly samples `calculateHash`, that function receives a significant share of the CPU samples.
+
+### Sampling
+
+CPU profiling is based on sampling rather than recording every executed instruction.
+
+Go's CPU profiler typically collects around 100 samples per second. This is approximately one sample every 10 milliseconds.
+
+The exact number of samples can vary depending on runtime behavior and platform details.
+
+Sampling makes profiling practical because recording every instruction would introduce substantial overhead.
+
+However, sampling has limitations:
+
+- Very short functions may not receive many samples.
+- Small differences may be hidden by sampling variation.
+- A profile represents the measured workload, not every possible execution path.
+- Short profiling sessions may produce insufficient data.
+
+For more reliable results, collect profiles over a representative workload and long enough to obtain useful samples.
+
+### Understanding Sample Percentages
+
+Suppose a profile contains 10 seconds of CPU samples.
+
+| Function | Sampled CPU time | Percentage |
+|---|---:|---:|
+| `calculateHash` | 5 seconds | 50% |
+| `sortRecords` | 2 seconds | 20% |
+| `parseInput` | 1 second | 10% |
+| Other functions | 2 seconds | 20% |
+
+This suggests that `calculateHash` is the largest CPU consumer in the measured workload.
+
+These percentages describe sampled CPU time. They are not necessarily percentages of wall-clock time or total machine CPU usage.
+
+---
+
+## 3. Profiling with runtime/pprof
+
+The `runtime/pprof` package lets you start and stop CPU profiling directly from your Go program.
+
+The main function is:
+
+```go
+pprof.StartCPUProfile(file)
+```
+
+It starts collecting CPU samples and writes them to the supplied file.
+
+To stop profiling, call:
+
+```go
+pprof.StopCPUProfile()
+```
+
+Always stop profiling after the workload finishes. Otherwise, the profile might not be properly finalized.
+
+### Basic Workflow
+
+The usual workflow is:
+
+1. Create a file for the CPU profile.
+2. Start CPU profiling.
+3. Execute the workload you want to measure.
+4. Stop CPU profiling.
+5. Open the generated profile with `go tool pprof`.
+
+The following example demonstrates this process.
+
+### Example: Direct CPU Profiling
+
+File: `main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+"fmt"
+"os"
+"runtime/pprof"
+)
+
+func calculate() {
+var result uint64
+
+for i := uint64(0); i < 500_000_000; i++ {
+result += i * i
+}
+
+fmt.Println("Result:", result)
+}
 
 func main() {
-	fmt.Println("Hello from CPU Profiling")
+file, err := os.Create("cpu.prof")
+if err != nil {
+panic(err)
+}
+
+if err := pprof.StartCPUProfile(file); err != nil {
+file.Close()
+panic(err)
+}
+
+calculate()
+
+pprof.StopCPUProfile()
+
+if err := file.Close(); err != nil {
+panic(err)
+}
+
+fmt.Println("CPU profile saved to cpu.prof")
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying cpu profiling to a small project.
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Result: ...
+CPU profile saved to cpu.prof
+```
+
+The exact result is a large integer and is omitted here.
+
+The program creates a CPU profile named `cpu.prof`.
+
+Inspect it:
+
+```bash
+go tool pprof cpu.prof
+```
+
+The profile contains information about the sampled execution of `calculate`.
+
+### Important Considerations
+
+CPU profiling should focus on the workload you want to understand.
+
+If you start profiling before application initialization, the profile may include startup work that is unrelated to your performance problem.
+
+Similarly, if you stop profiling before the expensive operation begins, the profile will not help identify that operation.
+
+Place the profiling boundaries around the relevant workload.
+
+---
+
+## 4. Profiling Go Tests with go test
+
+You do not always need to modify your application to generate a CPU profile.
+
+Go's testing tools can collect profiles while running benchmarks or tests.
+
+Use:
+
+```bash
+go test -cpuprofile=cpu.prof
+```
+
+This runs the package tests and writes a CPU profile.
+
+For performance investigations, benchmarks are often more useful because they repeatedly execute a specific operation.
+
+### Example: Benchmark a Hot Function
+
+File: `cpu_test.go`
+
+```go
+package main
+
+import "testing"
+
+func calculateHash(input string) uint64 {
+var hash uint64 = 5381
+
+for i := 0; i < len(input); i++ {
+hash = hash*33 + uint64(input[i])
+}
+
+return hash
+}
+
+func BenchmarkCalculateHash(b *testing.B) {
+input := "go-performance-profiling-example"
+
+b.ResetTimer()
+
+for i := 0; i < b.N; i++ {
+calculateHash(input)
+}
+}
+```
+
+Run the benchmark with CPU profiling:
+
+```bash
+go test -bench=BenchmarkCalculateHash -cpuprofile=cpu.prof
+```
+
+Expected output will look similar to:
+
+```text
+goos: linux
+goarch: amd64
+pkg: example
+cpu: AMD Ryzen
+BenchmarkCalculateHash-8 ...
+PASS
+ok example
+```
+
+The exact benchmark time and iteration count depend on your machine.
+
+Open the profile:
+
+```bash
+go tool pprof cpu.prof
+```
+
+### Profile Only a Specific Benchmark
+
+If your package contains several benchmarks, select the one you want to investigate:
+
+```bash
+go test -bench=BenchmarkCalculateHash -run='^$' -cpuprofile=cpu.prof
+```
+
+The `-run='^$'` option prevents ordinary tests from running.
+
+You can also combine profiling with benchmark timing output:
+
+```bash
+go test -bench=BenchmarkCalculateHash -benchmem -cpuprofile=cpu.prof
+```
+
+This provides benchmark timing and allocation information alongside the CPU profile.
+
+Remember that benchmark profiles describe the benchmark workload. They do not automatically represent the behavior of your production application.
+
+---
+
+## 5. Opening a CPU Profile with go tool pprof
+
+Go includes a command-line profile analyzer:
+
+```bash
+go tool pprof cpu.prof
+```
+
+This opens an interactive terminal where you can inspect the collected samples.
+
+The most useful commands include:
+
+- `top`
+- `top10`
+- `list`
+- `web`
+- `help`
+- `quit`
+
+You can also run commands directly without entering interactive mode.
+
+### Understanding top
+
+Run:
+
+```bash
+go tool pprof -top cpu.prof
+```
+
+The command displays the functions consuming the most sampled CPU time.
+
+Example:
+
+```text
+File: example.test
+Type: cpu
+Time: ...
+Duration: ...
+Showing nodes accounting for ...
+flat flat% sum% cum cum%
+4.20s 42.00% 42.00% 8.50s 85.00% main.processRecords
+2.10s 21.00% 63.00% 2.10s 21.00% main.calculateHash
+1.50s 15.00% 78.00% 1.50s 15.00% main.sortRecords
+1.00s 10.00% 88.00% 1.00s 10.00% runtime.memmove
+```
+
+These values are illustrative. Your actual results will differ.
+
+Two columns are especially important:
+
+**Flat**
+
+CPU time spent directly inside a function, excluding time spent in its child functions.
+
+**Cumulative (cum)**
+
+CPU time spent inside the function and all functions it calls.
+
+For example, `processRecords` might have high cumulative time because it calls `calculateHash` many times.
+
+That does not mean all the CPU time is spent directly inside `processRecords`.
+
+### Flat vs Cumulative Example
+
+Consider this call hierarchy:
+
+```text
+processRecords
+├── calculateHash
+└── sortRecords
+```
+
+Suppose the sampled CPU time is:
+
+- `processRecords`: 1 second of direct work.
+- `calculateHash`: 4 seconds.
+- `sortRecords`: 2 seconds.
+
+The profile may show:
+
+| Function | Flat time | Cumulative time |
+|---|---:|---:|
+| `processRecords` | 1 second | 7 seconds |
+| `calculateHash` | 4 seconds | 4 seconds |
+| `sortRecords` | 2 seconds | 2 seconds |
+
+A high cumulative value tells you that a function is part of an expensive execution path.
+
+A high flat value tells you that the function itself consumes substantial CPU time.
+
+### Filter the Top Results
+
+Show the top ten functions:
+
+```bash
+go tool pprof -top -nodecount=10 cpu.prof
+```
+
+Show only a percentage of the total profile:
+
+```bash
+go tool pprof -top -nodefraction=0.01 cpu.prof
+```
+
+This example hides nodes whose flat contribution is below the configured fraction.
+
+Use these options when a profile contains many functions and you want to focus on the most significant results.
+
+---
+
+## 6. Inspecting Source Code with list
+
+The `list` command connects profile information to source code.
+
+For example:
+
+```bash
+go tool pprof cpu.prof
+```
+
+Inside the interactive prompt:
+
+```text
+(pprof) list calculateHash
+```
+
+This displays the source lines belonging to `calculateHash`, together with their sampled CPU costs.
+
+You can also execute it directly:
+
+```bash
+go tool pprof -list=calculateHash cpu.prof
+```
+
+Example:
+
+```text
+Total: 10s
+
+ROUTINE ======================== main.calculateHash
+2s 5s (flat, cum) 50.00%
+. . 10: func calculateHash(input string) uint64 {
+. . 11: var hash uint64 = 5381
+1s 1s 12: for i := 0; i < len(input); i++ {
+1s 4s 13: hash = hash*33 + uint64(input[i])
+. . 14: }
+. . 15: return hash
+```
+
+This output is illustrative.
+
+The annotations help you identify where the CPU samples are concentrated.
+
+For example, if the loop receives most of the samples, you can investigate whether its algorithm or repeated operations can be improved.
+
+### When list Is Useful
+
+Use `list` when:
+
+- You have identified an expensive function using `top`.
+- You want to inspect the implementation.
+- You need to locate an expensive loop or operation.
+- You want to compare the cost of different source-code sections.
+
+Do not assume that a line with no samples is free. Sampling can miss short operations.
+
+---
+
+## 7. Visualizing Profiles with web
+
+A CPU profile is easier to understand when you can see its call relationships.
+
+The `web` command generates a graph showing how functions call one another and where CPU time is concentrated.
+
+Run:
+
+```bash
+go tool pprof -http=:8080 cpu.prof
+```
+
+Go starts a local profile viewer.
+
+Open:
+
+```text
+http://localhost:8080
+```
+
+The viewer provides several useful visualizations, depending on the available rendering tools.
+
+### Installing Graphviz
+
+The graph visualization may require Graphviz.
+
+On Ubuntu or Debian:
+
+```bash
+sudo apt update
+sudo apt install graphviz
+```
+
+Check the installation:
+
+```bash
+dot -V
+```
+
+Expected output:
+
+```text
+dot - graphviz version ...
+```
+
+Then run:
+
+```bash
+go tool pprof -http=:8080 cpu.prof
+```
+
+### Understanding the Call Graph
+
+A call graph represents relationships between functions.
+
+For example:
+
+```text
+main
+|
+v
+processRecords
+|
++----------+
+| |
+v v
+calculateHash sortRecords
+```
+
+A function's cost may be represented through graph labels and visual emphasis.
+
+A large or strongly highlighted node can indicate a significant CPU consumer. Edges show how execution flows between functions.
+
+Use the graph to understand not only which function is expensive, but also how the application reaches it.
+
+---
+
+## 8. Understanding Flame Graphs
+
+A flame graph is a visualization of sampled call stacks.
+
+It displays functions as horizontal rectangles arranged in stacked layers.
+
+Each rectangle represents a function. Its width corresponds to the amount of sampled CPU time associated with that function and its descendants.
+
+The vertical position represents the call hierarchy.
+
+For example:
+
+```text
++--------------------------------------------------+
+| main |
++--------------------------------------------------+
+| processRecords |
++----------------------------+---------------------+
+| calculateHash | sortRecords |
++----------------------------+---------------------+
+| hash loop | |
++----------------------------+---------------------+
+```
+
+This is a simplified illustration, not an actual generated flame graph.
+
+### Reading a Flame Graph
+
+Follow these principles:
+
+**Wide rectangles**
+
+A wide rectangle indicates that a function accounts for a substantial portion of the sampled call stacks.
+
+**Narrow rectangles**
+
+A narrow rectangle indicates a smaller contribution.
+
+**Stacked rectangles**
+
+A function above another function represents a deeper call in the execution path.
+
+**Wide child functions**
+
+A wide child may reveal that most of a parent's cumulative CPU cost comes from a particular operation.
+
+### What Should You Look For?
+
+When inspecting a flame graph:
+
+1. Find the widest areas.
+2. Identify the functions responsible for those areas.
+3. Follow the call hierarchy.
+4. Determine whether the cost comes from the function itself or its children.
+5. Inspect the relevant source code.
+6. Form an optimization hypothesis.
+7. Benchmark the change and collect another profile.
+
+A flame graph is not a list of slow functions ordered by execution time. It is a visual representation of sampled stack data.
+
+### Flame Graphs and pprof
+
+The HTTP profile viewer provides visual profile views, including a flame graph when supported by the installed Go version.
+
+You can start it with:
+
+```bash
+go tool pprof -http=:8080 cpu.prof
+```
+
+Select the flame graph view in the browser.
+
+No separate flame-graph package is required for the standard pprof viewer.
+
+---
+
+## 9. CPU Profiling with net/http/pprof
+
+For long-running applications, collecting a profile from a running process can be more useful than profiling a short command-line program.
+
+Go provides the `net/http/pprof` package for exposing profiling endpoints through an HTTP server.
+
+Import it for its registration side effects:
+
+```go
+import _ "net/http/pprof"
+```
+
+The package registers endpoints on the default HTTP mux.
+
+Important endpoints include:
+
+| Endpoint | Purpose |
+|---|---|
+| `/debug/pprof/` | Profile index |
+| `/debug/pprof/profile` | CPU profile |
+| `/debug/pprof/heap` | Heap profile |
+| `/debug/pprof/goroutine` | Goroutine profile |
+| `/debug/pprof/allocs` | Allocation profile |
+| `/debug/pprof/block` | Blocking profile |
+| `/debug/pprof/mutex` | Mutex contention profile |
+
+The CPU profile endpoint accepts a duration parameter.
+
+For example:
+
+```text
+/debug/pprof/profile?seconds=30
+```
+
+This requests a 30-second CPU profile.
+
+### Example: HTTP Profiling Server
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"log"
+"math"
+"net/http"
+_ "net/http/pprof"
+)
+
+func expensiveCalculation() {
+var result float64
+
+for i := 1; i < 5_000_000; i++ {
+result += math.Sqrt(float64(i))
+}
+
+if result < 0 {
+fmt.Println(result)
+}
+}
+
+func workHandler(w http.ResponseWriter, r *http.Request) {
+expensiveCalculation()
+
+fmt.Fprintln(w, "Work completed")
+}
+
+func main() {
+http.HandleFunc("/work", workHandler)
+
+log.Println("Application listening on :8080")
+
+log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+In another terminal, generate some workload:
+
+```bash
+for i in $(seq 1 10); do
+curl -s http://localhost:8080/work > /dev/null
+done
+```
+
+Collect a CPU profile:
+
+```bash
+go tool pprof http://localhost:8080/debug/pprof/profile?seconds=30
+```
+
+The command waits while the server collects the requested profile, then opens the profile for inspection.
+
+Run:
+
+```text
+(pprof) top
+```
+
+You can also save the profile:
+
+```bash
+go tool pprof -output=server-cpu.prof \
+http://localhost:8080/debug/pprof/profile?seconds=30
+```
+
+Then inspect it:
+
+```bash
+go tool pprof -top server-cpu.prof
+```
+
+### Important Security Warning
+
+The pprof endpoints expose sensitive information about your application.
+
+They can reveal:
+
+- Function names and source locations.
+- Memory and allocation information.
+- Goroutine activity.
+- Runtime behavior.
+- CPU usage patterns.
+
+Do not expose profiling endpoints publicly without appropriate access controls.
+
+A common production approach is to serve pprof on a separate localhost-only or private management listener.
+
+For example, create a dedicated mux:
+
+```go
+package main
+
+import (
+"log"
+"net/http"
+"net/http/pprof"
+)
+
+func main() {
+mux := http.NewServeMux()
+
+mux.HandleFunc("/debug/pprof/", pprof.Index)
+mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+
+log.Fatal(http.ListenAndServe("127.0.0.1:6060", mux))
+}
+```
+
+This exposes the profiling listener only on the local machine.
+
+If remote access is necessary, use a properly secured private network or authenticated management layer.
+
+---
+
+## 10. A Complete Example: Find and Interpret a Hot Function
+
+Now combine the main concepts into one practical profiling exercise.
+
+Suppose an application processes a large number of records. Each record is passed through a function that performs unnecessary repeated work.
+
+The application is functional, but its processing performance is poor.
+
+Instead of guessing, we will:
+
+1. Build a small application.
+2. Generate a CPU profile.
+3. Inspect the top CPU consumers.
+4. Locate the expensive source code.
+5. Interpret the results.
+6. Consider an optimization.
+
+### Project Structure
+
+```text
+cpu-profiling/
+├── go.mod
+└── main.go
+```
+
+File: `go.mod`
+
+```go
+module cpu-profiling
+
+go 1.22
+```
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"os"
+"runtime/pprof"
+"strings"
+)
+
+func calculateHash(input string) uint64 {
+var hash uint64 = 5381
+
+for i := 0; i < len(input); i++ {
+hash = hash*33 + uint64(input[i])
+}
+
+return hash
+}
+
+func processRecords(records []string) uint64 {
+var total uint64
+
+for _, record := range records {
+normalized := strings.ToLower(record)
+
+for i := 0; i < 20; i++ {
+total += calculateHash(normalized)
+}
+}
+
+return total
+}
+
+func generateRecords(count int) []string {
+records := make([]string, count)
+
+for i := range records {
+records[i] = fmt.Sprintf(
+"Customer-Record-%d",
+i,
+)
+}
+
+return records
+}
+
+func main() {
+records := generateRecords(100_000)
+
+file, err := os.Create("cpu.prof")
+if err != nil {
+panic(err)
+}
+
+if err := pprof.StartCPUProfile(file); err != nil {
+file.Close()
+panic(err)
+}
+
+result := processRecords(records)
+
+pprof.StopCPUProfile()
+
+if err := file.Close(); err != nil {
+panic(err)
+}
+
+fmt.Println("Result:", result)
+fmt.Println("Profile saved: cpu.prof")
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Result: ...
+Profile saved: cpu.prof
+```
+
+The exact result depends on the input and program execution.
+
+### Step 1: Inspect the Profile
+
+Run:
+
+```bash
+go tool pprof -top cpu.prof
+```
+
+Your output should contain functions related to:
+
+- `processRecords`
+- `calculateHash`
+- `strings.ToLower`
+- Runtime operations
+
+The exact percentages depend on your processor, Go version, and execution environment.
+
+### Step 2: Find the Hot Function
+
+Suppose your profile shows that `calculateHash` has a high flat CPU percentage.
+
+This indicates that the function itself consumes a significant amount of sampled CPU time.
+
+The repeated loop in `processRecords` calls it 20 times for every record.
+
+For 100,000 records, that means 2 million calls.
+
+The number of calls alone does not prove that the function is inefficient. However, the profile confirms that the repeated calculation contributes substantially to CPU usage.
+
+### Step 3: Inspect the Source
+
+Run:
+
+```bash
+go tool pprof -list=calculateHash cpu.prof
+```
+
+Look for the loop that processes every character.
+
+If most samples appear around the loop, the function's internal work is a reasonable optimization target.
+
+Also inspect `processRecords` to understand why the function is called so frequently.
+
+### Step 4: Form an Optimization Hypothesis
+
+The application calculates the same hash 20 times for every record.
+
+If all 20 calculations use the same input, the results are identical.
+
+Instead of calculating the hash repeatedly, calculate it once and reuse the result.
+
+This is a meaningful optimization because it removes unnecessary work without changing the intended result.
+
+### Step 5: Optimize the Function's Caller
+
+Replace `processRecords` with:
+
+```go
+func processRecords(records []string) uint64 {
+var total uint64
+
+for _, record := range records {
+normalized := strings.ToLower(record)
+hash := calculateHash(normalized)
+
+for i := 0; i < 20; i++ {
+total += hash
+}
+}
+
+return total
+}
+```
+
+The hash is now calculated once per record instead of 20 times.
+
+The output remains logically equivalent because each repeated calculation previously returned the same value.
+
+### Step 6: Profile Again
+
+Run:
+
+```bash
+go run .
+```
+
+A new `cpu.prof` file is generated.
+
+Inspect it again:
+
+```bash
+go tool pprof -top cpu.prof
+```
+
+You should generally see a substantial reduction in the CPU contribution from `calculateHash`.
+
+However, the relative percentages of other functions may increase because the total amount of sampled CPU work has changed.
+
+That does not necessarily mean those functions became slower.
+
+Compare actual benchmark results or total CPU samples, not just percentages.
+
+### Step 7: Benchmark the Improvement
+
+Profiling identifies where CPU time is spent. Benchmarking helps measure the performance difference.
+
+Add the following benchmark.
+
+File: `main_test.go`
+
+```go
+package main
+
+import "testing"
+
+func BenchmarkProcessRecords(b *testing.B) {
+records := generateRecords(10_000)
+
+b.ResetTimer()
+
+for i := 0; i < b.N; i++ {
+processRecords(records)
+}
+}
+```
+
+Run:
+
+```bash
+go test -bench=BenchmarkProcessRecords -benchmem
+```
+
+Expected output:
+
+```text
+BenchmarkProcessRecords-8 ...
+PASS
+ok cpu-profiling
+```
+
+The exact duration, iteration count, and allocation numbers depend on your environment.
+
+The important point is to compare the original and optimized versions under the same conditions.
+
+For a reliable comparison, use Go benchmark tooling such as `benchstat` as an external tool, or save separate benchmark results before and after the change.
+
+### What Did We Learn?
+
+This exercise demonstrates an important distinction:
+
+- Profiling identified where CPU time was spent.
+- Source inspection explained why the function was expensive.
+- Code analysis revealed unnecessary repeated work.
+- Optimization removed the repeated calculation.
+- Benchmarking measured the performance difference.
+
+The best optimization was not necessarily a complicated algorithm. It was removing work that did not need to happen.
+
+---
+
+## 11. Profile-Guided Optimization (PGO)
+
+Profile-guided optimization is a compiler optimization technique that uses real application profiling information to make better optimization decisions.
+
+Go supports PGO through CPU profile files.
+
+Instead of relying only on general compiler assumptions, the compiler can use representative profile data to understand which code paths are important.
+
+For example, a production application may spend most of its CPU time processing a small group of frequently executed functions.
+
+A representative profile can help the compiler optimize those hot paths.
+
+### How PGO Works
+
+A simplified workflow looks like this:
+
+1. Run the application with a representative workload.
+2. Collect a CPU profile.
+3. Save the profile in the project.
+4. Build the application using the profile.
+5. Benchmark the resulting binary.
+6. Compare it against a build without PGO.
+
+Go supports PGO through the `-pgo` compiler build option.
+
+For example:
+
+```bash
+go build -pgo=cpu.prof -o app
+```
+
+This builds the application using the supplied CPU profile.
+
+To disable PGO explicitly:
+
+```bash
+go build -pgo=off -o app-no-pgo
+```
+
+The profile must be suitable for the package being optimized and should represent realistic application behavior.
+
+### Why PGO Matters
+
+PGO can help the compiler make better decisions about frequently executed code.
+
+However, it is not a replacement for application-level optimization.
+
+It cannot automatically fix:
+
+- An inefficient algorithm.
+- Unnecessary database queries.
+- Excessive network requests.
+- Poor data structures.
+- Repeated calculations that should be removed.
+
+A sensible optimization order is:
+
+1. Identify the bottleneck.
+2. Improve inefficient application logic.
+3. Benchmark the improvement.
+4. Consider PGO when additional performance improvements are worthwhile.
+
+Do not assume that enabling PGO will always make an application faster. Measure the result with representative workloads.
+
+---
+
+## 12. CPU Profiling Best Practices
+
+A useful profile depends on how you collect and interpret it.
+
+Follow these practices when profiling real applications.
+
+### Profile Representative Workloads
+
+The profile should reflect the operations your application actually performs.
+
+If an API normally processes thousands of requests, profiling only a single lightweight request may produce misleading results.
+
+Include realistic request patterns, input sizes, and concurrency levels.
+
+### Collect Enough Samples
+
+Very short profiling sessions may produce unstable results.
+
+A longer profile usually provides more samples and a clearer picture of expensive functions.
+
+However, longer collection is not automatically better. The workload should remain representative throughout the collection period.
+
+### Avoid Profiling During Unrelated Work
+
+If you include application startup, test setup, or unrelated background jobs, they may dominate the profile.
+
+Collect the profile during the operation you want to investigate.
+
+### Compare Before and After
+
+Never assume an optimization worked just because the code looks better.
+
+Collect a profile before the change and another after it.
+
+Then compare:
+
+- Total CPU time.
+- Hot functions.
+- Flat and cumulative costs.
+- Benchmark execution time.
+- CPU usage under realistic load.
+
+### Remember Profiling Overhead
+
+Profiling introduces some overhead.
+
+The overhead is usually manageable, but it can affect measurements, especially in very short or highly sensitive workloads.
+
+Use profiling to understand bottlenecks, then use consistent benchmarks to evaluate improvements.
+
+### Understand CPU vs Other Bottlenecks
+
+CPU profiling is not the right tool for every performance problem.
+
+For example:
+
+- High database waiting time may require database profiling.
+- Network delays may require tracing.
+- Excessive memory allocation may require allocation profiling.
+- Goroutine blocking may require block profiling.
+- Lock contention may require mutex profiling.
+
+Choose the measurement tool that matches the suspected bottleneck.
+
+---
+
+## 13. Common Mistakes
+
+### 1. Optimizing Without a Profile
+
+Developers sometimes optimize code because it looks complicated.
+
+The actual bottleneck may exist somewhere else.
+
+**Better approach:** Collect a CPU profile and identify expensive functions before changing code.
+
+### 2. Confusing Flat and Cumulative CPU Time
+
+A function with high cumulative CPU time may spend most of its time inside child functions.
+
+Optimizing the parent function without inspecting its children may not improve performance.
+
+**Better approach:** Compare flat and cumulative values, then inspect the relevant call hierarchy.
+
+### 3. Collecting a Profile for Too Little Time
+
+A very short profile may contain too few samples.
+
+The results may not accurately represent the workload.
+
+**Better approach:** Collect enough samples under a stable, representative workload.
+
+### 4. Profiling an Unrealistic Workload
+
+A profile collected during startup or with tiny test inputs may not represent production behavior.
+
+**Better approach:** Reproduce realistic application usage, input sizes, and concurrency.
+
+### 5. Forgetting StopCPUProfile
+
+If you start CPU profiling but fail to stop it, the profile may not be finalized correctly.
+
+**Better approach:** Always call `pprof.StopCPUProfile()` after the workload and before closing the profile file.
+
+### 6. Exposing pprof Publicly
+
+The pprof endpoints can reveal sensitive runtime and application information.
+
+**Better approach:** Restrict profiling endpoints to localhost or a properly secured private management interface.
+
+### 7. Assuming a Wide Flame Graph Block Is Automatically the Root Cause
+
+A wide function may have expensive children.
+
+Its own implementation may not be responsible for most of the cost.
+
+**Better approach:** Follow the stack hierarchy and inspect both the function and its descendants.
+
+### 8. Optimizing Only for CPU Percentage
+
+A function's percentage can rise after another function becomes faster, even if its own absolute CPU usage remains unchanged.
+
+**Better approach:** Compare total samples, actual CPU time, and benchmark results alongside percentages.
+
+### 9. Treating PGO as a Replacement for Good Code
+
+PGO cannot automatically repair inefficient algorithms or unnecessary work.
+
+**Better approach:** Fix application-level bottlenecks first, then evaluate PGO.
+
+---
+
+## 14. Practice Exercises
+
+### Exercise 1: Profile a CPU-Heavy Function
+
+Create a Go program containing a function that performs a large number of arithmetic operations.
+
+Requirements:
+
+- Start CPU profiling using `runtime/pprof`.
+- Execute the expensive function.
+- Stop profiling.
+- Save the profile as `cpu.prof`.
+- Inspect the profile using `go tool pprof -top`.
+
+Questions:
+
+1. Which function consumes the most CPU?
+2. What does its flat percentage mean?
+3. Why might the profile show different percentages on another machine?
+
+### Exercise 2: Profile a Benchmark
+
+Create a benchmark for a function that processes strings.
+
+Requirements:
+
+- Use the standard `testing` package.
+- Run the benchmark with `-cpuprofile`.
+- Open the profile with `go tool pprof`.
+- Use `list` to inspect the source code.
+- Identify at least one expensive operation.
+
+Questions:
+
+1. Why can benchmark profiling be more controlled than profiling an entire running application?
+2. What is the difference between benchmark execution time and sampled CPU time?
+3. Why should you benchmark again after optimizing?
+
+### Exercise 3: Enable HTTP Profiling
+
+Create a small HTTP server that performs a CPU-heavy operation.
+
+Requirements:
+
+- Register the pprof handlers.
+- Run the application on a local port.
+- Generate requests to the expensive endpoint.
+- Collect a 20-second CPU profile.
+- Inspect it using `top` and `list`.
+- Restrict the profiling listener to localhost.
+
+Questions:
+
+1. Which endpoint collects a CPU profile?
+2. Why should pprof endpoints not be publicly accessible?
+3. When would HTTP profiling be more useful than profiling a short command-line program?
+
+### Solutions
+
+#### Solution 1: Profile a CPU-Heavy Function
+
+The essential profiling workflow is:
+
+```go
+file, err := os.Create("cpu.prof")
+if err != nil {
+panic(err)
+}
+
+if err := pprof.StartCPUProfile(file); err != nil {
+file.Close()
+panic(err)
+}
+
+expensiveFunction()
+
+pprof.StopCPUProfile()
+
+if err := file.Close(); err != nil {
+panic(err)
+}
+```
+
+Inspect the result:
+
+```bash
+go tool pprof -top cpu.prof
+```
+
+The function performing the repeated calculations should receive CPU samples if it runs long enough.
+
+Flat percentage represents the function's direct share of sampled CPU time. Different processors, Go versions, workloads, and sampling variation can produce different results.
+
+#### Solution 2: Profile a Benchmark
+
+Example command:
+
+```bash
+go test -bench=BenchmarkProcessStrings \
+-run='^$' \
+-cpuprofile=cpu.prof
+```
+
+Inspect the profile:
+
+```bash
+go tool pprof -top cpu.prof
+```
+
+Inspect the function:
+
+```bash
+go tool pprof -list=processStrings cpu.prof
+```
+
+A benchmark provides a repeatable workload focused on a particular operation.
+
+Benchmark execution time measures elapsed time for the benchmark operation, while CPU profiling reports sampled processor time across execution stacks.
+
+After optimizing, benchmark again to verify that the change improves performance rather than simply changing the code.
+
+#### Solution 3: Enable HTTP Profiling
+
+Register pprof on a dedicated local server:
+
+```go
+mux := http.NewServeMux()
+
+mux.HandleFunc("/debug/pprof/", pprof.Index)
+mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+
+log.Fatal(http.ListenAndServe("127.0.0.1:6060", mux))
+```
+
+Collect a 20-second profile:
+
+```bash
+go tool pprof -output=cpu.prof \
+http://localhost:6060/debug/pprof/profile?seconds=20
+```
+
+Inspect the profile:
+
+```bash
+go tool pprof -top cpu.prof
+```
+
+Inspect a function:
+
+```bash
+go tool pprof -list=expensiveFunction cpu.prof
+```
+
+The CPU profile endpoint is `/debug/pprof/profile`.
+
+Profiling endpoints should remain private because they expose internal application information.
+
+HTTP profiling is particularly useful for long-running services where you need to inspect real application behavior without stopping the process.
+
+---
+
+## Summary
+
+- CPU profiling measures where a Go application spends its processor time.
+- Go uses sampling to collect execution stack information without recording every instruction.
+- The `runtime/pprof` package provides `StartCPUProfile` and `StopCPUProfile` for collecting profiles directly from code.
+- The `go test -cpuprofile` option collects CPU profiles while running tests or benchmarks.
+- The `net/http/pprof` package exposes profiling endpoints for inspecting running applications.
+- `go tool pprof -top` identifies functions with high sampled CPU costs.
+- The `list` command connects profile data to source code.
+- The `web` command opens a visual profile viewer when the required rendering tools are available.
+- Flame graphs help visualize expensive functions and their call relationships.
+- Flat CPU time measures work directly inside a function, while cumulative CPU time includes its child functions.
+- Profile-guided optimization uses representative profile data to help the Go compiler optimize frequently executed code.
+- Always collect representative profiles, investigate the actual bottleneck, optimize carefully, and benchmark again.
+- Keep pprof endpoints private or properly secured because profiling data can expose sensitive application information.

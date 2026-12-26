@@ -1,36 +1,1664 @@
 ---
 title: "Performance Optimization"
-description: "Learn about performance optimization in Go."
 order: 12
 section: "Go - Performance & Internals"
-slug: "performance-optimization"
+description: "Learn a practical workflow for identifying bottlenecks and improving Go application performance through better algorithms, memory management, concurrency, and measurement."
 ---
 
-## Overview
+Imagine you are delivering packages across a city. You notice that deliveries are taking too long, so you consider buying faster vehicles, hiring more drivers, or changing the routes. But if the real problem is that every driver takes a long, unnecessary route, buying faster vehicles will not solve the main issue.
 
-Performance Optimization fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Software performance works the same way. A slow Go application might need a better algorithm, fewer memory allocations, improved database access, or more efficient concurrency. The important skill is identifying the actual bottleneck before changing code.
 
-## Key Concepts
+Performance optimization is not about making every line shorter or more complicated. It is about improving measurable performance while preserving correctness, readability, and reliability.
 
-- Understand the core idea behind performance optimization.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is Performance Optimization?
+
+Performance optimization is the process of improving how efficiently an application uses resources such as CPU time, memory, network bandwidth, and storage.
+
+In Go, optimization often involves:
+
+- Reducing unnecessary CPU work.
+- Choosing efficient algorithms and data structures.
+- Reducing memory allocations.
+- Improving string and byte processing.
+- Optimizing JSON encoding and decoding.
+- Tuning concurrent workloads.
+- Using caching where it provides measurable benefits.
+- Reducing unnecessary network and database operations.
+
+### Important Performance Metrics
+
+Before optimizing an application, understand what you want to improve.
+
+| Metric | Meaning |
+|---|---|
+| Latency | Time required to complete an operation. |
+| Throughput | Number of operations completed per unit of time. |
+| CPU usage | Amount of processing capacity consumed. |
+| Memory usage | Amount of memory occupied by the application. |
+| Allocations | Number and size of memory allocations. |
+| Garbage collection | Work performed to reclaim unused memory. |
+| Contention | Time spent waiting for shared resources. |
+
+These metrics are related, but improving one does not always improve the others.
+
+For example, adding more goroutines might increase throughput while also increasing memory usage and contention.
+
+### Performance Is Workload-Dependent
+
+An optimization that helps one application may hurt another.
+
+A map can improve lookup performance, but it also requires memory. Caching can reduce repeated computation, but maintaining a cache introduces complexity and synchronization.
+
+Always evaluate optimizations using workloads that resemble real application behavior.
+
+---
+
+## 2. The Practical Optimization Workflow
+
+A reliable optimization process follows a repeatable sequence:
+
+1. Measure the current performance.
+2. Profile the application.
+3. Identify a likely bottleneck.
+4. Form a specific hypothesis.
+5. Make one focused change.
+6. Verify correctness.
+7. Benchmark again.
+8. Compare the results.
+
+This approach prevents random changes and makes it easier to understand which modification caused an improvement.
+
+### Step 1: Measure
+
+Establish a baseline before changing code.
+
+For a Go package, create benchmarks using the `testing` package.
+
+```bash
+go test -bench=. -benchmem -count=5
+```
+
+Record the results so you can compare them with later measurements.
+
+### Step 2: Profile
+
+A benchmark tells you how fast an operation is. A profile helps explain where the application spends its resources.
+
+For CPU profiling:
+
+```bash
+go test -bench=. -cpuprofile=cpu.out
+go tool pprof cpu.out
+```
+
+For memory profiling:
+
+```bash
+go test -bench=. -memprofile=memory.out
+go tool pprof memory.out
+```
+
+Inside pprof, use:
+
+```text
+top
+```
+
+This helps identify functions responsible for significant CPU time or memory allocation.
+
+### Step 3: Hypothesize
+
+Do not change code simply because something looks inefficient.
+
+Write a specific hypothesis, such as:
+
+- Repeated linear searches are causing unnecessary CPU work.
+- A function allocates a new slice on every request.
+- JSON decoding is repeated for identical data.
+- Too many goroutines are competing for a shared lock.
+
+A useful hypothesis predicts what should improve and why.
+
+### Step 4: Change
+
+Make one focused change at a time.
+
+Avoid combining algorithm changes, caching, concurrency changes, and memory optimizations in one experiment. If several things change together, it becomes difficult to identify which change produced the result.
+
+### Step 5: Verify
+
+Run correctness tests and repeat the same benchmarks.
+
+```bash
+go test ./...
+go test -bench=. -benchmem -count=5
+```
+
+Compare the new measurements with the baseline.
+
+An optimization is successful only when it improves the relevant metric without introducing correctness or reliability problems.
+
+---
+
+## 3. Optimize Algorithms First
+
+One of the most effective ways to improve performance is to choose a better algorithm.
+
+A faster algorithm can produce a much larger improvement than low-level code changes.
+
+### Understanding Time Complexity
+
+Time complexity describes how the amount of work grows as input size increases.
+
+Common complexities include:
+
+| Complexity | Meaning | Example |
+|---|---|---|
+| O(1) | Constant time | Map lookup on average. |
+| O(log n) | Logarithmic | Binary search. |
+| O(n) | Linear | Scanning a slice. |
+| O(n log n) | Linearithmic | Efficient comparison sorting. |
+| O(n²) | Quadratic | Comparing every pair. |
+
+These describe growth rates, not exact execution times.
+
+A simple O(n) operation can still be slower than an O(n²) operation for very small inputs because constant factors and implementation details matter.
+
+### Example: Avoid Repeated Linear Searches
+
+Imagine checking whether every value in one slice exists in another slice.
+
+A straightforward implementation might search the second slice for every element in the first.
+
+**File: `main.go`**
 
 ```go
 package main
 
 import "fmt"
 
+func contains(values []int, target int) bool {
+for _, value := range values {
+if value == target {
+return true
+}
+}
+
+return false
+}
+
+func commonValues(a, b []int) []int {
+var result []int
+
+for _, value := range a {
+if contains(b, value) {
+result = append(result, value)
+}
+}
+
+return result
+}
+
 func main() {
-	fmt.Println("Hello from Performance Optimization")
+a := []int{10, 20, 30, 40}
+b := []int{20, 40, 50}
+
+fmt.Println(commonValues(a, b))
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying performance optimization to a small project.
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+[20 40]
+```
+
+If both slices contain thousands of elements, repeatedly scanning the second slice can become expensive.
+
+### Improve the Algorithm with a Map
+
+A map can make membership checks much faster on average.
+
+Replace `commonValues` with:
+
+```go
+func commonValues(a, b []int) []int {
+lookup := make(map[int]struct{}, len(b))
+
+for _, value := range b {
+lookup[value] = struct{}{}
+}
+
+result := make([]int, 0)
+
+for _, value := range a {
+if _, exists := lookup[value]; exists {
+result = append(result, value)
+}
+}
+
+return result
+}
+```
+
+The lookup map is built once, and each value in `a` is checked against it.
+
+The original approach can require O(n × m) work for slices of lengths n and m. The map-based approach takes O(n + m) expected time, with additional memory for the map.
+
+### When an Algorithm Change Helps
+
+Look for:
+
+- Nested loops that repeatedly search the same data.
+- Repeated sorting of unchanged data.
+- Recalculating values that could be reused.
+- Unnecessary full-slice scans.
+- Data structures that do not match the access pattern.
+
+Algorithmic improvements should usually come before micro-optimizations.
+
+---
+
+## 4. Reduce Memory Allocations
+
+Memory allocation is a common performance concern in Go.
+
+Go manages memory automatically, but allocating many temporary objects can increase garbage collection work and memory pressure.
+
+Reducing unnecessary allocations can improve throughput and reduce latency.
+
+### Reuse Slices When Appropriate
+
+Consider a function that creates a new slice every time it processes a batch.
+
+```go
+func doubleValues(values []int) []int {
+result := make([]int, len(values))
+
+for i, value := range values {
+result[i] = value * 2
+}
+
+return result
+}
+```
+
+This is a reasonable implementation when the caller needs an independent result.
+
+However, if the same buffer can safely be reused, you can avoid repeated allocations.
+
+```go
+func doubleInto(dst, values []int) []int {
+if cap(dst) < len(values) {
+dst = make([]int, len(values))
+} else {
+dst = dst[:len(values)]
+}
+
+for i, value := range values {
+dst[i] = value * 2
+}
+
+return dst
+}
+```
+
+The caller can retain and reuse the returned slice.
+
+**File: `main.go`**
+
+```go
+package main
+
+import "fmt"
+
+func doubleInto(dst, values []int) []int {
+if cap(dst) < len(values) {
+dst = make([]int, len(values))
+} else {
+dst = dst[:len(values)]
+}
+
+for i, value := range values {
+dst[i] = value * 2
+}
+
+return dst
+}
+
+func main() {
+values := []int{1, 2, 3}
+
+buffer := make([]int, 0, 10)
+buffer = doubleInto(buffer, values)
+
+fmt.Println(buffer)
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+[2 4 6]
+```
+
+Buffer reuse is useful when the ownership and lifetime of the data are clear.
+
+Do not reuse a buffer if another part of the application still needs its previous contents.
+
+### Preallocate Slices
+
+If you know approximately how many elements you need, provide an initial capacity.
+
+Without preallocation:
+
+```go
+var values []int
+
+for i := 0; i < 1000; i++ {
+values = append(values, i)
+}
+```
+
+With preallocation:
+
+```go
+values := make([]int, 0, 1000)
+
+for i := 0; i < 1000; i++ {
+values = append(values, i)
+}
+```
+
+The second version can reduce repeated growth and allocation.
+
+### Preallocate Maps
+
+Maps can also benefit from an estimated capacity.
+
+```go
+users := make(map[int]string, 1000)
+```
+
+This gives the runtime an estimate of the number of entries you expect to store.
+
+Capacity hints are not guarantees about exact memory usage, but they can reduce growth overhead.
+
+### Avoid Premature Object Reuse
+
+Reusing memory introduces ownership and lifetime concerns.
+
+A buffer that is reused too early can overwrite data still being used elsewhere. Start with simple code, measure allocation pressure, and introduce reuse only when it provides a meaningful benefit.
+
+---
+
+## 5. String and Bytes Optimization
+
+Go strings are immutable sequences of bytes. The `[]byte` type represents a mutable byte slice.
+
+Understanding the difference helps when processing text, network data, files, and APIs.
+
+### Avoid Repeated String Concatenation
+
+Repeated concatenation can create many intermediate strings.
+
+Consider:
+
+```go
+func buildMessage(count int) string {
+result := ""
+
+for i := 0; i < count; i++ {
+result += "Go"
+}
+
+return result
+}
+```
+
+For repeated construction, `strings.Builder` is often more efficient.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"fmt"
+"strings"
+)
+
+func buildMessage(count int) string {
+var builder strings.Builder
+
+builder.Grow(count * 2)
+
+for i := 0; i < count; i++ {
+builder.WriteString("Go")
+}
+
+return builder.String()
+}
+
+func main() {
+fmt.Println(buildMessage(3))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+GoGoGo
+```
+
+`Grow` requests enough capacity for the expected output, reducing the need for repeated buffer growth.
+
+### Use bytes.Buffer for Mutable Byte Output
+
+When constructing arbitrary byte data, `bytes.Buffer` provides convenient methods.
+
+```go
+package main
+
+import (
+"bytes"
+"fmt"
+)
+
+func main() {
+var buffer bytes.Buffer
+
+buffer.WriteString("Hello")
+buffer.WriteByte(' ')
+buffer.WriteString("Go")
+
+fmt.Println(buffer.String())
+}
+```
+
+Expected output:
+
+```text
+Hello Go
+```
+
+Use `strings.Builder` when constructing strings and `bytes.Buffer` when working with mutable byte-oriented data.
+
+### Avoid Unnecessary Conversions
+
+Converting between strings and byte slices may require allocation and copying.
+
+For example:
+
+```go
+data := []byte("hello")
+text := string(data)
+```
+
+Both forms are useful, but unnecessary conversions inside a frequently executed loop can increase allocation costs.
+
+Keep data in the representation required by the operation.
+
+### Use Byte Operations When Appropriate
+
+If you only need to inspect ASCII-compatible delimiters or process raw bytes, byte operations can avoid unnecessary string manipulation.
+
+For example:
+
+```go
+func countCommas(data []byte) int {
+count := 0
+
+for _, value := range data {
+if value == ',' {
+count++
+}
+}
+
+return count
+}
+```
+
+For Unicode text, remember that a string is UTF-8 encoded and a byte is not necessarily a complete character. Use `unicode/utf8` or rune iteration when character-level processing is required.
+
+---
+
+## 6. JSON Performance Tips
+
+JSON encoding and decoding are common operations in Go backends.
+
+The standard library's `encoding/json` package is convenient and reliable. However, unnecessary conversions, repeated decoding, and unsuitable data structures can add overhead.
+
+### Prefer Structs for Known Data Shapes
+
+When the JSON structure is known, use a struct instead of decoding everything into `map[string]any`.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"encoding/json"
+"fmt"
+)
+
+type User struct {
+ID int `json:"id"`
+Name string `json:"name"`
+Email string `json:"email"`
+}
+
+func main() {
+data := []byte(`{
+"id": 1,
+"name": "Siam",
+"email": "siam@example.com"
+}`)
+
+var user User
+
+if err := json.Unmarshal(data, &user); err != nil {
+panic(err)
+}
+
+fmt.Println(user.Name)
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Siam
+```
+
+Structs provide a clear data model and avoid some of the dynamic type handling associated with generic maps.
+
+### Reuse Encoder and Decoder Carefully
+
+For stream-based JSON processing, use `json.Encoder` and `json.Decoder`.
+
+```go
+encoder := json.NewEncoder(writer)
+err := encoder.Encode(user)
+```
+
+For decoding:
+
+```go
+decoder := json.NewDecoder(reader)
+err := decoder.Decode(&user)
+```
+
+These APIs are useful when working with streams such as HTTP request and response bodies.
+
+### Avoid Unnecessary Marshal-Unmarshal Cycles
+
+This pattern performs extra work:
+
+```go
+data, err := json.Marshal(user)
+if err != nil {
+return err
+}
+
+var copy User
+
+if err := json.Unmarshal(data, &copy); err != nil {
+return err
+}
+```
+
+If you only need another value with the same data, direct assignment or an explicit copy may be simpler.
+
+```go
+copy := user
+```
+
+For structs containing slices, maps, or pointers, remember that ordinary assignment copies references to underlying data rather than deeply copying everything.
+
+### Stream Large JSON Inputs
+
+When processing large JSON documents, decoding from an `io.Reader` can avoid loading the entire input into memory first.
+
+```go
+decoder := json.NewDecoder(file)
+
+for decoder.More() {
+var item User
+
+if err := decoder.Decode(&item); err != nil {
+return err
+}
+
+process(item)
+}
+```
+
+The exact decoding structure depends on the JSON document shape. For a top-level array, consume the opening and closing delimiters with the decoder's token methods.
+
+Do not introduce streaming complexity for small payloads without a measurable need.
+
+### Measure JSON Workloads
+
+JSON performance depends on:
+
+- Payload size.
+- Struct complexity.
+- Number of fields.
+- Nested objects.
+- Custom marshal methods.
+- Allocation behavior.
+
+Benchmark realistic payloads rather than assuming that one encoding strategy is always faster.
+
+---
+
+## 7. Concurrency Tuning
+
+Go makes concurrency accessible through goroutines and channels. However, adding more goroutines does not automatically make an application faster.
+
+Concurrency can improve throughput when independent work can execute simultaneously. It can also introduce scheduling overhead, lock contention, memory pressure, and coordination costs.
+
+### Understand the Workload
+
+Two broad workload categories are:
+
+- CPU-bound: Work primarily depends on processor time.
+- I/O-bound: Work frequently waits for network, disk, or other external operations.
+
+CPU-bound workloads may benefit from parallel execution up to the available processing capacity.
+
+I/O-bound workloads may benefit from concurrency because multiple operations can wait independently.
+
+### Control CPU Parallelism
+
+Go provides `runtime.GOMAXPROCS` to control the maximum number of operating system threads executing Go code simultaneously.
+
+You can inspect the current setting:
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func main() {
+fmt.Println(runtime.GOMAXPROCS(0))
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+The output depends on the Go runtime and machine configuration.
+
+Avoid setting `GOMAXPROCS` arbitrarily. Modern Go versions may automatically adjust it based on available CPU resources and container limits.
+
+### Use Bounded Worker Pools
+
+Starting one goroutine for every task can create excessive concurrency when the workload is large.
+
+A worker pool limits the number of active workers.
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"fmt"
+"sync"
+)
+
+func worker(jobs <-chan int, results chan<- int, wg *sync.WaitGroup) {
+defer wg.Done()
+
+for job := range jobs {
+results <- job * job
+}
+}
+
+func main() {
+const workers = 3
+
+jobs := make(chan int, 5)
+results := make(chan int, 5)
+
+var wg sync.WaitGroup
+
+for i := 0; i < workers; i++ {
+wg.Add(1)
+go worker(jobs, results, &wg)
+}
+
+for i := 1; i <= 5; i++ {
+jobs <- i
+}
+
+close(jobs)
+
+go func() {
+wg.Wait()
+close(results)
+}()
+
+for result := range results {
+fmt.Println(result)
+}
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+The results may appear in different orders because workers execute concurrently.
+
+The important properties are that only three workers are active and every submitted job is processed.
+
+### Tune Concurrency with Measurements
+
+Consider benchmarking different worker counts:
+
+```bash
+go test -bench=. -cpu=1,2,4,8
+```
+
+The `-cpu` flag runs benchmarks with different GOMAXPROCS settings.
+
+For worker-pool applications, benchmark the actual worker counts and workload sizes separately.
+
+More workers can increase throughput initially, but excessive concurrency may reduce performance.
+
+### Avoid Lock Contention
+
+A mutex protects shared state, but frequent lock acquisition can become a bottleneck.
+
+Possible improvements include:
+
+- Reducing the amount of work performed while holding a lock.
+- Separating independent data.
+- Using read locks for read-heavy workloads.
+- Avoiding unnecessary shared mutable state.
+- Batching updates when appropriate.
+
+Do not remove synchronization without proving that the data is safe to access concurrently.
+
+---
+
+## 8. Caching Tradeoffs
+
+Caching stores previously computed or retrieved data so future requests can reuse it.
+
+A cache can reduce repeated computation, database queries, and network requests.
+
+However, caching introduces additional memory usage and consistency requirements.
+
+### Example: Simple In-Memory Cache
+
+**File: `main.go`**
+
+```go
+package main
+
+import (
+"fmt"
+"sync"
+)
+
+type Cache struct {
+mu sync.RWMutex
+values map[string]string
+}
+
+func NewCache() *Cache {
+return &Cache{
+values: make(map[string]string),
+}
+}
+
+func (c *Cache) Get(key string) (string, bool) {
+c.mu.RLock()
+defer c.mu.RUnlock()
+
+value, exists := c.values[key]
+return value, exists
+}
+
+func (c *Cache) Set(key, value string) {
+c.mu.Lock()
+defer c.mu.Unlock()
+
+c.values[key] = value
+}
+
+func main() {
+cache := NewCache()
+
+cache.Set("user:1", "Siam")
+
+value, exists := cache.Get("user:1")
+
+fmt.Println(value, exists)
+}
+```
+
+Run:
+
+```bash
+go run .
+```
+
+Expected output:
+
+```text
+Siam true
+```
+
+The cache uses a read-write mutex to protect concurrent access to its map.
+
+### Cache Benefits
+
+Caching can help when:
+
+- The same data is requested frequently.
+- Computing a value is expensive.
+- Database access is a bottleneck.
+- Data does not change frequently.
+- The cache hit rate is high.
+
+### Cache Costs
+
+Caching also introduces problems:
+
+- Additional memory consumption.
+- Stale data.
+- Cache invalidation complexity.
+- Synchronization overhead.
+- Cold-start behavior.
+- More complicated failure handling.
+
+A cache that rarely gets hits may add overhead without providing meaningful benefits.
+
+### Cache Invalidation
+
+A cache needs a strategy for keeping stored values reasonably fresh.
+
+Common strategies include:
+
+- Time-to-live expiration.
+- Explicit invalidation after updates.
+- Versioned cache keys.
+- Write-through updates.
+- Refreshing data in the background.
+
+For example, if a user changes their profile, the application may need to update or invalidate the corresponding cached entry.
+
+### Avoid Unbounded Caches
+
+An in-memory map that grows forever can cause memory pressure.
+
+A production cache should consider expiration, capacity limits, eviction, and concurrency.
+
+Caching should solve a measured repeated-work problem, not serve as a default solution for every slow operation.
+
+---
+
+## 9. Avoid Premature Optimization
+
+Premature optimization means spending time optimizing code before understanding whether it is a meaningful performance problem.
+
+It often introduces complexity without producing measurable benefits.
+
+### Why It Is Dangerous
+
+Premature optimization can:
+
+- Make code harder to maintain.
+- Introduce subtle bugs.
+- Reduce readability.
+- Increase development time.
+- Optimize code that rarely executes.
+- Create unnecessary caching or synchronization.
+
+Consider replacing a clear implementation with complicated bit manipulation to save a tiny amount of time.
+
+If the function executes only a few times per day, the complexity may not be justified.
+
+### A Better Approach
+
+Use this priority order:
+
+1. Correctness.
+2. Appropriate algorithms and data structures.
+3. Clear application architecture.
+4. Measurement and profiling.
+5. Focused optimization.
+6. Repeated verification.
+
+Write understandable code first. When measurements reveal a bottleneck, optimize that part rather than the entire application.
+
+### When Micro-Optimization Is Appropriate
+
+Micro-optimization can be useful when:
+
+- The code runs extremely frequently.
+- A benchmark shows a consistent performance cost.
+- The improvement affects an important production metric.
+- The change does not create unreasonable complexity.
+
+The key is evidence.
+
+---
+
+## 10. Complete Example: Optimizing a Slow Function Step by Step
+
+Now build a small program that finds common integers between two slices.
+
+The initial implementation uses repeated linear searches. We will benchmark it, identify the algorithmic bottleneck, replace the repeated searches with a map, and compare the results.
+
+### Project Structure
+
+```text
+performance-demo/
+├── go.mod
+├── common.go
+└── common_test.go
+```
+
+Create `go.mod`:
+
+```go
+module performance-demo
+
+go 1.22
+```
+
+### Step 1: Write the Initial Implementation
+
+**File: `common.go`**
+
+```go
+package performance
+
+func contains(values []int, target int) bool {
+for _, value := range values {
+if value == target {
+return true
+}
+}
+
+return false
+}
+
+func commonSlow(a, b []int) []int {
+var result []int
+
+for _, value := range a {
+if contains(b, value) {
+result = append(result, value)
+}
+}
+
+return result
+}
+```
+
+For every value in `a`, the function scans `b` until it finds a match or reaches the end.
+
+If both slices are large, this repeated scanning becomes expensive.
+
+### Step 2: Add a Benchmark
+
+**File: `common_test.go`**
+
+```go
+package performance
+
+import (
+"testing"
+)
+
+var commonResult []int
+
+func makeValues(size int) []int {
+values := make([]int, size)
+
+for i := range values {
+values[i] = i
+}
+
+return values
+}
+
+func BenchmarkCommonSlow(b *testing.B) {
+a := makeValues(10000)
+other := makeValues(10000)
+
+b.ReportAllocs()
+b.ResetTimer()
+
+for i := 0; i < b.N; i++ {
+commonResult = commonSlow(a, other)
+}
+}
+```
+
+Run the baseline benchmark:
+
+```bash
+go test -run=^$ -bench=BenchmarkCommonSlow -benchmem -count=5
+```
+
+Example output:
+
+```text
+BenchmarkCommonSlow-8 100 12000000 ns/op 357632 B/op 20 allocs/op
+PASS
+```
+
+The measurements are illustrative. Your machine may produce different values.
+
+The important observation is that the function performs repeated linear searches.
+
+### Step 3: Form a Hypothesis
+
+The function searches `b` from the beginning for every value in `a`.
+
+With two slices of 10,000 elements, it can perform a very large number of comparisons.
+
+A map can store the values from `b` and provide average constant-time membership checks.
+
+Our hypothesis is that building a lookup map once will reduce the total CPU work.
+
+### Step 4: Implement the Optimized Version
+
+Add this function to `common.go`:
+
+```go
+func commonFast(a, b []int) []int {
+lookup := make(map[int]struct{}, len(b))
+
+for _, value := range b {
+lookup[value] = struct{}{}
+}
+
+result := make([]int, 0, len(a))
+
+for _, value := range a {
+if _, exists := lookup[value]; exists {
+result = append(result, value)
+}
+}
+
+return result
+}
+```
+
+The implementation makes two main passes:
+
+1. Build a lookup map from `b`.
+2. Check each value in `a` against the map.
+
+The result slice is preallocated with enough capacity for the maximum possible number of matches.
+
+The algorithm uses additional memory for the map, but it avoids repeatedly scanning the second slice.
+
+### Step 5: Benchmark Both Implementations
+
+Add another benchmark to `common_test.go`:
+
+```go
+func BenchmarkCommonFast(b *testing.B) {
+a := makeValues(10000)
+other := makeValues(10000)
+
+b.ReportAllocs()
+b.ResetTimer()
+
+for i := 0; i < b.N; i++ {
+commonResult = commonFast(a, other)
+}
+}
+```
+
+Run both:
+
+```bash
+go test -run=^$ -bench=BenchmarkCommon -benchmem -count=5
+```
+
+Example output:
+
+```text
+BenchmarkCommonSlow-8 100 12000000 ns/op 357632 B/op 20 allocs/op
+BenchmarkCommonFast-8 1000 950000 ns/op 450000 B/op 3 allocs/op
+PASS
+```
+
+These numbers are illustrative.
+
+The optimized version is significantly faster in this example, but it allocates more bytes because it creates a map.
+
+This demonstrates why performance should be evaluated using multiple metrics.
+
+### Step 6: Verify Correctness
+
+Add a test:
+
+```go
+func TestCommonImplementations(t *testing.T) {
+a := []int{1, 2, 3, 4}
+b := []int{2, 4, 6}
+
+want := []int{2, 4}
+
+slow := commonSlow(a, b)
+fast := commonFast(a, b)
+
+if len(slow) != len(want) {
+t.Fatalf("slow result = %v, want %v", slow, want)
+}
+
+if len(fast) != len(want) {
+t.Fatalf("fast result = %v, want %v", fast, want)
+}
+
+for i := range want {
+if slow[i] != want[i] {
+t.Fatalf("slow result = %v, want %v", slow, want)
+}
+
+if fast[i] != want[i] {
+t.Fatalf("fast result = %v, want %v", fast, want)
+}
+}
+}
+```
+
+Run:
+
+```bash
+go test ./...
+```
+
+Expected output:
+
+```text
+ok performance-demo
+```
+
+This test verifies the expected result for the chosen input.
+
+For a production implementation, also test empty slices, duplicate values, negative numbers, and other relevant input cases. The map-based implementation above preserves the order and duplicate behavior of the original implementation.
+
+### Step 7: Profile the Optimized Workload
+
+Generate a CPU profile:
+
+```bash
+go test -run=^$ -bench=BenchmarkCommon -cpuprofile=cpu.out
+```
+
+Inspect it:
+
+```bash
+go tool pprof cpu.out
+```
+
+Run:
+
+```text
+top
+```
+
+This helps identify which operations consume the most CPU time in the benchmark.
+
+Generate a memory profile:
+
+```bash
+go test -run=^$ -bench=BenchmarkCommon -memprofile=memory.out
+```
+
+Inspect it:
+
+```bash
+go tool pprof memory.out
+```
+
+Use the profile to understand the allocation cost of building and using the lookup map.
+
+### Step 8: Compare the Results Properly
+
+For a more reliable comparison, collect repeated samples:
+
+```bash
+go test -run=^$ -bench=BenchmarkCommon -benchmem -count=10 > results.txt
+```
+
+If you later change the implementation again, collect a second result file and compare them using `benchstat`.
+
+The optimization workflow is complete when the new implementation:
+
+- Produces correct results.
+- Improves the relevant performance metric.
+- Has acceptable memory usage.
+- Remains understandable and maintainable.
+
+The map-based version is a better choice for this large-input workload, but the original linear implementation may be simpler and competitive for very small slices. Input size and workload should guide the decision.
+
+---
+
+## 11. Common Mistakes
+
+### 1. Optimizing Without Measuring
+
+Changing code because it looks slow is not a reliable optimization strategy.
+
+Establish a benchmark or collect a production profile before making changes.
+
+### 2. Ignoring Algorithmic Complexity
+
+Reducing a few allocations will not compensate for an algorithm that performs unnecessary repeated work on large inputs.
+
+Check the algorithm and data structures before focusing on small implementation details.
+
+### 3. Assuming More Goroutines Mean Better Performance
+
+Too many goroutines can increase scheduling overhead, memory usage, and contention.
+
+Benchmark realistic concurrency levels and use bounded workers when appropriate.
+
+### 4. Reusing Memory Without Understanding Ownership
+
+A reused buffer can overwrite data that another part of the application still needs.
+
+Understand who owns the memory and how long the data must remain valid.
+
+### 5. Adding a Cache Without an Invalidation Strategy
+
+A cache can return outdated data or consume memory indefinitely.
+
+Define expiration, invalidation, capacity, and consistency behavior before using caching in production.
+
+### 6. Ignoring Memory While Optimizing CPU
+
+An implementation may run faster but allocate substantially more memory.
+
+Use `-benchmem` and memory profiles to understand the tradeoff.
+
+### 7. Optimizing Unrealistic Benchmarks
+
+A benchmark using tiny inputs may not represent a production workload involving large requests or concurrent users.
+
+Choose representative inputs and execution patterns.
+
+### 8. Making Too Many Changes at Once
+
+Changing algorithms, data structures, caching, and concurrency together makes results difficult to interpret.
+
+Make one focused change at a time and measure after each change.
+
+### 9. Treating Every Allocation as a Problem
+
+Allocations are not automatically bad.
+
+Trying to eliminate every allocation can make code unnecessarily complicated. Focus on allocations that materially affect memory usage, latency, or garbage collection.
+
+### 10. Forgetting Correctness Tests
+
+An optimization that changes program behavior is not a valid optimization.
+
+Run correctness tests before and after performance changes, especially when modifying algorithms, concurrency, or caching.
+
+---
+
+## 12. Practice Exercises
+
+### Exercise 1: Optimize Repeated Slice Searches
+
+Create two integer slices and find their common values.
+
+Requirements:
+
+- Implement a version using nested linear searches.
+- Implement a version using a map.
+- Benchmark both implementations.
+- Use `b.ReportAllocs()`.
+- Test empty inputs and duplicate values.
+- Explain the time and memory tradeoffs.
+
+### Exercise 2: Optimize String Construction
+
+Create a function that builds a large string from repeated pieces.
+
+Requirements:
+
+- Implement one version using `+`.
+- Implement another version using `strings.Builder`.
+- Use `Builder.Grow()` when the expected size is known.
+- Benchmark both versions.
+- Compare `ns/op`, `B/op`, and `allocs/op`.
+- Explain when a builder is useful.
+
+### Exercise 3: Tune a Concurrent Worker Pool
+
+Create a worker pool that processes integer jobs.
+
+Requirements:
+
+- Implement a sequential version.
+- Implement a concurrent version.
+- Test different worker counts.
+- Benchmark both versions with representative workloads.
+- Measure performance using `-benchmem`.
+- Explain when concurrency improves throughput and when coordination overhead becomes expensive.
+
+### Solutions
+
+#### Solution 1: Optimize Repeated Slice Searches
+
+**File: `common_test.go`**
+
+```go
+package performance
+
+import "testing"
+
+var result []int
+
+func slowCommon(a, b []int) []int {
+var output []int
+
+for _, value := range a {
+found := false
+
+for _, candidate := range b {
+if value == candidate {
+found = true
+break
+}
+}
+
+if found {
+output = append(output, value)
+}
+}
+
+return output
+}
+
+func fastCommon(a, b []int) []int {
+lookup := make(map[int]struct{}, len(b))
+
+for _, value := range b {
+lookup[value] = struct{}{}
+}
+
+output := make([]int, 0, len(a))
+
+for _, value := range a {
+if _, exists := lookup[value]; exists {
+output = append(output, value)
+}
+}
+
+return output
+}
+
+func BenchmarkCommonValues(b *testing.B) {
+a := make([]int, 10000)
+other := make([]int, 10000)
+
+for i := range a {
+a[i] = i
+other[i] = i * 2
+}
+
+b.Run("Linear", func(b *testing.B) {
+b.ReportAllocs()
+b.ResetTimer()
+
+for i := 0; i < b.N; i++ {
+result = slowCommon(a, other)
+}
+})
+
+b.Run("Map", func(b *testing.B) {
+b.ReportAllocs()
+b.ResetTimer()
+
+for i := 0; i < b.N; i++ {
+result = fastCommon(a, other)
+}
+})
+}
+```
+
+Run:
+
+```bash
+go test -run=^$ -bench=BenchmarkCommonValues -benchmem
+```
+
+The map implementation generally performs fewer comparisons for large inputs, but it requires additional memory. Both implementations preserve the order and duplicate behavior of the first slice.
+
+#### Solution 2: Optimize String Construction
+
+**File: `string_test.go`**
+
+```go
+package performance
+
+import (
+"strconv"
+"strings"
+"testing"
+)
+
+var stringResult string
+
+func withPlus(count int) string {
+result := ""
+
+for i := 0; i < count; i++ {
+result += strconv.Itoa(i)
+}
+
+return result
+}
+
+func withBuilder(count int) string {
+var builder strings.Builder
+
+builder.Grow(count * 4)
+
+for i := 0; i < count; i++ {
+builder.WriteString(strconv.Itoa(i))
+}
+
+return builder.String()
+}
+
+func BenchmarkStringConstruction(b *testing.B) {
+b.Run("Plus", func(b *testing.B) {
+b.ReportAllocs()
+
+for i := 0; i < b.N; i++ {
+stringResult = withPlus(100)
+}
+})
+
+b.Run("Builder", func(b *testing.B) {
+b.ReportAllocs()
+
+for i := 0; i < b.N; i++ {
+stringResult = withBuilder(100)
+}
+})
+}
+```
+
+Run:
+
+```bash
+go test -run=^$ -bench=BenchmarkStringConstruction -benchmem
+```
+
+`strings.Builder` generally reduces repeated copying when constructing larger strings. The capacity estimate is only a hint, so adjust it according to the actual output size if necessary.
+
+#### Solution 3: Tune a Concurrent Worker Pool
+
+**File: `worker_test.go`**
+
+```go
+package performance
+
+import (
+"sync"
+"testing"
+)
+
+var workerResult int
+
+func processJob(value int) int {
+return value * value
+}
+
+func sequential(values []int) int {
+total := 0
+
+for _, value := range values {
+total += processJob(value)
+}
+
+return total
+}
+
+func parallel(values []int, workers int) int {
+jobs := make(chan int)
+results := make(chan int)
+
+var wg sync.WaitGroup
+
+for i := 0; i < workers; i++ {
+wg.Add(1)
+
+go func() {
+defer wg.Done()
+
+for value := range jobs {
+results <- processJob(value)
+}
+}()
+}
+
+go func() {
+for _, value := range values {
+jobs <- value
+}
+
+close(jobs)
+wg.Wait()
+close(results)
+}()
+
+total := 0
+
+for value := range results {
+total += value
+}
+
+return total
+}
+
+func BenchmarkWorkerPool(b *testing.B) {
+values := make([]int, 10000)
+
+for i := range values {
+values[i] = i
+}
+
+b.Run("Sequential", func(b *testing.B) {
+b.ResetTimer()
+
+for i := 0; i < b.N; i++ {
+workerResult = sequential(values)
+}
+})
+
+for _, workers := range []int{1, 2, 4, 8} {
+b.Run("Workers", func(b *testing.B) {
+b.ResetTimer()
+
+for i := 0; i < b.N; i++ {
+workerResult = parallel(values, workers)
+}
+})
+}
+}
+```
+
+Run:
+
+```bash
+go test -run=^$ -bench=BenchmarkWorkerPool -benchmem
+```
+
+This implementation includes channel and goroutine coordination overhead in the measured operation.
+
+For this simple CPU task, the sequential version may perform better because calculating a square is inexpensive. A more expensive workload or one involving I/O may benefit more from concurrency.
+
+The exercise demonstrates why worker counts should be selected through measurement rather than assumptions.
+
+---
+
+## Summary
+
+- Performance optimization improves CPU, memory, latency, throughput, and resource efficiency.
+- Follow a repeatable workflow: measure, profile, hypothesize, change, and verify.
+- Improve algorithms and data structures before focusing on small code-level optimizations.
+- Use maps, suitable slice operations, and preallocation to reduce unnecessary work.
+- Reduce allocations when measurements show that memory pressure or garbage collection is affecting performance.
+- Use `strings.Builder` for repeated string construction and `bytes.Buffer` for mutable byte-oriented output.
+- Prefer typed structs for known JSON data structures and avoid unnecessary marshal-unmarshal cycles.
+- Tune concurrency according to workload characteristics, CPU capacity, and coordination overhead.
+- Use caching when repeated work is expensive, but account for memory limits, expiration, and invalidation.
+- Avoid premature optimization and do not sacrifice readability without measurable benefits.
+- Benchmark before and after changes using representative workloads and compare both execution time and memory allocations.
+- Verify correctness after every optimization, because faster code is only useful when it produces the right results.

@@ -1,38 +1,1010 @@
 ---
 title: "Work Stealing"
-description: "Learn about work stealing in Go."
 order: 3
 section: "Go - Runtime & Concurrency Internals"
-slug: "work-stealing"
+description: "Understand how Go's scheduler redistributes runnable goroutines between processors using work stealing to balance execution and improve CPU utilization."
 ---
 
-Work Stealing is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine a restaurant with several chefs working at separate stations. Each chef has a list of orders to prepare. One chef may have ten orders waiting while another has finished everything and is standing idle.
 
-## Overview
+Instead of letting one chef remain overloaded while another does nothing, the restaurant manager can redistribute some unfinished orders. This helps the team use its available workers more effectively.
 
-Work Stealing fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Go's runtime uses a similar strategy called **work stealing**. When a processor has no local runnable goroutines, the scheduler can look for work elsewhere and take some of it. This helps balance execution across processors without requiring every scheduling operation to use one shared queue.
 
-## Key Concepts
+---
 
-- Understand the core idea behind work stealing.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Work Stealing?
 
-## Example
+Work stealing is a scheduling technique in which an idle processor attempts to obtain runnable work from another processor.
+
+In Go, each P has a local run queue containing goroutines ready to execute. If a P finishes its available work, it does not need to remain idle while other Ps have long queues.
+
+The scheduler can attempt to steal runnable goroutines from another P.
+
+Consider a program with two Ps:
+
+```text
+P1: G1, G2, G3, G4, G5, G6
+P2: Empty
+```
+
+P1 has six runnable goroutines, while P2 has none.
+
+After work stealing, the queues might look like this:
+
+```text
+P1: G1, G2, G3
+P2: G4, G5, G6
+```
+
+Now both Ps have work to execute.
+
+This is a simplified illustration. The actual Go scheduler uses specific queue-management rules, randomized victim selection, and other scheduling mechanisms.
+
+### Why is this necessary?
+
+Without work stealing, an idle P might remain unused while another P has many runnable goroutines.
+
+That creates an imbalance:
+
+- Some processors have too much work.
+- Other processors have no work.
+- Available CPU resources may remain underutilized.
+- Overall execution time can increase.
+
+Work stealing helps redistribute runnable work so that processors can continue executing tasks.
+
+---
+
+## 2. Understanding Local Run Queues
+
+Before understanding work stealing, you need to understand local run queues.
+
+Each P maintains a local run queue containing runnable goroutines. The M associated with that P can execute goroutines from its queue.
+
+For example:
+
+```text
+P1 Local Queue:
+G1 -> G2 -> G3 -> G4
+
+P2 Local Queue:
+G5 -> G6
+
+P3 Local Queue:
+G7 -> G8 -> G9
+```
+
+Each P can manage its own runnable work.
+
+### Why local queues exist
+
+Imagine every P had to access one shared queue whenever it needed a goroutine.
+
+With many Ps scheduling concurrently, that shared queue could become a contention point.
+
+Local queues reduce the need for shared synchronization during ordinary scheduling operations.
+
+They provide several benefits:
+
+- Less contention on a shared queue.
+- Faster access to locally available work.
+- Better scheduling scalability.
+- Opportunities for independent execution across Ps.
+
+### Local queues are bounded
+
+A P's local run queue has a fixed capacity.
+
+When it becomes full, the runtime must move some runnable work elsewhere, including to the global run queue as appropriate.
+
+This prevents local queues from growing without a defined limit.
+
+The scheduler also uses the global run queue to manage work that is not currently stored in an individual P's local queue.
+
+---
+
+## 3. Why Work Stealing Exists
+
+Workloads are rarely perfectly balanced.
+
+Suppose a program starts four groups of goroutines:
+
+```text
+P1: 12 runnable goroutines
+P2: 8 runnable goroutines
+P3: 2 runnable goroutines
+P4: 0 runnable goroutines
+```
+
+P4 has no local work. If it simply waits while the other processors continue working, available execution capacity may be wasted.
+
+Work stealing allows P4 to search for runnable goroutines elsewhere.
+
+The goal is not to make every queue exactly equal. The goal is to avoid unnecessary idle time when runnable work exists elsewhere.
+
+### Uneven task duration
+
+The number of goroutines in a queue does not tell the whole story.
+
+Consider these tasks:
+
+- G1 takes 10 milliseconds.
+- G2 takes 500 milliseconds.
+- G3 takes 20 milliseconds.
+- G4 takes 5 milliseconds.
+
+Even if two Ps initially receive the same number of goroutines, one P may finish much earlier because its tasks are shorter.
+
+Work stealing helps respond to this changing workload.
+
+### Dynamic workload
+
+Goroutines can become runnable at different times.
+
+For example:
+
+1. A goroutine receives data from a channel.
+2. It becomes runnable.
+3. A P adds or schedules the goroutine.
+4. Other Ps may have finished their existing work.
+5. An idle P can look for additional work.
+
+This dynamic behavior makes work stealing useful for concurrent applications.
+
+---
+
+## 4. How an Idle P Steals Work
+
+When a P has no local runnable goroutines, the scheduler can search for more work.
+
+A simplified explanation of the process is:
+
+1. The P checks whether it has local runnable work.
+2. It looks for work in other scheduler queues.
+3. It may select another P as a victim.
+4. It attempts to steal runnable goroutines from that P.
+5. If successful, it executes the stolen work.
+6. If unsuccessful, it continues searching or eventually becomes idle.
+
+The scheduler does not always steal from the same P.
+
+It uses randomized victim selection to avoid repeatedly targeting one particular processor.
+
+### Why randomized victim selection?
+
+Suppose four Ps are running:
+
+```text
+P1
+P2
+P3
+P4
+```
+
+If every idle P always attempts to steal from P1 first, P1 could become a repeated target.
+
+Multiple idle Ps might compete to obtain work from the same queue.
+
+Randomized victim selection helps distribute stealing attempts across available Ps.
+
+This does not guarantee perfectly balanced queues, but it reduces systematic contention around one fixed victim.
+
+### The half-queue idea
+
+A useful way to understand Go's work-stealing strategy is that a stealing P can take approximately half of the runnable goroutines available in a victim's local queue.
+
+For example:
+
+```text
+Victim P1:
+G1, G2, G3, G4, G5, G6
+
+Stealing P2 obtains:
+G4, G5, G6
+
+Remaining on P1:
+G1, G2, G3
+```
+
+This gives the idle P enough work to continue executing without taking every runnable goroutine from the victim.
+
+The half-queue description is a simplified conceptual model. Exact behavior depends on the runtime's queue operations and current scheduler state.
+
+### Why steal multiple goroutines?
+
+Stealing only one goroutine at a time could require repeated coordination with other Ps.
+
+Obtaining a batch can reduce the frequency of stealing operations and provide enough work for continued execution.
+
+---
+
+## 5. Randomized Victim Selection
+
+A victim is the P whose local run queue may provide work to an idle P.
+
+The scheduler uses randomized selection when searching for work.
+
+This helps avoid a predictable pattern in which every idle P repeatedly targets the same victim.
+
+### Example
+
+Imagine four Ps:
+
+```text
+P1: G1, G2, G3, G4
+P2: G5, G6, G7
+P3: G8, G9
+P4: Empty
+```
+
+P4 becomes idle.
+
+Instead of always checking P1 first, it can select a victim through the scheduler's randomized search strategy.
+
+A possible sequence might be:
+
+```text
+P4 searches P3
+|
+v
+No useful work found
+|
+v
+P4 searches P1
+|
+v
+Runnable work found
+|
+v
+P4 steals work
+```
+
+The actual scheduler search includes additional checks and queue-management rules. The diagram only illustrates the idea of randomized victim selection.
+
+### Why not always choose the busiest P?
+
+Finding the globally busiest P would require additional coordination and knowledge about every local queue.
+
+That could add overhead to the scheduling process.
+
+Randomized selection provides a practical way to search for work without continuously calculating which P has the largest queue.
+
+It is a trade-off between scheduling overhead and load balancing.
+
+---
+
+## 6. The Global Run Queue
+
+Work stealing is not the only way the scheduler finds runnable goroutines.
+
+Go also maintains a global run queue.
+
+The global queue provides another source of runnable work when local queues do not have enough work.
+
+A simplified scheduling search can involve:
+
+- Checking the current P's local queue.
+- Checking the global run queue when appropriate.
+- Looking for runnable work through network polling.
+- Attempting to steal from other Ps.
+
+The scheduler uses these mechanisms to find work without relying exclusively on one queue.
+
+### Why does the global queue matter?
+
+Suppose a runnable goroutine is placed in the global queue.
+
+A P with no local work may obtain goroutines from that queue instead of immediately stealing from another P.
+
+This allows runnable work to be distributed across the runtime.
+
+### Global queue checks are not performed identically on every scheduling decision
+
+The scheduler uses specific rules to avoid excessive global queue synchronization.
+
+It may check the global queue periodically rather than using it for every goroutine selection.
+
+This helps preserve the performance benefits of local queues.
+
+### Local queue vs global queue
+
+| Feature | Local run queue | Global run queue |
+|---|---|---|
+| Ownership | Associated with a P | Shared by the runtime |
+| Access | Primarily local scheduling | Shared scheduling coordination |
+| Main purpose | Manage local runnable work | Hold and distribute shared runnable work |
+| Contention | Usually lower | Can involve shared synchronization |
+| Work distribution | Local execution and stealing | Work can be obtained by available Ps |
+
+The two queue types work together. Neither replaces the other.
+
+---
+
+## 7. Spinning Threads and Work Discovery
+
+Work stealing is closely related to the scheduler's use of spinning threads.
+
+A spinning M is an operating system thread actively searching for runnable work.
+
+An idle M may continue looking for work instead of immediately going to sleep.
+
+This helps reduce the delay between a goroutine becoming runnable and a thread finding it.
+
+### Why spinning helps
+
+Imagine that all goroutines have finished, and then a new goroutine becomes runnable.
+
+If every M is sleeping, the runtime may need to wake a thread before execution can continue.
+
+A spinning thread may find the new work more quickly.
+
+### Relationship with work stealing
+
+A spinning M can participate in searching for runnable work.
+
+Its search can involve:
+
+- Checking its available scheduling work.
+- Looking at the global run queue when appropriate.
+- Attempting to steal work from another P.
+- Checking other runtime work sources.
+
+If it finds a runnable goroutine, it can continue execution.
+
+If it cannot find work, it may stop spinning and become idle.
+
+### Why not keep every thread spinning?
+
+Spinning consumes CPU time.
+
+If too many threads search for work simultaneously, they can waste resources and compete with useful application execution.
+
+The runtime controls the number of spinning threads and coordinates their behavior.
+
+### Observe scheduler activity
+
+You can inspect spinning thread information using scheduler tracing.
+
+Run:
+
+```bash
+GODEBUG=schedtrace=1000 go run main.go
+```
+
+A simplified trace might look like:
+
+```text
+SCHED 1000ms: gomaxprocs=4 idleprocs=0 threads=7 spinningthreads=1
+```
+
+The `spinningthreads` field reports how many threads are currently spinning.
+
+Actual values vary depending on runtime activity, machine resources, and Go version.
+
+---
+
+## 8. Load Balancing Benefits
+
+The main purpose of work stealing is to reduce scheduling imbalance.
+
+It helps available Ps obtain work when their own queues are empty.
+
+### Better CPU utilization
+
+Suppose a program has four Ps.
+
+Without effective work distribution:
+
+```text
+P1: Busy
+P2: Busy
+P3: Busy
+P4: Idle
+```
+
+With work stealing:
+
+```text
+P1: Busy
+P2: Busy
+P3: Busy
+P4: Executing stolen work
+```
+
+More available execution capacity can be used.
+
+### Reduced idle time
+
+An idle P does not need to wait indefinitely for new work to arrive in its own queue.
+
+It can search other queues for runnable goroutines.
+
+### Improved throughput
+
+If runnable work is distributed more effectively, the application may complete more tasks in a given period.
+
+This is particularly useful for workloads containing many independent goroutines.
+
+### Better handling of uneven tasks
+
+Some goroutines finish quickly, while others perform longer computations.
+
+Work stealing helps redistribute available work as different Ps finish their tasks at different times.
+
+However, it cannot divide one indivisible goroutine into smaller goroutines automatically. It redistributes runnable goroutines that already exist.
+
+---
+
+## 9. Limits of Work Stealing
+
+Work stealing improves scheduling, but it cannot solve every performance problem.
+
+Understanding its limits is important when designing concurrent applications.
+
+### Limit 1: It cannot split one goroutine
+
+Suppose one goroutine performs a very large calculation.
+
+Other Ps may have no work, but they cannot steal part of that goroutine's computation.
+
+The work must already be divided into independent goroutines if it is to execute in parallel.
+
+For example:
+
+```go
+go processPartOne()
+go processPartTwo()
+go processPartThree()
+```
+
+These independent tasks can be scheduled separately.
+
+A single goroutine running one long calculation cannot be divided automatically by work stealing.
+
+### Limit 2: Work stealing has overhead
+
+Searching queues and transferring runnable goroutines requires runtime work.
+
+If tasks are extremely small, scheduling overhead can become significant compared with the useful work being performed.
+
+Creating thousands of tiny goroutines does not guarantee better performance.
+
+### Limit 3: Locks can prevent progress
+
+Consider many goroutines trying to acquire the same mutex.
+
+Even if work stealing distributes those goroutines across Ps, they may spend most of their time waiting for the lock.
+
+The scheduler cannot eliminate lock contention simply by moving goroutines between processors.
+
+### Limit 4: External resources remain bottlenecks
+
+A database may support only a limited number of concurrent connections.
+
+A network service may have a rate limit.
+
+A disk may have limited throughput.
+
+Work stealing cannot make these external resources faster.
+
+### Limit 5: More runnable work does not always mean more throughput
+
+If the application is already using all available CPU capacity, redistributing goroutines may not improve total execution time.
+
+Work stealing primarily helps distribute existing runnable work. It does not create additional CPU capacity.
+
+---
+
+## 10. Complete Example: Uneven Work Across Goroutines
+
+Now build a program that creates workers with different workloads.
+
+Some workers will finish quickly, while others will perform much more computation.
+
+This creates an uneven workload that can be scheduled across available Ps.
+
+The example does not directly expose or force the runtime's internal stealing operations. Those operations are controlled by the Go scheduler. Instead, it creates a workload where work stealing can help balance execution.
+
+### Project structure
+
+```text
+work-stealing-demo/
+└── main.go
+```
+
+### main.go
 
 ```go
 package main
 
-import "fmt"
+import (
+"fmt"
+"runtime"
+"sync"
+"time"
+)
+
+type Job struct {
+ID int
+Iterations int
+}
+
+func processJob(job Job, wg *sync.WaitGroup) {
+defer wg.Done()
+
+start := time.Now()
+
+var result uint64
+
+for i := 0; i < job.Iterations; i++ {
+result += uint64(i % 100)
+}
+
+elapsed := time.Since(start)
+
+fmt.Printf(
+"Job %02d | iterations=%d | result=%d | time=%v\n",
+job.ID,
+job.Iterations,
+result,
+elapsed,
+)
+}
 
 func main() {
-	fmt.Println("Hello from Work Stealing")
+fmt.Println("Work stealing demonstration")
+fmt.Println("Logical CPUs:", runtime.NumCPU())
+fmt.Println("GOMAXPROCS:", runtime.GOMAXPROCS(0))
+
+jobs := []Job{
+{ID: 1, Iterations: 2_000_000},
+{ID: 2, Iterations: 20_000_000},
+{ID: 3, Iterations: 1_000_000},
+{ID: 4, Iterations: 30_000_000},
+{ID: 5, Iterations: 3_000_000},
+{ID: 6, Iterations: 15_000_000},
+{ID: 7, Iterations: 500_000},
+{ID: 8, Iterations: 25_000_000},
+{ID: 9, Iterations: 4_000_000},
+{ID: 10, Iterations: 10_000_000},
+}
+
+var wg sync.WaitGroup
+
+start := time.Now()
+
+wg.Add(len(jobs))
+
+for _, job := range jobs {
+go processJob(job, &wg)
+}
+
+wg.Wait()
+
+fmt.Println("All jobs completed")
+fmt.Println("Total elapsed:", time.Since(start))
 }
 ```
 
-## Next Steps
+### Run the program
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying work stealing to a small project.
+```bash
+go run main.go
+```
+
+Example output:
+
+```text
+Work stealing demonstration
+Logical CPUs: 8
+GOMAXPROCS: 8
+Job 07 | iterations=500000 | result=24750000 | time=1ms
+Job 03 | iterations=1000000 | result=49500000 | time=2ms
+Job 01 | iterations=2000000 | result=99000000 | time=4ms
+Job 05 | iterations=3000000 | result=148500000 | time=6ms
+Job 09 | iterations=4000000 | result=198000000 | time=8ms
+...
+Job 04 | iterations=30000000 | result=1485000000 | time=60ms
+All jobs completed
+Total elapsed: 65ms
+```
+
+The output and timings are illustrative. Actual results depend on hardware, Go version, operating system, and system load.
+
+### What is happening?
+
+Each job runs in its own goroutine.
+
+The jobs have different iteration counts, so their execution times are different.
+
+Some goroutines finish quickly, leaving their Ps available for additional work.
+
+The scheduler can use its run queues and work-stealing mechanisms to find other runnable goroutines.
+
+This helps the runtime make progress even when the workload is uneven.
+
+### Compare GOMAXPROCS settings
+
+Run with one P:
+
+```bash
+GOMAXPROCS=1 go run main.go
+```
+
+Run with two Ps:
+
+```bash
+GOMAXPROCS=2 go run main.go
+```
+
+Run with four Ps:
+
+```bash
+GOMAXPROCS=4 go run main.go
+```
+
+Compare the total elapsed time.
+
+For this CPU-bound workload, multiple Ps can allow different jobs to execute simultaneously.
+
+However, the exact speedup depends on available CPU resources and the cost of scheduling.
+
+### Observe scheduler traces
+
+Run:
+
+```bash
+GODEBUG=schedtrace=1000 go run main.go
+```
+
+For more detailed information:
+
+```bash
+GODEBUG=schedtrace=1000,scheddetail=1 go run main.go
+```
+
+You can inspect:
+
+- The number of Ps.
+- Idle processors.
+- Operating system thread count.
+- Spinning thread count.
+- Runnable goroutines in global and local queues.
+
+A short program may finish before the next one-second scheduler trace is printed. Increase the job iteration counts if you want a longer observation window.
+
+### Important limitation of this example
+
+This program demonstrates uneven runnable work, but it does not prove that a particular goroutine was stolen from a particular P.
+
+The Go runtime does not expose a standard public API for directly observing each individual work-stealing operation.
+
+Scheduler traces provide useful runtime statistics, but they are not a complete record of every queue transfer.
+
+---
+
+## 11. Designing Workloads That Benefit from Work Stealing
+
+Work stealing works best when an application has independent runnable tasks that can execute on different Ps.
+
+Your application design determines whether such work exists.
+
+### Divide large work into independent tasks
+
+Suppose you need to process 1,000 independent records.
+
+You could create separate tasks for groups of records.
+
+```go
+go processBatch(batchOne)
+go processBatch(batchTwo)
+go processBatch(batchThree)
+```
+
+The runtime can schedule these tasks independently.
+
+The appropriate task size depends on the amount of work and scheduling overhead.
+
+### Avoid extremely small tasks
+
+If every goroutine performs only a tiny operation, the overhead of creating, scheduling, and synchronizing goroutines can become larger than the actual computation.
+
+Group small operations into batches when appropriate.
+
+### Avoid excessively large tasks
+
+If one goroutine performs almost all the work while the others finish quickly, there may not be enough independent work for idle Ps to execute.
+
+Dividing the workload into balanced, independent tasks can improve parallelism.
+
+### Use bounded concurrency for resource-heavy work
+
+Work stealing does not limit how many goroutines your application creates.
+
+For tasks involving databases, APIs, files, or memory-intensive processing, use worker pools or semaphores when you need to control resource consumption.
+
+For example, a database connection pool may support only a certain number of active queries.
+
+Creating thousands of database-query goroutines does not increase the database's capacity.
+
+---
+
+## 12. Common Mistakes
+
+### Mistake 1: Thinking work stealing creates new work
+
+Work stealing redistributes existing runnable goroutines.
+
+It does not create additional tasks or divide one goroutine's computation into smaller pieces.
+
+Your application must create independent tasks if you want them to execute in parallel.
+
+### Mistake 2: Assuming every idle P immediately steals half a queue
+
+The half-queue behavior is a useful simplified explanation, not a guarantee that every stealing attempt transfers exactly half of another P's work.
+
+Actual behavior depends on queue contents and runtime scheduling rules.
+
+### Mistake 3: Assuming the scheduler always chooses the busiest P
+
+The runtime uses randomized victim selection rather than continuously finding the globally busiest processor.
+
+This avoids the coordination overhead of inspecting every local queue to identify the largest one.
+
+### Mistake 4: Ignoring the global run queue
+
+The global run queue is another source of runnable work.
+
+The scheduler uses local queues, the global queue, and other runtime mechanisms when searching for work.
+
+Work stealing is only one part of scheduling.
+
+### Mistake 5: Thinking work stealing guarantees equal queues
+
+Work stealing helps reduce imbalance, but it does not guarantee that every P always has the same number of runnable goroutines.
+
+Tasks can have different execution times and become runnable at different moments.
+
+### Mistake 6: Assuming more goroutines always improve performance
+
+Creating more goroutines can increase scheduling and memory overhead.
+
+A useful workload has enough independent tasks to use available execution resources without creating unnecessary overhead.
+
+### Mistake 7: Confusing work stealing with goroutine migration
+
+Work stealing transfers runnable work between scheduler queues.
+
+It does not duplicate goroutines.
+
+A goroutine can execute on different Ms and Ps over time, but it remains one goroutine.
+
+### Mistake 8: Assuming work stealing fixes lock contention
+
+A goroutine waiting for a mutex cannot make progress simply because it is moved to another P.
+
+Reduce unnecessary synchronization and shorten critical sections when contention becomes a bottleneck.
+
+---
+
+## 13. Practice Exercises
+
+### Exercise 1: Create Uneven CPU Workloads
+
+Create 10 goroutines.
+
+Give each goroutine a different iteration count, ranging from 1 million to 20 million.
+
+Print the execution time of every goroutine and the total program execution time.
+
+Use a `sync.WaitGroup` to wait for completion.
+
+**Goal:** Observe how goroutines with different workloads finish at different times.
+
+### Exercise 2: Compare Different GOMAXPROCS Values
+
+Use your solution from Exercise 1.
+
+Run it with:
+
+```bash
+GOMAXPROCS=1 go run main.go
+```
+
+Then:
+
+```bash
+GOMAXPROCS=2 go run main.go
+```
+
+Finally:
+
+```bash
+GOMAXPROCS=4 go run main.go
+```
+
+Compare the total execution time and explain why multiple Ps can improve CPU-bound workloads.
+
+**Goal:** Understand how execution capacity affects uneven workloads.
+
+### Exercise 3: Inspect Scheduler Queues
+
+Use the complete example from Section 10.
+
+Run:
+
+```bash
+GODEBUG=schedtrace=1000 go run main.go
+```
+
+Then run:
+
+```bash
+GODEBUG=schedtrace=1000,scheddetail=1 go run main.go
+```
+
+Observe the scheduler output and identify:
+
+- Number of Ps.
+- Idle Ps.
+- Operating system thread count.
+- Spinning threads.
+- Runnable goroutines in queues.
+
+**Goal:** Understand what scheduler diagnostics can reveal and what they cannot prove about individual stealing operations.
+
+### Solutions
+
+#### Solution 1: Create Uneven CPU Workloads
+
+File: `main.go`
+
+```go
+package main
+
+import (
+"fmt"
+"sync"
+"time"
+)
+
+func worker(id, iterations int, wg *sync.WaitGroup) {
+defer wg.Done()
+
+start := time.Now()
+
+var result uint64
+
+for i := 0; i < iterations; i++ {
+result += uint64(i % 100)
+}
+
+fmt.Printf(
+"Worker %d | iterations=%d | result=%d | time=%v\n",
+id,
+iterations,
+result,
+time.Since(start),
+)
+}
+
+func main() {
+iterations := []int{
+1_000_000,
+3_000_000,
+5_000_000,
+7_000_000,
+9_000_000,
+11_000_000,
+13_000_000,
+15_000_000,
+18_000_000,
+20_000_000,
+}
+
+var wg sync.WaitGroup
+
+start := time.Now()
+
+for i, count := range iterations {
+wg.Add(1)
+
+go worker(i+1, count, &wg)
+}
+
+wg.Wait()
+
+fmt.Println("Total elapsed:", time.Since(start))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Example output:
+
+```text
+Worker 1 | iterations=1000000 | result=49500000 | time=2ms
+Worker 2 | iterations=3000000 | result=148500000 | time=5ms
+Worker 3 | iterations=5000000 | result=247500000 | time=9ms
+...
+Total elapsed: 40ms
+```
+
+Actual timings and completion order vary.
+
+#### Solution 2: Compare Different GOMAXPROCS Values
+
+Use the same program from Exercise 1.
+
+Run:
+
+```bash
+GOMAXPROCS=1 go run main.go
+```
+
+Then:
+
+```bash
+GOMAXPROCS=2 go run main.go
+```
+
+Finally:
+
+```bash
+GOMAXPROCS=4 go run main.go
+```
+
+Expected observations:
+
+- One P executes Go code on one goroutine at a time.
+- Two Ps allow up to two goroutines to execute Go code simultaneously.
+- Four Ps allow up to four goroutines to execute Go code simultaneously.
+- CPU-bound workloads may finish faster with multiple Ps.
+
+Do not expect exact linear speedup. Hardware, operating system scheduling, and workload characteristics affect the results.
+
+#### Solution 3: Inspect Scheduler Queues
+
+Run the complete example from Section 10 with a larger workload so that it runs long enough for scheduler traces to appear.
+
+For example, increase the iteration counts in the jobs.
+
+Run:
+
+```bash
+GODEBUG=schedtrace=1000 go run main.go
+```
+
+Then:
+
+```bash
+GODEBUG=schedtrace=1000,scheddetail=1 go run main.go
+```
+
+Inspect the output for processor count, idle processors, thread count, spinning threads, and runnable queue information.
+
+Remember that these traces provide scheduler snapshots. They do not identify every individual goroutine transfer or prove which P stole a particular goroutine.
+
+---
+
+## Summary
+
+- Work stealing is a scheduler technique that allows an idle P to obtain runnable goroutines from another P.
+- Each P maintains a local run queue containing runnable goroutines.
+- Local queues reduce contention and allow scheduling operations to happen independently.
+- The Go runtime also maintains a global run queue for shared runnable work.
+- When a P has no local work, the scheduler can search for additional work and attempt to steal from another P.
+- Victim selection uses randomized strategies to avoid repeatedly targeting one fixed processor.
+- A stealing P can obtain approximately half of a victim's runnable queue, although exact behavior depends on runtime queue-management rules.
+- Spinning threads actively search for runnable work and can help reduce the delay before new work executes.
+- Work stealing improves load balancing, reduces unnecessary idle time, and can improve CPU utilization.
+- Work stealing cannot split one goroutine's computation, eliminate lock contention, or increase the capacity of external resources.
+- Uneven workloads can benefit from work stealing when they contain independent runnable goroutines.
+- `GOMAXPROCS` controls how many Ps can execute Go code simultaneously.
+- `GODEBUG=schedtrace=1000` and `scheddetail=1` help inspect scheduler activity, but they do not expose every individual work-stealing operation.
+- Good concurrent application design requires independent tasks, appropriate task sizes, and measurements rather than simply creating more goroutines.

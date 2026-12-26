@@ -1,38 +1,1213 @@
 ---
 title: "Goroutine Scheduler"
-description: "Learn about goroutine scheduler in Go."
 order: 1
 section: "Go - Runtime & Concurrency Internals"
-slug: "goroutine-scheduler"
+description: "Understand how Go schedules goroutines across operating system threads, manages blocking operations, and uses runtime scheduling tools."
 ---
 
-Goroutine Scheduler is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine a busy restaurant with hundreds of customers and only a few chefs. Customers place orders, chefs prepare them, and the restaurant manager decides which chef handles each order and when. The restaurant does not need one chef for every customer because most customers are waiting rather than actively being served.
 
-## Overview
+Go works in a similar way. A program can create thousands of goroutines without creating thousands of operating system threads. The Go runtime scheduler manages those goroutines and distributes their execution across a smaller number of operating system threads.
 
-Goroutine Scheduler fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Understanding the scheduler helps you write efficient concurrent programs, diagnose unexpected performance problems, and understand why blocking operations do not necessarily stop an entire Go application.
 
-## Key Concepts
+---
 
-- Understand the core idea behind goroutine scheduler.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Why Go Has Its Own Scheduler
 
-## Example
+An operating system already has a scheduler. It decides which operating system threads receive CPU time and when they run.
+
+Go adds another scheduler inside its runtime. Its responsibility is to manage goroutines and assign runnable goroutines to operating system threads.
+
+Without a runtime scheduler, Go would need to rely much more heavily on operating system threads for concurrency. Creating and managing large numbers of threads can consume significant memory and operating system resources.
+
+Go's scheduler provides several benefits:
+
+- Goroutines are lightweight compared with operating system threads.
+- The runtime can manage many goroutines efficiently.
+- Goroutines can pause when they are waiting for work.
+- The runtime can move goroutines between operating system threads.
+- The runtime can distribute runnable work across available processors.
+
+For example, a web server might handle thousands of incoming requests. Each request can execute in a goroutine, while the runtime manages how those goroutines use available operating system threads.
+
+The important distinction is that creating a goroutine does not mean creating a new operating system thread.
+
+---
+
+## 2. Goroutines vs Operating System Threads
+
+A goroutine is a function executing independently within a Go program. It is managed by the Go runtime rather than directly by the operating system.
+
+An operating system thread is a unit of execution managed by the operating system scheduler.
+
+These concepts are related, but they are not interchangeable.
+
+### Goroutines
+
+Goroutines are designed to be inexpensive to create. They begin with relatively small stacks that can grow as needed.
+
+A Go application can create many goroutines, even when the machine has only a few CPU cores.
+
+```go
+go doWork()
+```
+
+This statement starts `doWork` in a new goroutine.
+
+### Operating system threads
+
+Operating system threads have their own execution stacks and operating system scheduling overhead. They are managed by the operating system.
+
+Go creates and manages operating system threads when its runtime needs them. A goroutine executes on an operating system thread, but it is not permanently tied to one thread unless special runtime mechanisms are used.
+
+### Comparison
+
+| Feature | Goroutine | OS thread |
+|---|---|---|
+| Managed by | Go runtime | Operating system |
+| Creation | Lightweight | More expensive |
+| Stack | Starts small and grows | Typically larger and configured by OS |
+| Scheduling | Go scheduler | OS scheduler |
+| Number | Can be very large | Usually comparatively smaller |
+| Execution | Runs on an OS thread | Executes directly on a CPU |
+
+A single operating system thread can execute many goroutines over time. It does not execute all of them simultaneously.
+
+### Example: Many goroutines
+
+Create `main.go`:
 
 ```go
 package main
 
-import "fmt"
+import (
+"fmt"
+"sync"
+)
+
+func worker(id int, wg *sync.WaitGroup) {
+defer wg.Done()
+
+fmt.Println("Worker:", id)
+}
 
 func main() {
-	fmt.Println("Hello from Goroutine Scheduler")
+var wg sync.WaitGroup
+
+for i := 1; i <= 5; i++ {
+wg.Add(1)
+
+go worker(i, &wg)
+}
+
+wg.Wait()
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying goroutine scheduler to a small project.
+```bash
+go run main.go
+```
+
+Expected output, with worker order potentially different:
+
+```text
+Worker: 5
+Worker: 2
+Worker: 1
+Worker: 4
+Worker: 3
+```
+
+Each worker runs in its own goroutine. The `WaitGroup` makes the main goroutine wait until all workers finish.
+
+The output order is not guaranteed because goroutines are scheduled independently.
+
+---
+
+## 3. The G-M-P Scheduler Model
+
+Go's runtime scheduler is commonly explained using three components: G, M, and P.
+
+Understanding these components is essential for understanding how goroutines execute.
+
+### G: Goroutine
+
+G represents a goroutine.
+
+It contains runtime information about a goroutine, including:
+
+- Its execution stack.
+- Its current status.
+- Its instruction pointer and execution context.
+- Scheduling-related information.
+
+A goroutine can be runnable, running, waiting, or in another runtime state.
+
+### M: Machine
+
+M represents an operating system thread.
+
+An M executes Go code on a CPU. It needs a P before it can execute ordinary Go code.
+
+The runtime can create additional Ms when necessary, such as when an existing thread becomes blocked in a system call.
+
+### P: Processor
+
+P represents the resources required to execute Go code.
+
+It is not the same as a physical CPU core. It is a runtime scheduling resource that provides access to scheduling state and other resources needed to execute goroutines.
+
+Each P has a local run queue containing runnable goroutines.
+
+The number of Ps is controlled by `GOMAXPROCS`.
+
+### How G, M, and P work together
+
+The basic relationship is:
+
+- G represents the goroutine that needs to run.
+- M represents the operating system thread that executes it.
+- P provides the runtime resources required for execution.
+
+An M must have a P to execute Go code.
+
+A P can be associated with one M at a time. When that M stops executing Go code or becomes blocked, the runtime can arrange for another M to use the P.
+
+This allows Go to keep runnable goroutines progressing even when an operating system thread is blocked.
+
+---
+
+## 4. Cooperative and Preemptive Scheduling
+
+Scheduling determines when a goroutine gets CPU time and when it stops running.
+
+Historically, Go relied more heavily on cooperative preemption. Modern Go also supports asynchronous preemption.
+
+### Cooperative scheduling
+
+In cooperative scheduling, a running goroutine gives the scheduler an opportunity to run another goroutine at certain points.
+
+Examples of operations that can create scheduling opportunities include:
+
+- Channel operations.
+- Blocking synchronization operations.
+- Function calls where runtime scheduling checks can occur.
+- Operations that cause the goroutine to wait.
+
+A problem with purely cooperative scheduling is that a goroutine performing a long-running operation without reaching a scheduling point could keep running for too long.
+
+Consider a CPU-intensive loop:
+
+```go
+for {
+// Long-running computation
+}
+```
+
+If the runtime could not interrupt this goroutine, other runnable goroutines might wait too long.
+
+### Asynchronous preemption
+
+Go introduced asynchronous goroutine preemption in Go 1.14.
+
+This allows the runtime to interrupt a running goroutine at suitable points, even when the goroutine does not explicitly cooperate by blocking or yielding.
+
+It improves scheduler responsiveness, especially when a goroutine performs long-running CPU-bound work.
+
+Asynchronous preemption does not mean that the runtime can interrupt execution at absolutely any machine instruction. It uses safe points and runtime mechanisms to interrupt execution without compromising program correctness.
+
+### Why preemption matters
+
+Suppose one goroutine performs a long computation while another handles a time-sensitive task.
+
+Without effective preemption, the second goroutine might wait unnecessarily.
+
+With asynchronous preemption, the runtime has more opportunities to give other runnable goroutines CPU time.
+
+Preemption does not guarantee equal CPU time for every goroutine. The scheduler manages execution according to runtime needs and available resources.
+
+---
+
+## 5. Run Queues and Work Stealing
+
+The scheduler needs a place to keep goroutines that are ready to execute.
+
+Go uses local run queues associated with Ps and a global run queue.
+
+### Local run queues
+
+Each P has a local run queue containing runnable goroutines.
+
+When an M executes a goroutine using a P, the runtime can select another runnable goroutine from that P's local queue.
+
+Local queues reduce contention because Ps do not need to access one shared queue for every scheduling decision.
+
+### Global run queue
+
+The runtime also maintains a global run queue.
+
+Runnable goroutines can be placed there when appropriate. The scheduler periodically checks the global queue so that work does not remain there indefinitely.
+
+The global queue helps balance work across the scheduler.
+
+### Work stealing
+
+A P can run out of local work while another P still has runnable goroutines.
+
+To balance execution, the scheduler can steal work from another P's local run queue.
+
+For example:
+
+1. P1 has many runnable goroutines.
+2. P2 has an empty local run queue.
+3. P2 looks for work elsewhere.
+4. P2 may steal some goroutines from P1.
+5. Both Ps can now execute work.
+
+This mechanism helps prevent one P from remaining idle while another has a large amount of pending work.
+
+### Why local queues matter
+
+Imagine a program that creates thousands of goroutines.
+
+If every scheduling decision required accessing one shared global queue, the queue could become a contention point.
+
+Local queues allow much of the scheduling work to happen independently. Work stealing provides a way to redistribute tasks when the workload becomes unbalanced.
+
+The scheduler's actual queue-management rules are more sophisticated than this simplified explanation, but the model is useful for understanding its behavior.
+
+---
+
+## 6. Understanding GOMAXPROCS
+
+`GOMAXPROCS` controls the maximum number of Ps that can execute Go code simultaneously.
+
+It does not directly control the number of goroutines or the maximum number of operating system threads.
+
+For example:
+
+```go
+runtime.GOMAXPROCS(2)
+```
+
+This configures the runtime to use at most two Ps for simultaneous execution of Go code.
+
+That means up to two goroutines can execute Go code at the same time through those Ps.
+
+Other goroutines can remain runnable or waiting.
+
+### Check the current value
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func main() {
+fmt.Println("Logical CPUs:", runtime.NumCPU())
+fmt.Println("GOMAXPROCS:", runtime.GOMAXPROCS(0))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Example output:
+
+```text
+Logical CPUs: 8
+GOMAXPROCS: 8
+```
+
+The actual values depend on the machine, Go version, and runtime configuration.
+
+Passing zero to `runtime.GOMAXPROCS` returns the current setting without changing it.
+
+### Change GOMAXPROCS programmatically
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func main() {
+previous := runtime.GOMAXPROCS(2)
+
+fmt.Println("Previous GOMAXPROCS:", previous)
+fmt.Println("Current GOMAXPROCS:", runtime.GOMAXPROCS(0))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Example output:
+
+```text
+Previous GOMAXPROCS: 8
+Current GOMAXPROCS: 2
+```
+
+The previous value is machine-dependent.
+
+### Configure it through an environment variable
+
+You can also configure the runtime before starting your application:
+
+```bash
+GOMAXPROCS=2 go run main.go
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:GOMAXPROCS = "2"
+go run main.go
+```
+
+Modern Go versions may adjust the default `GOMAXPROCS` based on available CPU resources and runtime configuration.
+
+### GOMAXPROCS is not a goroutine limit
+
+This distinction is important.
+
+```go
+runtime.GOMAXPROCS(2)
+```
+
+It does not mean that only two goroutines can exist.
+
+You can still create thousands of goroutines. The setting limits how many Ps can execute Go code simultaneously, not how many goroutines the program can create.
+
+---
+
+## 7. What Happens When a Goroutine Blocks?
+
+A goroutine can stop executing because it needs something that is not immediately available.
+
+Examples include:
+
+- Waiting to receive from a channel.
+- Waiting to acquire a mutex.
+- Waiting for network data.
+- Waiting for a system call to finish.
+- Sleeping for a specified duration.
+
+The runtime handles different blocking situations differently.
+
+### Blocking on channels
+
+Consider:
+
+```go
+value := <-ch
+```
+
+If the channel has no value available and no sender can provide one immediately, the goroutine waits.
+
+The runtime marks the goroutine as waiting and allows other runnable goroutines to execute.
+
+The operating system thread does not need to remain dedicated to that waiting goroutine.
+
+### Blocking on a mutex
+
+Consider:
+
+```go
+mu.Lock()
+```
+
+If another goroutine holds the mutex, the current goroutine may have to wait.
+
+The runtime manages the waiting goroutine and allows other work to proceed.
+
+Excessive mutex contention can still reduce performance because goroutines spend time waiting instead of performing useful work.
+
+### Sleeping
+
+The following operation suspends the current goroutine:
+
+```go
+time.Sleep(time.Second)
+```
+
+The goroutine becomes waiting until its timer expires.
+
+The scheduler can use the available execution resources for other goroutines.
+
+---
+
+## 8. System Calls and the Scheduler
+
+A system call allows a program to request a service from the operating system.
+
+Examples include certain file operations, process operations, and other interactions with the operating system.
+
+Some system calls can block an operating system thread.
+
+When an M enters a blocking system call, it may remain blocked until the operating system operation completes.
+
+However, Go does not necessarily stop the entire application.
+
+### What happens during a blocking system call?
+
+A simplified sequence is:
+
+1. An M is executing a goroutine using a P.
+2. The goroutine enters a blocking system call.
+3. The M becomes blocked inside the operating system call.
+4. The runtime can detach the P from that blocked M.
+5. Another available M can acquire the P.
+6. Other runnable goroutines continue executing.
+
+When the system call finishes, the original goroutine can become runnable again.
+
+The runtime can schedule it when execution resources become available.
+
+### Important distinction
+
+A blocked system call can block an operating system thread, but it does not necessarily block the P or the entire Go program.
+
+The runtime manages this situation by allowing another M to execute goroutines using the available P.
+
+Some system calls and runtime-managed operations have different behavior. The details depend on the operation and platform.
+
+---
+
+## 9. The Network Poller
+
+Network operations are an important example of how Go avoids unnecessarily blocking operating system threads.
+
+The Go runtime integrates a network poller with operating system mechanisms such as:
+
+- epoll on Linux.
+- kqueue on BSD-derived systems and macOS.
+- IOCP on Windows.
+
+The network poller helps the runtime monitor network connections and determine when they are ready for operations such as reading or writing.
+
+### How it works
+
+Imagine a goroutine trying to read from a network connection.
+
+If the connection does not have data available, the runtime can park the goroutine and register the relevant network operation with the poller.
+
+The goroutine waits without requiring an operating system thread to remain blocked for the entire waiting period.
+
+When the connection becomes ready, the poller notifies the runtime.
+
+The runtime can then make the waiting goroutine runnable again.
+
+### Simplified flow
+
+```text
+Goroutine starts network read
+|
+v
+Data available?
+/ \
+Yes No
+| |
+v v
+Continue Register with
+reading network poller
+|
+v
+Goroutine waits
+|
+v
+Connection becomes ready
+|
+v
+Goroutine becomes runnable
+|
+v
+Continue reading
+```
+
+### Why this is useful
+
+A server might have thousands of connections, but most connections are not continuously sending data.
+
+If every waiting connection required a dedicated blocked operating system thread, resource usage could become much higher.
+
+The network poller allows Go to manage many waiting network operations efficiently.
+
+This is one reason Go is well suited to network servers and concurrent I/O applications.
+
+---
+
+## 10. Goroutine States
+
+A goroutine moves between different runtime states during its lifetime.
+
+The most important conceptual states are:
+
+### Runnable
+
+The goroutine is ready to execute but is waiting for CPU time.
+
+It may be in a local run queue, the global run queue, or another scheduler-related location.
+
+### Running
+
+The goroutine is currently executing on an operating system thread with a P.
+
+### Waiting
+
+The goroutine cannot continue until an event occurs.
+
+Examples include waiting for:
+
+- A channel operation.
+- A mutex.
+- A network event.
+- A timer.
+- A synchronization operation.
+
+### Dead
+
+The goroutine has completed execution and is no longer active.
+
+### State transitions
+
+A simplified lifecycle looks like this:
+
+```text
+Created
+|
+v
+Runnable
+|
+v
+Running
+/ | \
+/ | \
+v v v
+Waiting Runnable Dead
+|
+v
+Runnable
+|
+v
+Running
+```
+
+The actual runtime has additional states and transitions. This simplified model is enough to understand the common lifecycle.
+
+### Inspect goroutine count
+
+Go provides `runtime.NumGoroutine` to report the number of goroutines currently existing in the program.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+"time"
+)
+
+func main() {
+for i := 0; i < 5; i++ {
+go func() {
+time.Sleep(2 * time.Second)
+}()
+}
+
+fmt.Println("Goroutines:", runtime.NumGoroutine())
+
+time.Sleep(3 * time.Second)
+
+fmt.Println("Goroutines after completion:", runtime.NumGoroutine())
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Example output:
+
+```text
+Goroutines: 6
+Goroutines after completion: 1
+```
+
+The initial count includes the main goroutine and the five additional goroutines.
+
+The exact count can vary if other runtime or application goroutines are active.
+
+---
+
+## 11. Inspecting Scheduler Activity with GODEBUG
+
+Go provides runtime debugging options through the `GODEBUG` environment variable.
+
+One useful option is `schedtrace`.
+
+It prints scheduler statistics at regular intervals, helping you understand how the runtime is managing execution.
+
+### Enable scheduler tracing
+
+Run your Go application like this:
+
+```bash
+GODEBUG=schedtrace=1000 go run main.go
+```
+
+The value `1000` means the runtime prints scheduler information approximately every 1000 milliseconds.
+
+You can also enable more detailed scheduler tracing:
+
+```bash
+GODEBUG=schedtrace=1000,scheddetail=1 go run main.go
+```
+
+`scheddetail=1` provides more detailed information about scheduler state.
+
+### Understanding schedtrace output
+
+A simplified scheduler trace may look like this:
+
+```text
+SCHED 1000ms: gomaxprocs=4 idleprocs=2 threads=6 spinningthreads=0 needspinning=0 idlethreads=3 runqueue=5 [2 0 1 0]
+```
+
+The exact format and values depend on the Go version and runtime state.
+
+Common fields include:
+
+| Field | Meaning |
+|---|---|
+| `gomaxprocs` | Number of Ps available for Go execution |
+| `idleprocs` | Number of idle Ps |
+| `threads` | Number of operating system threads managed by the runtime |
+| `spinningthreads` | Threads actively looking for runnable work |
+| `idlethreads` | Threads currently idle |
+| `runqueue` | Number of goroutines in the global run queue |
+| Values in brackets | Runnable goroutines in individual P local queues |
+
+Do not assume that a larger thread count means a performance problem. The runtime may need additional threads for blocking system calls, background work, or other operations.
+
+### Why scheduler tracing is useful
+
+Scheduler tracing can help investigate:
+
+- A large number of runnable goroutines.
+- High thread counts.
+- Scheduling imbalance.
+- Idle processors while work is expected.
+- Unexpected scheduler activity.
+
+However, scheduler traces are diagnostic information, not a complete performance analysis.
+
+Use them alongside CPU profiling, memory profiling, execution tracing, and application-level metrics.
+
+---
+
+## 12. Complete Example: Launch Many Goroutines and Observe Scheduling
+
+Now build a small program that creates many CPU-bound goroutines.
+
+The example will:
+
+- Create multiple worker goroutines.
+- Perform CPU-intensive calculations.
+- Use a `WaitGroup` to wait for completion.
+- Print the configured `GOMAXPROCS`.
+- Allow scheduler activity to be observed with `schedtrace`.
+
+### Project structure
+
+```text
+scheduler-demo/
+└── main.go
+```
+
+### main.go
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+"sync"
+"time"
+)
+
+const (
+workerCount = 100
+iterations = 5_000_000
+)
+
+func worker(id int, wg *sync.WaitGroup) {
+defer wg.Done()
+
+var result uint64
+
+for i := 0; i < iterations; i++ {
+result += uint64(i % 100)
+}
+
+fmt.Printf(
+"Worker %d finished: result=%d\n",
+id,
+result,
+)
+}
+
+func main() {
+fmt.Println("Goroutine scheduler demonstration")
+
+fmt.Println("Logical CPUs:", runtime.NumCPU())
+fmt.Println("GOMAXPROCS:", runtime.GOMAXPROCS(0))
+
+fmt.Println("Starting workers:", workerCount)
+
+start := time.Now()
+
+var wg sync.WaitGroup
+
+wg.Add(workerCount)
+
+for i := 1; i <= workerCount; i++ {
+go worker(i, &wg)
+}
+
+wg.Wait()
+
+fmt.Println("All workers completed")
+fmt.Println("Elapsed:", time.Since(start))
+fmt.Println("Goroutines:", runtime.NumGoroutine())
+}
+```
+
+### Run the program
+
+```bash
+go run main.go
+```
+
+Example output:
+
+```text
+Goroutine scheduler demonstration
+Logical CPUs: 8
+GOMAXPROCS: 8
+Starting workers: 100
+Worker 4 finished: result=247500000
+Worker 2 finished: result=247500000
+Worker 7 finished: result=247500000
+...
+Worker 100 finished: result=247500000
+All workers completed
+Elapsed: 1.2s
+Goroutines: 1
+```
+
+The actual worker order and execution time will vary.
+
+Each worker performs CPU-intensive work. The runtime schedules these 100 goroutines across the available Ps and operating system threads.
+
+The goroutines do not all execute simultaneously. If `GOMAXPROCS` is 8, at most eight Ps can execute Go code simultaneously.
+
+### Observe scheduler activity
+
+Run:
+
+```bash
+GODEBUG=schedtrace=1000 go run main.go
+```
+
+You may see output similar to:
+
+```text
+SCHED 0ms: gomaxprocs=8 idleprocs=8 threads=5 spinningthreads=0
+SCHED 1000ms: gomaxprocs=8 idleprocs=0 threads=9 spinningthreads=1
+```
+
+The values are illustrative. Your actual output will depend on the machine, Go version, workload, and runtime state.
+
+### Compare different GOMAXPROCS settings
+
+Run with one P:
+
+```bash
+GOMAXPROCS=1 go run main.go
+```
+
+Run with two Ps:
+
+```bash
+GOMAXPROCS=2 go run main.go
+```
+
+Run with four Ps:
+
+```bash
+GOMAXPROCS=4 go run main.go
+```
+
+Compare the elapsed times.
+
+You may observe that increasing `GOMAXPROCS` improves execution time because more CPU-bound work can run simultaneously.
+
+However, more Ps do not always mean better performance. Results depend on available CPU resources, scheduling overhead, memory bandwidth, workload characteristics, and other processes using the machine.
+
+### What you learned from this example
+
+- Creating 100 goroutines does not create 100 operating system threads.
+- The runtime distributes runnable goroutines across available Ps.
+- CPU-bound goroutines compete for execution time.
+- `GOMAXPROCS` controls simultaneous Go execution through Ps.
+- `schedtrace` exposes useful scheduler statistics.
+- `WaitGroup` ensures that the program does not exit before its workers finish.
+
+---
+
+## 13. Scheduler Performance Considerations
+
+Understanding the scheduler also helps explain why some concurrent programs perform poorly.
+
+Creating goroutines is relatively inexpensive, but goroutines are not free.
+
+Every goroutine requires runtime bookkeeping and stack memory. A very large number of goroutines can increase memory usage and scheduling work.
+
+### Too many CPU-bound goroutines
+
+Suppose a machine has four available Ps and a program creates thousands of CPU-bound goroutines.
+
+Only four goroutines can execute Go code simultaneously through those Ps.
+
+The remaining runnable goroutines must wait for execution time.
+
+Creating more goroutines than necessary can increase scheduling overhead without improving CPU throughput.
+
+### Too many blocked goroutines
+
+Blocked goroutines do not continuously consume CPU time, but they still occupy memory and runtime resources.
+
+For example, a server that creates an unlimited goroutine for every incoming request can accumulate a large number of waiting goroutines during high traffic.
+
+A bounded worker pool can help control concurrency.
+
+### Workload matters
+
+Different workloads benefit from different concurrency strategies.
+
+- CPU-bound workloads are limited by available CPU execution resources.
+- Network I/O workloads often contain substantial waiting time.
+- Database workloads may be limited by connection pools or database capacity.
+- Lock-heavy workloads can be limited by synchronization contention.
+
+The scheduler helps manage goroutines, but it cannot eliminate bottlenecks in the application or external systems.
+
+### Do not tune GOMAXPROCS blindly
+
+Changing `GOMAXPROCS` without measuring performance can make an application slower.
+
+For example, a workload with heavy lock contention may not improve when more Ps are available.
+
+Start with the runtime default, measure the application, and adjust only when profiling or benchmarks indicate a reason.
+
+---
+
+## 14. Common Mistakes
+
+### Mistake 1: Assuming one goroutine equals one OS thread
+
+A goroutine is not an operating system thread.
+
+The runtime schedules many goroutines over a smaller number of operating system threads.
+
+Creating 100 goroutines does not necessarily create 100 OS threads.
+
+### Mistake 2: Thinking GOMAXPROCS limits goroutine count
+
+`GOMAXPROCS` controls how many Ps can execute Go code simultaneously.
+
+It does not limit how many goroutines can be created.
+
+A program with `GOMAXPROCS=2` can still create thousands of goroutines.
+
+### Mistake 3: Assuming goroutine execution order
+
+Launching goroutines does not guarantee their execution order.
+
+This code:
+
+```go
+go first()
+go second()
+```
+
+does not guarantee that `first` finishes before `second`.
+
+Use channels, mutexes, or other synchronization mechanisms when ordering matters.
+
+### Mistake 4: Assuming blocking one goroutine blocks the whole program
+
+A goroutine waiting on a channel does not automatically stop other goroutines.
+
+The runtime can schedule other runnable goroutines.
+
+A blocking system call can block an operating system thread, but the runtime can arrange for other threads to continue executing Go code.
+
+### Mistake 5: Believing asynchronous preemption can interrupt anywhere
+
+Go supports asynchronous preemption, but it does not interrupt execution at every arbitrary machine instruction.
+
+The runtime uses safe points and other mechanisms to preserve program correctness.
+
+### Mistake 6: Creating unlimited goroutines
+
+Goroutines are lightweight, not free.
+
+Unbounded goroutine creation can increase memory consumption, queueing, and scheduling overhead.
+
+Use bounded concurrency when the workload requires resource limits.
+
+### Mistake 7: Treating scheduler traces as complete profiling data
+
+`schedtrace` provides scheduler statistics.
+
+It does not explain every CPU hotspot, allocation, memory leak, or lock contention problem.
+
+Use the appropriate profiling and tracing tools for deeper investigation.
+
+### Mistake 8: Assuming more Ps always improve performance
+
+Increasing `GOMAXPROCS` can improve parallel execution for some CPU-bound workloads.
+
+It can also increase contention or provide no improvement when another resource is the bottleneck.
+
+Measure before changing the setting.
+
+---
+
+## 15. Practice Exercises
+
+### Exercise 1: Inspect GOMAXPROCS
+
+Write a program that prints:
+
+- The number of logical CPUs.
+- The current `GOMAXPROCS` value.
+- The previous value after changing `GOMAXPROCS` to 2.
+- The new value after the change.
+
+Run the program with different `GOMAXPROCS` environment variable settings.
+
+**Goal:** Understand the difference between logical CPUs and the runtime's configured execution capacity.
+
+### Exercise 2: Create and Count Goroutines
+
+Create 50 goroutines.
+
+Each goroutine should:
+
+1. Sleep for two seconds.
+2. Print its worker ID.
+3. Finish execution.
+
+Use a `sync.WaitGroup` to wait for completion.
+
+Print `runtime.NumGoroutine` before and after the workers finish.
+
+**Goal:** Observe how goroutines can wait without requiring one dedicated operating system thread each.
+
+### Exercise 3: Observe Scheduler Traces
+
+Modify the complete scheduler example to use 200 workers.
+
+Run it with:
+
+```bash
+GOMAXPROCS=1 GODEBUG=schedtrace=1000 go run main.go
+```
+
+Then run:
+
+```bash
+GOMAXPROCS=4 GODEBUG=schedtrace=1000 go run main.go
+```
+
+Compare the scheduler output and elapsed time.
+
+**Goal:** Understand how the number of Ps influences concurrent CPU execution.
+
+### Solutions
+
+#### Solution 1: Inspect GOMAXPROCS
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+)
+
+func main() {
+fmt.Println("Logical CPUs:", runtime.NumCPU())
+
+current := runtime.GOMAXPROCS(0)
+fmt.Println("Current:", current)
+
+previous := runtime.GOMAXPROCS(2)
+
+fmt.Println("Previous:", previous)
+fmt.Println("New:", runtime.GOMAXPROCS(0))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Example output:
+
+```text
+Logical CPUs: 8
+Current: 8
+Previous: 8
+New: 2
+```
+
+Your values may differ depending on your machine and environment.
+
+#### Solution 2: Create and Count Goroutines
+
+```go
+package main
+
+import (
+"fmt"
+"runtime"
+"sync"
+"time"
+)
+
+func main() {
+var wg sync.WaitGroup
+
+for i := 1; i <= 50; i++ {
+wg.Add(1)
+
+go func(id int) {
+defer wg.Done()
+
+time.Sleep(2 * time.Second)
+
+fmt.Println("Worker:", id)
+}(i)
+}
+
+fmt.Println("Active goroutines:", runtime.NumGoroutine())
+
+wg.Wait()
+
+fmt.Println("Goroutines after completion:", runtime.NumGoroutine())
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Example output:
+
+```text
+Active goroutines: 51
+Worker: 3
+Worker: 12
+Worker: 7
+...
+Goroutines after completion: 1
+```
+
+The worker output order is not guaranteed.
+
+#### Solution 3: Observe Scheduler Traces
+
+Use the complete scheduler example from Section 12 and change:
+
+```go
+const (
+workerCount = 200
+iterations = 5_000_000
+)
+```
+
+Run with one P:
+
+```bash
+GOMAXPROCS=1 GODEBUG=schedtrace=1000 go run main.go
+```
+
+Then run with four Ps:
+
+```bash
+GOMAXPROCS=4 GODEBUG=schedtrace=1000 go run main.go
+```
+
+Compare:
+
+- `gomaxprocs`.
+- `idleprocs`.
+- `threads`.
+- `runqueue`.
+- Total elapsed time.
+
+With one P, only one goroutine can execute Go code at a time through the scheduler.
+
+With four Ps, up to four goroutines can execute Go code simultaneously.
+
+The four-P configuration may finish faster for this CPU-bound workload, but the exact result depends on your hardware and environment.
+
+---
+
+## Summary
+
+- Go has its own runtime scheduler to manage goroutines efficiently without requiring one operating system thread per goroutine.
+- Goroutines are lightweight execution units managed by the Go runtime, while operating system threads are managed by the operating system.
+- The G-M-P model describes the relationship between goroutines, operating system threads, and runtime processors.
+- Cooperative scheduling provides opportunities for other goroutines to execute when the current goroutine reaches scheduling points.
+- Go 1.14 introduced asynchronous preemption, improving the runtime's ability to interrupt long-running goroutines at suitable points.
+- The scheduler uses local run queues, a global run queue, and work stealing to distribute runnable goroutines.
+- `GOMAXPROCS` controls how many Ps can execute Go code simultaneously, not how many goroutines can exist.
+- Blocking operations such as channel waits and mutex waits allow the runtime to schedule other runnable goroutines.
+- Blocking system calls can block operating system threads, while the runtime can arrange for other threads to continue executing Go code.
+- The network poller helps Go efficiently manage waiting network operations using operating system facilities.
+- `runtime.NumGoroutine` helps inspect the number of existing goroutines.
+- `GODEBUG=schedtrace=1000` provides periodic scheduler statistics, while `scheddetail=1` provides more detailed information.
+- Good concurrency design requires measuring workload behavior rather than blindly increasing goroutine counts or changing `GOMAXPROCS`.

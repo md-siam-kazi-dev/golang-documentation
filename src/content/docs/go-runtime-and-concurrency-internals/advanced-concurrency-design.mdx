@@ -1,36 +1,2042 @@
 ---
 title: "Advanced Concurrency Design"
-description: "Learn about advanced concurrency design in Go."
 order: 10
 section: "Go - Runtime & Concurrency Internals"
-slug: "advanced-concurrency-design"
+description: "Learn to design reliable Go concurrency using ownership, worker pools, pipelines, cancellation, graceful shutdown, and structured error handling."
 ---
 
-## Overview
+Imagine a busy restaurant kitchen. Customers place orders, several cooks prepare different dishes, and a manager coordinates the work. If every cook can change every order, nobody knows who is responsible for a mistake. If too many orders arrive, the kitchen becomes overloaded. And when the restaurant closes, the manager must stop accepting orders while allowing active dishes to finish safely.
 
-Advanced Concurrency Design fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Concurrent Go programs face the same problems. Goroutines provide execution, but good concurrency design requires clear ownership, controlled workloads, cancellation, error propagation, and predictable shutdown.
 
-## Key Concepts
+This lesson combines these ideas into practical patterns for building reliable concurrent applications.
 
-- Understand the core idea behind advanced concurrency design.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Designing Concurrency Around Ownership
+
+Ownership means deciding which goroutine is responsible for a piece of mutable state.
+
+Instead of allowing many goroutines to modify the same data, give one goroutine responsibility for that data. Other goroutines communicate with its owner through channels or request operations through a defined synchronization mechanism.
+
+This makes concurrent behavior easier to understand because every shared resource has an explicit coordination rule.
+
+### 1.1 The ownership principle
+
+Consider a shared map containing user information.
+
+If several goroutines write to the map simultaneously without synchronization, the program has a data race and may panic because ordinary Go maps are not safe for concurrent writes.
+
+There are two common designs:
+
+- Mutex ownership: Multiple goroutines can access the map, but every access follows the same mutex rule.
+- Goroutine ownership: One goroutine owns the map and processes requests sent through channels.
+
+The second approach is useful when state changes naturally belong to one coordinator.
+
+### 1.2 Shared state with a mutex
+
+A mutex is suitable when multiple goroutines need direct access to the same state.
 
 ```go
+// File: mutex-ownership.go
+
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+type Counter struct {
+    mu    sync.Mutex
+    value int
+}
+
+func (c *Counter) Increment() {
+    c.mu.Lock()
+    defer c.mu.Unlock()
+
+    c.value++
+}
+
+func (c *Counter) Value() int {
+    c.mu.Lock()
+    defer c.mu.Unlock()
+
+    return c.value
+}
+
+func main() {
+    var wg sync.WaitGroup
+    counter := &Counter{}
+
+    for i := 0; i < 100; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+            counter.Increment()
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println("Counter:", counter.Value())
+}
+```
+
+Run it:
+
+```bash
+go run mutex-ownership.go
+```
+
+Expected output:
+
+```text
+Counter: 100
+```
+
+The `Counter` type owns its synchronization rule. Callers do not need to know how the internal value is protected.
+
+This is a useful API design principle: keep synchronization close to the state it protects.
+
+### 1.3 Single-goroutine ownership
+
+A single goroutine can own a map and process all operations.
+
+```go
+// File: goroutine-ownership.go
+
+package main
+
+import "fmt"
+
+type Request struct {
+    key   string
+    value string
+    read  chan string
+}
+
+func storeOwner(requests <-chan Request, done chan<- struct{}) {
+    defer close(done)
+
+    data := make(map[string]string)
+
+    for request := range requests {
+        if request.read != nil {
+            request.read <- data[request.key]
+            continue
+        }
+
+        data[request.key] = request.value
+    }
+}
+
+func main() {
+    requests := make(chan Request)
+    done := make(chan struct{})
+
+    go storeOwner(requests, done)
+
+    requests <- Request{
+        key:   "language",
+        value: "Go",
+    }
+
+    result := make(chan string)
+
+    requests <- Request{
+        key:  "language",
+        read: result,
+    }
+
+    fmt.Println("Value:", <-result)
+
+    close(requests)
+    <-done
+}
+```
+
+Run it:
+
+```bash
+go run goroutine-ownership.go
+```
+
+Expected output:
+
+```text
+Value: Go
+```
+
+The owner goroutine is the only goroutine that accesses the map. Requests are serialized through the channel, so no mutex is required for the map itself.
+
+Notice that the caller waits for the read response. A request-response protocol should make it clear when an operation has completed.
+
+### 1.4 Ownership does not mean channels for everything
+
+Channels are useful for transferring work and coordinating goroutines, but they are not automatically better than mutexes.
+
+Choose based on the problem:
+
+| Situation | Suitable design |
+| --- | --- |
+| Protecting a small shared counter | Mutex or atomic |
+| Updating related fields together | Mutex |
+| One goroutine processes a stream of events | Channel ownership |
+| Sending jobs to multiple workers | Job channel |
+| Publishing immutable configuration | Atomic pointer |
+| Coordinating shutdown | Context and completion channel |
+
+The important question is not whether a program uses channels or mutexes. It is whether ownership and synchronization are clear.
+
+---
+
+## 2. Worker Pools and Backpressure
+
+A worker pool is a group of goroutines that process jobs from a shared queue.
+
+Worker pools are useful when a program needs concurrency but must limit how much work happens simultaneously.
+
+For example, an API might receive thousands of image-processing requests. Creating a new goroutine for every request can consume too much memory and overload external services.
+
+A worker pool limits the number of active workers.
+
+### 2.1 Basic worker pool design
+
+A worker pool normally contains:
+
+- A job channel that receives work.
+- A fixed number of worker goroutines.
+- A result destination or another way to report completion.
+- A shutdown mechanism.
+
+The job channel acts as a queue between producers and workers.
+
+```go
+// File: worker-pool.go
+
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func worker(
+    id int,
+    jobs <-chan int,
+    results chan<- int,
+    wg *sync.WaitGroup,
+) {
+    defer wg.Done()
+
+    for job := range jobs {
+        fmt.Printf("Worker %d processing job %d\n", id, job)
+        results <- job * job
+    }
+}
+
+func main() {
+    const workerCount = 3
+    const jobCount = 6
+
+    jobs := make(chan int)
+    results := make(chan int, jobCount)
+
+    var wg sync.WaitGroup
+
+    for i := 1; i <= workerCount; i++ {
+        wg.Add(1)
+        go worker(i, jobs, results, &wg)
+    }
+
+    go func() {
+        for i := 1; i <= jobCount; i++ {
+            jobs <- i
+        }
+
+        close(jobs)
+    }()
+
+    go func() {
+        wg.Wait()
+        close(results)
+    }()
+
+    for result := range results {
+        fmt.Println("Result:", result)
+    }
+}
+```
+
+Run it:
+
+```bash
+go run worker-pool.go
+```
+
+Possible output:
+
+```text
+Worker 1 processing job 1
+Worker 2 processing job 2
+Worker 3 processing job 3
+Result: 1
+Result: 4
+Worker 1 processing job 4
+Result: 9
+Worker 2 processing job 5
+Result: 16
+Worker 3 processing job 6
+Result: 25
+Result: 36
+```
+
+The exact worker assignment and output order may vary because goroutines execute concurrently.
+
+The pool has three workers, so at most three jobs are actively processed at the same time.
+
+### 2.2 Why a bounded queue matters
+
+An unbuffered channel has no waiting capacity. A sender must wait until a receiver is ready.
+
+A buffered channel can hold a limited number of jobs:
+
+```go
+jobs := make(chan int, 100)
+```
+
+This allows the producer to submit up to 100 jobs without immediately waiting for a worker.
+
+However, increasing the buffer does not increase processing capacity. It only increases the amount of queued work the program can hold.
+
+A very large queue can hide overload rather than solve it.
+
+### 2.3 Understanding backpressure
+
+Backpressure means slowing down or rejecting incoming work when the system cannot process it quickly enough.
+
+Suppose:
+
+- Producers generate 1,000 jobs per second.
+- Workers complete 500 jobs per second.
+- The queue has limited capacity.
+
+The queue will eventually fill because incoming work exceeds processing capacity.
+
+Without backpressure, memory usage can grow continuously. With backpressure, the system can make producers wait, reject work, or reduce the rate at which new jobs arrive.
+
+Common backpressure strategies include:
+
+- Blocking: Producers wait until queue capacity becomes available.
+- Rejecting: Return an error when the queue is full.
+- Dropping: Discard work that is optional or outdated.
+- Rate limiting: Restrict how quickly new work is accepted.
+- Scaling: Add workers when resources permit.
+
+### 2.4 Rejecting work when the queue is full
+
+A non-blocking send can reject a job if the queue has no available capacity.
+
+```go
+// File: worker-backpressure.go
+
 package main
 
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Advanced Concurrency Design")
+    jobs := make(chan int, 2)
+
+    for i := 1; i <= 4; i++ {
+        select {
+        case jobs <- i:
+            fmt.Println("Accepted:", i)
+        default:
+            fmt.Println("Rejected:", i)
+        }
+    }
+
+    close(jobs)
 }
 ```
 
-## Next Steps
+Run it:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying advanced concurrency design to a small project.
+```bash
+go run worker-backpressure.go
+```
+
+Expected output:
+
+```text
+Accepted: 1
+Accepted: 2
+Rejected: 3
+Rejected: 4
+```
+
+No worker is consuming jobs in this example, so the two available queue slots fill immediately.
+
+In a real service, rejection should be communicated to the caller through an appropriate response, such as an HTTP 429 Too Many Requests or 503 Service Unavailable, depending on the reason.
+
+Backpressure is a capacity-management decision, not just a channel feature.
+
+---
+
+## 3. Pipelines and Fan-Out/Fan-In
+
+A pipeline divides a large operation into multiple stages.
+
+Each stage receives data, performs a transformation, and sends its output to another stage.
+
+For example, a document-processing service might:
+
+1. Read document identifiers.
+2. Load document contents.
+3. Extract information.
+4. Store the results.
+
+Each stage can have its own concurrency level.
+
+### 3.1 Basic pipeline structure
+
+A simple pipeline might contain:
+
+```text
+Input
+  |
+  v
+Stage 1
+  |
+  v
+Stage 2
+  |
+  v
+Stage 3
+  |
+  v
+Output
+```
+
+A channel connects each stage.
+
+This structure separates responsibilities and allows stages to work concurrently.
+
+```go
+// File: pipeline-basic.go
+
+package main
+
+import "fmt"
+
+func generate(numbers ...int) <-chan int {
+    out := make(chan int)
+
+    go func() {
+        defer close(out)
+
+        for _, number := range numbers {
+            out <- number
+        }
+    }()
+
+    return out
+}
+
+func square(input <-chan int) <-chan int {
+    out := make(chan int)
+
+    go func() {
+        defer close(out)
+
+        for number := range input {
+            out <- number * number
+        }
+    }()
+
+    return out
+}
+
+func printResults(input <-chan int) {
+    for result := range input {
+        fmt.Println(result)
+    }
+}
+
+func main() {
+    numbers := generate(1, 2, 3, 4, 5)
+    results := square(numbers)
+
+    printResults(results)
+}
+```
+
+Run it:
+
+```bash
+go run pipeline-basic.go
+```
+
+Expected output:
+
+```text
+1
+4
+9
+16
+25
+```
+
+The generator owns the input channel and closes it when all values have been sent. The transformation stage owns its output channel and closes it after consuming all input.
+
+A useful rule is that the goroutine responsible for sending all values to a channel should normally be responsible for closing it.
+
+### 3.2 Fan-out
+
+Fan-out means distributing work from one input stream to multiple workers.
+
+For example, several workers can consume jobs from the same channel.
+
+```text
+                 +--> Worker 1 --+
+Input --> Jobs --+--> Worker 2 --+--> Results
+                 +--> Worker 3 --+
+```
+
+Each worker receives a different job from the shared channel. A job is normally processed by one worker, not broadcast to every worker.
+
+This is useful when tasks are independent and can be processed concurrently.
+
+### 3.3 Fan-in
+
+Fan-in means combining results from multiple workers into one output stream.
+
+A coordinator can wait for all workers to finish and then close the shared results channel.
+
+The following example combines fan-out and fan-in.
+
+```go
+// File: fan-out-fan-in.go
+
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func worker(
+    id int,
+    jobs <-chan int,
+    results chan<- int,
+    wg *sync.WaitGroup,
+) {
+    defer wg.Done()
+
+    for job := range jobs {
+        results <- job * job
+    }
+}
+
+func main() {
+    const workers = 3
+
+    jobs := make(chan int)
+    results := make(chan int)
+
+    var wg sync.WaitGroup
+
+    for i := 1; i <= workers; i++ {
+        wg.Add(1)
+        go worker(i, jobs, results, &wg)
+    }
+
+    go func() {
+        for i := 1; i <= 8; i++ {
+            jobs <- i
+        }
+
+        close(jobs)
+    }()
+
+    go func() {
+        wg.Wait()
+        close(results)
+    }()
+
+    for result := range results {
+        fmt.Println(result)
+    }
+}
+```
+
+Run it:
+
+```bash
+go run fan-out-fan-in.go
+```
+
+Possible output:
+
+```text
+1
+9
+4
+16
+25
+49
+36
+64
+```
+
+The results may arrive in a different order because workers finish at different times.
+
+If output order matters, include a sequence number with each job and reorder results at a later stage.
+
+### 3.4 Avoiding pipeline bottlenecks
+
+A pipeline does not automatically become faster just because it contains more stages.
+
+For example, if one stage performs slow database operations, that stage may limit the throughput of the entire pipeline.
+
+Consider these design questions:
+
+- Which stage is the slowest?
+- How many concurrent operations can the database safely handle?
+- Should each stage have a separate worker pool?
+- Can a slow stage cause upstream queues to fill?
+- What should happen when one stage fails?
+
+Tune concurrency based on measured capacity rather than creating as many workers as possible.
+
+---
+
+## 4. Context Cancellation Propagation
+
+A concurrent application needs a way to tell goroutines when their work is no longer needed.
+
+Go's `context` package provides cancellation, deadlines, and request-scoped values.
+
+A context can be passed through multiple function calls so that cancellation reaches the goroutines responsible for the work.
+
+### 4.1 Creating and propagating cancellation
+
+A common pattern is to pass `context.Context` as the first argument to functions that perform cancellable work.
+
+```go
+// File: context-cancellation.go
+
+package main
+
+import (
+    "context"
+    "fmt"
+    "time"
+)
+
+func worker(ctx context.Context) {
+    for {
+        select {
+        case <-ctx.Done():
+            fmt.Println("Worker stopped:", ctx.Err())
+            return
+
+        default:
+            fmt.Println("Working...")
+            time.Sleep(300 * time.Millisecond)
+        }
+    }
+}
+
+func main() {
+    ctx, cancel := context.WithCancel(context.Background())
+
+    go worker(ctx)
+
+    time.Sleep(time.Second)
+    cancel()
+
+    time.Sleep(100 * time.Millisecond)
+}
+```
+
+Run it:
+
+```bash
+go run context-cancellation.go
+```
+
+Possible output:
+
+```text
+Working...
+Working...
+Working...
+Working...
+Worker stopped: context canceled
+```
+
+The exact number of work messages can vary.
+
+Calling `cancel` closes the context's `Done` channel. The worker observes that signal and exits.
+
+The short sleep in this demonstration gives the worker time to print its exit message. Production code should use a completion signal instead of relying on timing.
+
+### 4.2 Cancellation is cooperative
+
+Calling `cancel` does not forcibly terminate a goroutine.
+
+Each goroutine must check the context and return when cancellation is requested.
+
+This means the following function is not cancellable while blocked on an ordinary channel send:
+
+```go
+func sendWithoutCancellation(out chan<- int, value int) {
+    out <- value
+}
+```
+
+If nobody receives from `out`, the goroutine can remain blocked forever.
+
+A cancellable send should use `select`:
+
+```go
+func sendWithCancellation(
+    ctx context.Context,
+    out chan<- int,
+    value int,
+) error {
+    select {
+    case out <- value:
+        return nil
+
+    case <-ctx.Done():
+        return ctx.Err()
+    }
+}
+```
+
+Now the goroutine can return when cancellation occurs.
+
+### 4.3 Context cancellation should propagate downstream
+
+If a request handler starts multiple operations, all of them should usually receive a context derived from the request context.
+
+```text
+Request Context
+      |
+      v
+   Service
+   /     \
+  v       v
+Worker A Worker B
+```
+
+When the request is canceled, the workers can stop unnecessary work.
+
+Common context patterns include:
+
+```go
+ctx, cancel := context.WithCancel(parent)
+defer cancel()
+```
+
+```go
+ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+defer cancel()
+```
+
+```go
+ctx, cancel := context.WithDeadline(parent, deadline)
+defer cancel()
+```
+
+Always call the returned cancellation function when the operation is finished. This releases resources associated with the derived context.
+
+### 4.4 Important context rules
+
+- Pass contexts explicitly rather than storing request contexts in long-lived structs.
+- Do not pass `nil` as a context; use `context.Background()` or `context.TODO()` when appropriate.
+- Call cancellation functions to release resources.
+- Check cancellation during long-running operations.
+- Do not assume cancellation interrupts arbitrary blocking functions.
+- Context values should be reserved for request-scoped data, not optional function parameters.
+
+A context is a cancellation and coordination mechanism. It is not a substitute for protecting shared memory.
+
+---
+
+## 5. Graceful Shutdown
+
+Graceful shutdown means stopping an application without abandoning work that should be completed.
+
+A server should normally stop accepting new work, signal active operations to stop or finish, and wait for its goroutines to exit.
+
+This is especially important for HTTP servers, background workers, and message consumers.
+
+### 5.1 A graceful shutdown sequence
+
+A typical shutdown process looks like this:
+
+```text
+Shutdown signal received
+          |
+          v
+Stop accepting new work
+          |
+          v
+Cancel or finish active work
+          |
+          v
+Wait for goroutines
+          |
+          v
+Release resources
+          |
+          v
+Application exits
+```
+
+The exact sequence depends on the application.
+
+For example, an HTTP server can stop accepting new connections and allow active requests to finish within a deadline. A background worker may stop accepting jobs but finish jobs already taken from its queue.
+
+### 5.2 Graceful HTTP server shutdown
+
+Go's `http.Server` provides a `Shutdown` method.
+
+```go
+// File: graceful-http-shutdown.go
+
+package main
+
+import (
+    "context"
+    "errors"
+    "log"
+    "net/http"
+    "os"
+    "os/signal"
+    "syscall"
+    "time"
+)
+
+func main() {
+    mux := http.NewServeMux()
+
+    mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+        time.Sleep(2 * time.Second)
+        w.Write([]byte("Request completed\n"))
+    })
+
+    server := &http.Server{
+        Addr:    ":8080",
+        Handler: mux,
+    }
+
+    serverErrors := make(chan error, 1)
+
+    go func() {
+        log.Println("Server listening on :8080")
+
+        err := server.ListenAndServe()
+
+        if !errors.Is(err, http.ErrServerClosed) {
+            serverErrors <- err
+            return
+        }
+
+        serverErrors <- nil
+    }()
+
+    signalCtx, stop := signal.NotifyContext(
+        context.Background(),
+        os.Interrupt,
+        syscall.SIGTERM,
+    )
+    defer stop()
+
+    select {
+    case <-signalCtx.Done():
+        log.Println("Shutdown signal received")
+
+    case err := <-serverErrors:
+        if err != nil {
+            log.Fatal(err)
+        }
+        return
+    }
+
+    ctx, cancel := context.WithTimeout(
+        context.Background(),
+        10*time.Second,
+    )
+    defer cancel()
+
+    if err := server.Shutdown(ctx); err != nil {
+        log.Println("Graceful shutdown failed:", err)
+
+        if closeErr := server.Close(); closeErr != nil {
+            log.Println("Forced close failed:", closeErr)
+        }
+    }
+
+    if err := <-serverErrors; err != nil {
+        log.Println("Server error:", err)
+    }
+
+    log.Println("Server stopped")
+}
+```
+
+Run it:
+
+```bash
+go run graceful-http-shutdown.go
+```
+
+In another terminal, send a request:
+
+```bash
+curl http://localhost:8080/
+```
+
+Expected response:
+
+```text
+Request completed
+```
+
+Stop the server with Ctrl+C.
+
+Possible server output:
+
+```text
+Server listening on :8080
+Shutdown signal received
+Server stopped
+```
+
+The server waits for active HTTP requests to finish, subject to the shutdown deadline.
+
+If the deadline expires, `Shutdown` returns an error. The example then calls `Close` to force the remaining connections closed.
+
+`Shutdown` does not automatically manage arbitrary goroutines started by application code. Background workers need their own cancellation and completion strategy.
+
+---
+
+## 6. Avoiding Goroutine Leaks
+
+A goroutine leak happens when a goroutine remains alive even though its work is no longer useful.
+
+Leaked goroutines consume memory and may hold references to objects, channels, network resources, or other data.
+
+A program can appear healthy while its goroutine count grows over time.
+
+### 6.1 Common causes
+
+Blocked channel send
+
+```go
+go func() {
+    results <- value
+}()
+```
+
+If nobody receives from `results`, the goroutine remains blocked.
+
+Blocked channel receive
+
+```go
+go func() {
+    value := <-jobs
+    fmt.Println(value)
+}()
+```
+
+If `jobs` never receives a value and is never closed, the goroutine may wait forever.
+
+Infinite loop without cancellation
+
+```go
+go func() {
+    for {
+        doWork()
+    }
+}()
+```
+
+The goroutine has no exit condition.
+
+Waiting for a worker that never finishes
+
+A `WaitGroup` can wait forever if a worker never calls `Done`, often because it blocks or exits through an incorrect control path.
+
+### 6.2 Make blocking operations cancellable
+
+A safer worker checks the context while waiting for jobs and while sending results.
+
+```go
+// File: leak-safe-worker.go
+
+package main
+
+import (
+    "context"
+    "fmt"
+)
+
+func worker(
+    ctx context.Context,
+    jobs <-chan int,
+    results chan<- int,
+) {
+    for {
+        select {
+        case <-ctx.Done():
+            return
+
+        case job, ok := <-jobs:
+            if !ok {
+                return
+            }
+
+            result := job * 2
+
+            select {
+            case results <- result:
+            case <-ctx.Done():
+                return
+            }
+        }
+    }
+}
+
+func main() {
+    ctx, cancel := context.WithCancel(context.Background())
+
+    jobs := make(chan int)
+    results := make(chan int)
+
+    done := make(chan struct{})
+
+    go func() {
+        defer close(done)
+        worker(ctx, jobs, results)
+    }()
+
+    go func() {
+        jobs <- 10
+    }()
+
+    fmt.Println(<-results)
+
+    cancel()
+    <-done
+
+    fmt.Println("Worker exited")
+}
+```
+
+Run it:
+
+```bash
+go run leak-safe-worker.go
+```
+
+Expected output:
+
+```text
+20
+Worker exited
+```
+
+The worker can exit when its context is canceled or its jobs channel is closed.
+
+The example uses a completion channel so the main goroutine knows the worker has exited.
+
+### 6.3 Use a clear channel ownership rule
+
+Channel ownership is particularly important during shutdown.
+
+A useful convention is:
+
+- The sender or coordinator that knows no more values will be sent closes the channel.
+- Receivers do not close channels they do not own.
+- A channel should be closed only once.
+- Do not close a channel while another goroutine may still send to it.
+
+Closing a channel is a signal that no more values will arrive. It is not a general-purpose cancellation mechanism.
+
+### 6.4 Diagnose possible leaks
+
+The `runtime` package provides useful diagnostic information.
+
+```go
+// File: goroutine-count.go
+
+package main
+
+import (
+    "fmt"
+    "runtime"
+)
+
+func main() {
+    fmt.Println("Goroutines:", runtime.NumGoroutine())
+}
+```
+
+Run it:
+
+```bash
+go run goroutine-count.go
+```
+
+The exact number can vary because the runtime and environment may create additional goroutines.
+
+For more detailed inspection, use a goroutine profile:
+
+```go
+package main
+
+import (
+    "os"
+    "runtime/pprof"
+)
+
+func main() {
+    pprof.Lookup("goroutine").WriteTo(os.Stdout, 2)
+}
+```
+
+The profile can show where goroutines are currently blocked.
+
+For HTTP services, the `net/http/pprof` package can expose runtime profiles through an HTTP endpoint. Protect profiling endpoints appropriately; they can reveal sensitive application details.
+
+A growing goroutine count is a warning sign, but it is not proof of a leak. Investigate goroutine stacks and application behavior before drawing conclusions.
+
+---
+
+## 7. Error Groups and Structured Concurrency
+
+When several goroutines perform parts of one operation, their errors need to be coordinated.
+
+A common design is to start multiple goroutines, collect their errors, cancel related work if one fails, and wait for all goroutines to finish.
+
+This is often called structured concurrency: concurrent tasks have a clear parent operation that controls their lifetime.
+
+### 7.1 The standard library approach
+
+The standard library provides `sync.WaitGroup` for waiting, but it does not automatically collect errors or cancel sibling goroutines.
+
+You can build basic coordination using a context, a `WaitGroup`, and an error channel.
+
+```go
+// File: coordinated-errors.go
+
+package main
+
+import (
+    "context"
+    "errors"
+    "fmt"
+    "sync"
+)
+
+func task(ctx context.Context, id int) error {
+    if id == 2 {
+        return errors.New("task 2 failed")
+    }
+
+    select {
+    case <-ctx.Done():
+        return ctx.Err()
+    default:
+        fmt.Println("Task completed:", id)
+        return nil
+    }
+}
+
+func main() {
+    ctx, cancel := context.WithCancel(context.Background())
+    defer cancel()
+
+    var wg sync.WaitGroup
+    errs := make(chan error, 3)
+
+    for i := 1; i <= 3; i++ {
+        wg.Add(1)
+
+        go func(id int) {
+            defer wg.Done()
+
+            if err := task(ctx, id); err != nil {
+                errs <- err
+                cancel()
+            }
+        }(i)
+    }
+
+    wg.Wait()
+    close(errs)
+
+    for err := range errs {
+        fmt.Println("Error:", err)
+    }
+}
+```
+
+Run it:
+
+```bash
+go run coordinated-errors.go
+```
+
+Possible output:
+
+```text
+Task completed: 1
+Error: task 2 failed
+```
+
+The exact output can vary. A task may finish before another task cancels the context.
+
+The error channel is buffered to hold one possible error from each task. Without enough capacity or a concurrent receiver, a worker might block while trying to report an error.
+
+This pattern is useful, but coordinating cancellation, error collection, and task completion manually can become repetitive.
+
+### 7.2 External package: errgroup
+
+The `golang.org/x/sync/errgroup` package provides a convenient way to coordinate related goroutines.
+
+It is an external package, not part of the Go standard library.
+
+Install it:
+
+```bash
+go get golang.org/x/sync/errgroup
+```
+
+A typical usage pattern is:
+
+```go
+// File: errgroup-example.go
+
+package main
+
+import (
+    "context"
+    "errors"
+    "fmt"
+
+    "golang.org/x/sync/errgroup"
+)
+
+func main() {
+    group, ctx := errgroup.WithContext(context.Background())
+
+    for i := 1; i <= 3; i++ {
+        id := i
+
+        group.Go(func() error {
+            if id == 2 {
+                return errors.New("task 2 failed")
+            }
+
+            select {
+            case <-ctx.Done():
+                return ctx.Err()
+            default:
+                fmt.Println("Task completed:", id)
+                return nil
+            }
+        })
+    }
+
+    if err := group.Wait(); err != nil {
+        fmt.Println("Operation failed:", err)
+        return
+    }
+
+    fmt.Println("All tasks completed")
+}
+```
+
+Run it:
+
+```bash
+go run errgroup-example.go
+```
+
+Possible output:
+
+```text
+Task completed: 1
+Operation failed: task 2 failed
+```
+
+The exact output can vary depending on scheduling.
+
+`errgroup.WithContext` returns a group and a derived context. If a group function returns a non-nil error, the group cancels that context. `Wait` waits for all group functions and returns the first non-nil error reported by them.
+
+The context is also canceled when `Wait` returns, even if every group function succeeds.
+
+### 7.3 Limiting concurrency with errgroup
+
+An `errgroup` can also limit how many functions execute simultaneously.
+
+```go
+group.SetLimit(5)
+```
+
+This limits active group functions to five. Calls to `Go` may block until capacity is available.
+
+The limit controls concurrent group functions, not the total number of tasks that can exist in the application.
+
+Use `errgroup` when several goroutines belong to one operation and should share cancellation and error handling. For long-lived independent workers, a worker pool with an explicit lifecycle may be a better design.
+
+---
+
+## 8. Complete Example: Cancellable Pipeline with Graceful Shutdown
+
+Now combine the main concepts:
+
+- A generator produces jobs.
+- A fixed number of workers process jobs.
+- A bounded channel provides backpressure.
+- Context cancellation propagates through the pipeline.
+- Workers stop when cancellation is requested or input closes.
+- A `WaitGroup` tracks worker completion.
+- The main goroutine waits for all workers before exiting.
+
+This example uses only the Go standard library.
+
+### 8.1 Design
+
+```text
+              Main
+               |
+               v
+          Job Producer
+               |
+               v
+        Bounded Jobs Channel
+          /      |      \
+         v       v       v
+      Worker 1 Worker 2 Worker 3
+         \       |       /
+          v      v      v
+          Results Channel
+               |
+               v
+           Main Output
+```
+
+The main goroutine owns the cancellation context and coordinates shutdown.
+
+The producer owns the jobs channel because it is the only goroutine sending jobs. It closes the channel when production finishes.
+
+Workers share the jobs channel as receivers. A separate coordinator waits for every worker before closing the results channel.
+
+### 8.2 Complete implementation
+
+```go
+// File: cancellable-pipeline.go
+
+package main
+
+import (
+    "context"
+    "fmt"
+    "sync"
+    "time"
+)
+
+type Job struct {
+    ID    int
+    Value int
+}
+
+type Result struct {
+    JobID int
+    Value int
+}
+
+func produce(
+    ctx context.Context,
+    jobs chan<- Job,
+    total int,
+) {
+    defer close(jobs)
+
+    for i := 1; i <= total; i++ {
+        job := Job{
+            ID:    i,
+            Value: i * 10,
+        }
+
+        select {
+        case jobs <- job:
+            fmt.Println("Produced job:", job.ID)
+
+        case <-ctx.Done():
+            fmt.Println("Producer stopped")
+            return
+        }
+    }
+}
+
+func worker(
+    ctx context.Context,
+    id int,
+    jobs <-chan Job,
+    results chan<- Result,
+    wg *sync.WaitGroup,
+) {
+    defer wg.Done()
+
+    for {
+        select {
+        case <-ctx.Done():
+            fmt.Printf("Worker %d stopped\n", id)
+            return
+
+        case job, ok := <-jobs:
+            if !ok {
+                fmt.Printf("Worker %d finished\n", id)
+                return
+            }
+
+            // Simulate work that takes time.
+            select {
+            case <-time.After(200 * time.Millisecond):
+            case <-ctx.Done():
+                fmt.Printf("Worker %d canceled during processing\n", id)
+                return
+            }
+
+            result := Result{
+                JobID: job.ID,
+                Value: job.Value * 2,
+            }
+
+            select {
+            case results <- result:
+                fmt.Printf(
+                    "Worker %d completed job %d\n",
+                    id,
+                    job.ID,
+                )
+
+            case <-ctx.Done():
+                fmt.Printf("Worker %d stopped sending results\n", id)
+                return
+            }
+        }
+    }
+}
+
+func main() {
+    const (
+        workerCount = 3
+        jobCount    = 10
+    )
+
+    ctx, cancel := context.WithCancel(context.Background())
+    defer cancel()
+
+    jobs := make(chan Job, 3)
+    results := make(chan Result, 3)
+
+    var workers sync.WaitGroup
+
+    // Start workers.
+    for i := 1; i <= workerCount; i++ {
+        workers.Add(1)
+
+        go worker(
+            ctx,
+            i,
+            jobs,
+            results,
+            &workers,
+        )
+    }
+
+    // Start the producer.
+    go produce(ctx, jobs, jobCount)
+
+    // Close results only after all workers have exited.
+    go func() {
+        workers.Wait()
+        close(results)
+    }()
+
+    // Simulate an application shutdown request.
+    shutdown := time.NewTimer(900 * time.Millisecond)
+    defer shutdown.Stop()
+
+    for {
+        select {
+        case result, ok := <-results:
+            if !ok {
+                fmt.Println("Pipeline stopped cleanly")
+                return
+            }
+
+            fmt.Printf(
+                "Result: job=%d value=%d\n",
+                result.JobID,
+                result.Value,
+            )
+
+        case <-shutdown.C:
+            fmt.Println("Shutdown requested")
+            cancel()
+
+            // Continue receiving until workers close results.
+            shutdown = time.NewTimer(time.Hour)
+        }
+    }
+}
+```
+
+Run it:
+
+```bash
+go run cancellable-pipeline.go
+```
+
+Possible output:
+
+```text
+Produced job: 1
+Produced job: 2
+Produced job: 3
+Produced job: 4
+Worker 1 completed job 1
+Result: job=1 value=20
+Produced job: 5
+Worker 2 completed job 2
+Result: job=2 value=40
+Produced job: 6
+Worker 3 completed job 3
+Result: job=3 value=60
+Produced job: 7
+Shutdown requested
+Producer stopped
+Worker 1 canceled during processing
+Worker 2 stopped
+Worker 3 canceled during processing
+Pipeline stopped cleanly
+```
+
+The exact order and number of completed jobs can vary.
+
+### 8.3 Understanding the lifecycle
+
+Step 1: Create a context
+
+```go
+ctx, cancel := context.WithCancel(context.Background())
+defer cancel()
+```
+
+The context is the shared cancellation signal. The main goroutine owns the cancellation function.
+
+Step 2: Create bounded channels
+
+```go
+jobs := make(chan Job, 3)
+results := make(chan Result, 3)
+```
+
+Each channel has a limited capacity. The producer can queue only a small number of jobs without waiting for workers.
+
+The results buffer also limits how many completed results can wait for the main goroutine.
+
+Step 3: Start workers
+
+```go
+workers.Add(1)
+go worker(ctx, id, jobs, results, &workers)
+```
+
+Every worker receives the same context and job channel.
+
+Each worker calls `Done` when it exits, including when it exits because of cancellation.
+
+Step 4: Start the producer
+
+```go
+go produce(ctx, jobs, jobCount)
+```
+
+The producer sends jobs until all jobs have been produced or cancellation occurs.
+
+It owns the jobs channel and closes it when it returns.
+
+Step 5: Coordinate result-channel closure
+
+```go
+go func() {
+    workers.Wait()
+    close(results)
+}()
+```
+
+The results channel must not be closed while workers might still send results.
+
+Waiting for every worker establishes the correct closure order.
+
+Step 6: Request shutdown
+
+```go
+cancel()
+```
+
+The context signals the producer and workers that their work should stop.
+
+Cancellation does not kill them. Each goroutine must observe the context and return.
+
+Step 7: Wait for completion
+
+The main goroutine continues receiving results until the results channel closes.
+
+The worker coordinator closes that channel only after every worker exits. Therefore, the main goroutine can safely finish after the channel is drained.
+
+### 8.4 Production considerations
+
+This example demonstrates the concurrency lifecycle, but a real service needs additional decisions.
+
+- Use `signal.NotifyContext` to react to operating-system shutdown signals.
+- Use a shutdown deadline when work must not continue indefinitely.
+- Decide whether active jobs should finish or be canceled immediately.
+- Record jobs that were accepted but not completed.
+- Make jobs safe to retry if processing can be interrupted.
+- Add metrics for queue length, processing time, failures, and active workers.
+- Ensure external operations such as database calls and HTTP requests also receive the context.
+- Define what happens when a worker fails instead of silently ignoring errors.
+
+A graceful shutdown is a coordinated protocol. It should be designed before the application is under load.
+
+---
+
+## 9. Choosing the Right Concurrency Pattern
+
+Different problems need different coordination strategies.
+
+| Pattern | Best use | Main concern |
+| --- | --- | --- |
+| Ownership with channels | One goroutine controls mutable state | Request coordination |
+| Mutex | Multiple goroutines access shared state | Consistent locking |
+| Worker pool | Bounded parallel processing | Queue capacity |
+| Pipeline | Multi-stage data processing | Slow stages |
+| Fan-out/fan-in | Independent parallel tasks | Result ordering |
+| Context | Cancellation and deadlines | Cooperative exit |
+| WaitGroup | Waiting for related goroutines | Correct lifecycle tracking |
+| errgroup | Related tasks with shared error handling | First error and cancellation |
+
+Before implementing a concurrent system, answer these questions:
+
+- Who owns each mutable resource?
+- How many goroutines can run simultaneously?
+- How much work can wait in a queue?
+- What happens when the queue becomes full?
+- How does cancellation reach every worker?
+- Who closes each channel?
+- Who waits for every goroutine?
+- How are errors reported?
+- What happens when shutdown takes too long?
+
+If these questions have clear answers, the design is usually easier to maintain and debug.
+
+---
+
+## 10. Common Mistakes
+
+### 10.1 Creating unlimited goroutines
+
+Starting one goroutine for every incoming request can overload memory, CPU, databases, or external services.
+
+Use a worker pool, semaphore, or another concurrency limit when work must be bounded.
+
+### 10.2 Using an unbounded queue
+
+A large or continuously growing queue can hide overload and increase latency.
+
+Choose a queue capacity based on expected workload and define what happens when the queue fills.
+
+### 10.3 Assuming context cancellation kills goroutines
+
+Cancellation only signals that work should stop.
+
+Every goroutine must observe the context and return. Blocking sends, receives, network operations, and other long-running operations need cancellation-aware behavior where supported.
+
+### 10.4 Closing a channel from the wrong goroutine
+
+Closing a channel while another goroutine may still send to it can cause a panic.
+
+Assign channel ownership clearly. The coordinator or sender that knows no more values will be sent should normally close it.
+
+### 10.5 Closing a results channel too early
+
+If a coordinator closes a results channel before workers finish, a worker may panic when it sends a result.
+
+Wait for all result-producing workers before closing the channel.
+
+### 10.6 Forgetting to wait for workers
+
+Canceling a context does not mean every goroutine has exited.
+
+Use a `WaitGroup`, completion channel, or structured task group to confirm that workers have finished.
+
+### 10.7 Ignoring errors from concurrent tasks
+
+If workers return errors that nobody collects, failures may go unnoticed.
+
+Define an error-reporting strategy. Use an error channel, a coordinator, or `errgroup` when appropriate.
+
+### 10.8 Using channels when a mutex is simpler
+
+A channel-based state owner can introduce unnecessary goroutines and request-response complexity.
+
+For simple shared state, a mutex is often easier to understand.
+
+### 10.9 Assuming fan-in preserves ordering
+
+Workers finish at different times, so their results may arrive in a different order from the input.
+
+Include sequence numbers and reorder results when ordering is a requirement.
+
+### 10.10 Ignoring shutdown deadlines
+
+Waiting forever for a stuck worker can prevent an application from stopping.
+
+Use deadlines and define a forced-shutdown policy for operations that do not finish in time.
+
+---
+
+## 11. Practice Exercises
+
+### Exercise 1: Build a bounded worker pool
+
+Create a program that:
+
+- Accepts 20 integer jobs.
+- Uses exactly 4 workers.
+- Squares each job.
+- Sends results to the main goroutine.
+- Closes channels safely.
+- Waits for every worker before exiting.
+
+Expected behavior:
+
+```text
+20 jobs processed
+Workers: 4
+```
+
+The individual result order does not matter.
+
+### Exercise 2: Add cancellation to a pipeline
+
+Modify a pipeline with a generator and two transformation stages.
+
+Requirements:
+
+- Pass a context through every stage.
+- Make every channel send cancellable.
+- Cancel the pipeline after a short deadline.
+- Ensure every goroutine exits.
+- Print a final completion message.
+
+Do not use `time.Sleep` as the only way to coordinate shutdown.
+
+### Exercise 3: Coordinate errors with errgroup
+
+Using `golang.org/x/sync/errgroup`:
+
+- Start three independent tasks.
+- Make one task return an error.
+- Give all tasks the derived context.
+- Make the other tasks stop when cancellation occurs.
+- Wait for the group and print the returned error.
+
+Explain why `Wait` must be called even when one task fails.
+
+### Solutions
+
+#### Solution 1: Bounded worker pool
+
+```go
+// File: exercise-worker-pool.go
+
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func worker(
+    jobs <-chan int,
+    results chan<- int,
+    wg *sync.WaitGroup,
+) {
+    defer wg.Done()
+
+    for job := range jobs {
+        results <- job * job
+    }
+}
+
+func main() {
+    const (
+        jobCount    = 20
+        workerCount = 4
+    )
+
+    jobs := make(chan int)
+    results := make(chan int, jobCount)
+
+    var wg sync.WaitGroup
+
+    for i := 0; i < workerCount; i++ {
+        wg.Add(1)
+        go worker(jobs, results, &wg)
+    }
+
+    go func() {
+        for i := 1; i <= jobCount; i++ {
+            jobs <- i
+        }
+
+        close(jobs)
+    }()
+
+    go func() {
+        wg.Wait()
+        close(results)
+    }()
+
+    count := 0
+
+    for range results {
+        count++
+    }
+
+    fmt.Println(count, "jobs processed")
+    fmt.Println("Workers:", workerCount)
+}
+```
+
+Run it:
+
+```bash
+go run exercise-worker-pool.go
+```
+
+Expected output:
+
+```text
+20 jobs processed
+Workers: 4
+```
+
+The jobs channel is closed by the producer. The results channel is closed only after all workers finish.
+
+#### Solution 2: Cancellable pipeline
+
+```go
+// File: exercise-cancellable-pipeline.go
+
+package main
+
+import (
+    "context"
+    "fmt"
+    "time"
+)
+
+func generate(
+    ctx context.Context,
+    count int,
+) <-chan int {
+    out := make(chan int)
+
+    go func() {
+        defer close(out)
+
+        for i := 1; i <= count; i++ {
+            select {
+            case out <- i:
+            case <-ctx.Done():
+                return
+            }
+        }
+    }()
+
+    return out
+}
+
+func transform(
+    ctx context.Context,
+    input <-chan int,
+) <-chan int {
+    out := make(chan int)
+
+    go func() {
+        defer close(out)
+
+        for {
+            select {
+            case <-ctx.Done():
+                return
+
+            case value, ok := <-input:
+                if !ok {
+                    return
+                }
+
+                result := value * 2
+
+                select {
+                case out <- result:
+                case <-ctx.Done():
+                    return
+                }
+            }
+        }
+    }()
+
+    return out
+}
+
+func main() {
+    ctx, cancel := context.WithTimeout(
+        context.Background(),
+        100*time.Millisecond,
+    )
+    defer cancel()
+
+    first := generate(ctx, 100)
+    second := transform(ctx, first)
+    third := transform(ctx, second)
+
+    for value := range third {
+        fmt.Println(value)
+    }
+
+    fmt.Println("Pipeline completed")
+}
+```
+
+Run it:
+
+```bash
+go run exercise-cancellable-pipeline.go
+```
+
+Expected final line:
+
+```text
+Pipeline completed
+```
+
+The number of values printed can vary. Every stage observes cancellation and closes its output channel when it exits.
+
+#### Solution 3: Error coordination with errgroup
+
+Install the external dependency:
+
+```bash
+go get golang.org/x/sync/errgroup
+```
+
+Implementation:
+
+```go
+// File: exercise-errgroup.go
+
+package main
+
+import (
+    "context"
+    "errors"
+    "fmt"
+    "time"
+
+    "golang.org/x/sync/errgroup"
+)
+
+func main() {
+    group, ctx := errgroup.WithContext(context.Background())
+
+    for i := 1; i <= 3; i++ {
+        id := i
+
+        group.Go(func() error {
+            if id == 2 {
+                return errors.New("task 2 failed")
+            }
+
+            select {
+            case <-time.After(time.Second):
+                fmt.Println("Task completed:", id)
+                return nil
+
+            case <-ctx.Done():
+                fmt.Println("Task canceled:", id)
+                return ctx.Err()
+            }
+        })
+    }
+
+    if err := group.Wait(); err != nil {
+        fmt.Println("Group error:", err)
+        return
+    }
+
+    fmt.Println("All tasks completed")
+}
+```
+
+Run it:
+
+```bash
+go run exercise-errgroup.go
+```
+
+Possible output:
+
+```text
+Task canceled: 1
+Task canceled: 3
+Group error: task 2 failed
+```
+
+The exact order can vary.
+
+`Wait` is essential because it waits for all group functions to return. Without waiting, the parent operation could finish while its child goroutines are still running.
+
+---
+
+## Summary
+
+- Ownership makes concurrency easier to reason about by assigning clear responsibility for mutable state.
+- Mutexes protect shared state, while channel ownership can serialize operations through one responsible goroutine.
+- Worker pools limit the number of active workers and prevent uncontrolled goroutine creation.
+- Backpressure prevents incoming work from overwhelming a system by blocking, rejecting, dropping, or rate-limiting jobs.
+- Pipelines divide work into stages connected by channels.
+- Fan-out distributes jobs among workers, while fan-in combines their results.
+- Context cancellation communicates when work should stop, but goroutines must cooperate by checking the context.
+- Graceful shutdown stops new work, coordinates cancellation or completion, waits for goroutines, and releases resources.
+- Goroutine leaks happen when goroutines remain blocked or continue working after their results are no longer needed.
+- `WaitGroup` tracks goroutine completion, while `errgroup` coordinates related goroutines with shared cancellation and error propagation.
+- A reliable concurrent system needs explicit ownership, bounded capacity, cancellation-aware operations, safe channel closure, error handling, and a defined shutdown process.

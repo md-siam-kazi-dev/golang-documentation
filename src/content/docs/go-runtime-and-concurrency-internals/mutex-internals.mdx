@@ -1,36 +1,1334 @@
 ---
 title: "Mutex Internals"
-description: "Learn about mutex internals in Go."
 order: 6
 section: "Go - Runtime & Concurrency Internals"
-slug: "mutex-internals"
+description: "Understand how Go mutexes coordinate concurrent access using atomic operations, waiter queues, semaphores, spinning, and starvation prevention."
 ---
 
-## Overview
+Imagine several workers updating the same account balance. If two workers read the balance at the same time, calculate different updates, and write their results independently, one update may overwrite the other. The final balance can become incorrect even though every worker performed its calculation correctly.
 
-Mutex Internals fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+A mutex works like a shared key to a room. Only the worker holding the key can enter the critical section and modify the shared resource. Other workers must wait until the key becomes available.
 
-## Key Concepts
+Go provides `sync.Mutex` and `sync.RWMutex` for this purpose. Their internal implementations combine atomic operations, scheduler coordination, and waiting mechanisms to provide safe synchronization without requiring every lock operation to involve an expensive operating system call.
 
-- Understand the core idea behind mutex internals.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. What Is a Mutex?
+
+A mutex, short for mutual exclusion, ensures that only one goroutine at a time can hold a particular lock.
+
+Go provides `sync.Mutex`:
+
+```go
+var mu sync.Mutex
+```
+
+You acquire the lock with `Lock`:
+
+```go
+mu.Lock()
+```
+
+You release it with `Unlock`:
+
+```go
+mu.Unlock()
+```
+
+A section of code protected by a mutex is called a critical section.
+
+### Basic example
+
+File: `mutex-basic.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+    "fmt"
+    "sync"
+)
 
 func main() {
-	fmt.Println("Hello from Mutex Internals")
+    var mu sync.Mutex
+    balance := 100
+
+    mu.Lock()
+    balance += 50
+    mu.Unlock()
+
+    fmt.Println("Balance:", balance)
 }
 ```
 
-## Next Steps
+Run it:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying mutex internals to a small project.
+```bash
+go run mutex-basic.go
+```
+
+Expected output:
+
+```text
+Balance: 150
+```
+
+The mutex protects the update to `balance`.
+
+In this simple example, there is only one goroutine modifying the variable, so the lock is not strictly necessary. It becomes important when multiple goroutines access the same data concurrently.
+
+### Why do we need mutexes?
+
+Consider two goroutines executing:
+
+```go
+balance = balance + 10
+```
+
+This statement is not necessarily one indivisible operation. It involves reading the current value, calculating a new value, and writing the result.
+
+If both goroutines perform these steps concurrently, their operations can overlap and produce a lost update.
+
+A mutex ensures that only one goroutine performs the protected operation at a time.
+
+---
+
+## 2. The Internal Structure of sync.Mutex
+
+Go's standard library defines `sync.Mutex` using a small internal structure.
+
+Conceptually, it looks like this:
+
+```go
+type Mutex struct {
+    state int32
+    sema  uint32
+}
+```
+
+This is a simplified representation of the implementation. The exact source code and constants can change between Go releases.
+
+The two fields have different responsibilities.
+
+### state
+
+The `state` field stores information about the mutex.
+
+It tracks information such as:
+
+- Whether the mutex is locked.
+- How many goroutines are waiting.
+- Whether the mutex is operating in starvation mode.
+- Whether a goroutine has been woken.
+- Whether a goroutine is actively spinning.
+
+The runtime and synchronization implementation use bit flags to represent these states.
+
+### sema
+
+The semaphore field supports parking and waking goroutines.
+
+When a goroutine cannot acquire a mutex immediately, it may need to wait. Instead of continuously checking the lock, it can be parked until another goroutine makes progress.
+
+The semaphore mechanisms help coordinate this waiting and waking behavior.
+
+### Simplified mutex lifecycle
+
+```text
+Goroutine calls Lock
+        |
+        v
+Check mutex state
+        |
+        v
+Can lock immediately?
+      /   \
+    Yes    No
+     |      |
+     v      v
+ Acquire   Enter slow path
+ lock      and wait if needed
+     |      |
+     v      v
+ Critical section
+        |
+        v
+    Unlock
+        |
+        v
+ Wake waiter if needed
+```
+
+This diagram describes the broad behavior. The actual implementation includes atomic state transitions and several optimizations.
+
+---
+
+## 3. Fast Path: Atomic Compare-And-Swap
+
+The fast path is the optimized route used when a mutex is available.
+
+Go uses atomic operations to attempt to acquire the mutex without entering the more expensive waiting logic.
+
+One important operation is Compare-And-Swap, commonly called CAS.
+
+A CAS operation:
+
+1. Reads a memory location.
+2. Compares its current value with an expected value.
+3. If the values match, replaces the current value with a new value.
+4. Reports whether the replacement succeeded.
+
+The operation is atomic, meaning another goroutine cannot observe a partially completed CAS operation.
+
+### Conceptual example
+
+Imagine the mutex's locked bit is represented by the value zero when unlocked and one when locked.
+
+A goroutine attempts this operation:
+
+```text
+Expected value: 0
+New value:      1
+
+Current state:  0
+Result:         Success
+```
+
+The mutex is now locked.
+
+If another goroutine already acquired it:
+
+```text
+Expected value: 0
+New value:      1
+
+Current state:  1
+Result:         Failure
+```
+
+The goroutine cannot acquire the lock through this attempt.
+
+### Simplified CAS code
+
+The following example demonstrates atomic compare-and-swap independently of `sync.Mutex`.
+
+File: `atomic-cas.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync/atomic"
+)
+
+func main() {
+    var state int32
+
+    acquired := atomic.CompareAndSwapInt32(
+        &state,
+        0,
+        1,
+    )
+
+    fmt.Println("Acquired:", acquired)
+    fmt.Println("State:", atomic.LoadInt32(&state))
+
+    acquiredAgain := atomic.CompareAndSwapInt32(
+        &state,
+        0,
+        1,
+    )
+
+    fmt.Println("Acquired again:", acquiredAgain)
+}
+```
+
+Run it:
+
+```bash
+go run atomic-cas.go
+```
+
+Expected output:
+
+```text
+Acquired: true
+State: 1
+Acquired again: false
+```
+
+The first CAS changes the state from zero to one. The second attempt fails because the state is already one.
+
+### How Go uses CAS
+
+The real mutex implementation uses atomic operations to update its internal state.
+
+When the mutex is unlocked, a goroutine can often acquire it using a fast atomic operation.
+
+If the attempt fails because another goroutine owns the lock, the implementation moves toward the slow path.
+
+The fast path avoids unnecessary queue management and parking when there is no contention.
+
+---
+
+## 4. Slow Path: Waiting for the Mutex
+
+The slow path handles situations where the mutex cannot be acquired immediately.
+
+For example, suppose one goroutine holds a mutex while another goroutine calls `Lock`.
+
+The second goroutine cannot enter the critical section. It must wait until the lock becomes available.
+
+The slow path coordinates this waiting process.
+
+Conceptually, it can:
+
+1. Inspect the mutex state.
+2. Attempt additional acquisition strategies.
+3. Spin briefly if spinning is appropriate.
+4. Register as a waiter.
+5. Park the goroutine using semaphore-based mechanisms.
+6. Resume when the lock becomes available.
+7. Attempt to acquire ownership.
+
+The exact sequence depends on contention, scheduler conditions, and mutex mode.
+
+### Why not continuously check the lock?
+
+A goroutine could repeatedly execute:
+
+```go
+for {
+    if lockIsAvailable() {
+        break
+    }
+}
+```
+
+This is called busy waiting or spinning.
+
+It consumes CPU time even when the goroutine is unable to make progress.
+
+If many goroutines do this, they can waste substantial CPU resources.
+
+Go uses a combination of short spinning and parking to balance responsiveness and CPU usage.
+
+### Parking a goroutine
+
+Parking means suspending a goroutine so that it is not actively using an operating system thread while waiting.
+
+The scheduler can then run other goroutines.
+
+When the mutex becomes available and a waiter is woken, the scheduler can make that goroutine runnable again.
+
+This is more efficient than allowing every waiting goroutine to continuously consume CPU.
+
+---
+
+## 5. Spinning Before Parking
+
+Spinning is a short period during which a goroutine repeatedly checks whether a lock has become available.
+
+Go may allow a goroutine to spin before parking when runtime conditions make spinning worthwhile.
+
+The idea is simple: if the lock holder is about to release the mutex, waiting briefly may be cheaper than parking the goroutine and later waking it.
+
+However, spinning is not always beneficial.
+
+### When spinning can help
+
+Spinning may help when:
+
+- The lock is expected to become available soon.
+- The system has available processor capacity.
+- The goroutine can make progress without preventing useful work.
+- Contention is relatively short-lived.
+
+### When spinning can hurt
+
+Spinning can waste resources when:
+
+- A lock is held for a long time.
+- Many goroutines compete for the same mutex.
+- The machine has limited processor capacity.
+- Spinning delays other useful work.
+
+Go's runtime uses controlled spinning rather than allowing unlimited busy waiting.
+
+### Spinning versus parking
+
+| Behavior | Spinning | Parking |
+| --- | --- | --- |
+| CPU usage | Actively checks lock | Does not continuously consume CPU |
+| Response | Can acquire quickly if lock opens | Requires waking and scheduling |
+| Best for | Very short waits | Longer or uncertain waits |
+| Main cost | Wasted CPU cycles | Scheduling and wake-up overhead |
+
+The runtime decides when spinning is appropriate. Application code does not directly control the mutex's internal spinning policy.
+
+---
+
+## 6. Waiter Queue and Semaphore
+
+When multiple goroutines compete for a mutex, some of them may need to wait.
+
+The mutex implementation tracks waiting goroutines using its internal state and semaphore mechanisms.
+
+Conceptually, imagine three goroutines:
+
+```text
+G1: Holds mutex
+G2: Waiting
+G3: Waiting
+```
+
+The lock is currently owned by G1.
+
+When G1 calls `Unlock`, the synchronization implementation can wake a waiter so that it can attempt to acquire the mutex.
+
+### What is a semaphore?
+
+A semaphore is a synchronization mechanism that helps coordinate access and waiting.
+
+In Go's mutex implementation, the semaphore field is used with runtime semaphore operations to park and wake goroutines.
+
+It is not simply a queue of goroutine pointers stored directly inside the `Mutex` value.
+
+The runtime maintains the supporting waiting structures and coordinates their use.
+
+### Conceptual waiter flow
+
+```text
+             Mutex locked
+                  |
+          +-------+-------+
+          |               |
+          v               v
+        G2 waits         G3 waits
+          |               |
+          +-------+-------+
+                  |
+                  v
+             G1 Unlocks
+                  |
+                  v
+          A waiter is woken
+                  |
+                  v
+          Waiter tries to lock
+```
+
+The actual implementation includes additional state transitions to handle races between unlocking, waking, and new lock attempts.
+
+### Does Unlock transfer ownership directly?
+
+Not necessarily.
+
+In normal mode, waking a waiter does not guarantee that the waiter immediately owns the mutex.
+
+A newly arriving goroutine may acquire the unlocked mutex before the woken waiter runs.
+
+This behavior is important for understanding starvation mode.
+
+---
+
+## 7. Normal Mode and Starvation Mode
+
+Go's mutex implementation has two important operating modes:
+
+- Normal mode.
+- Starvation mode.
+
+These modes help balance throughput and fairness.
+
+### Normal mode
+
+In normal mode, the mutex prioritizes efficient lock acquisition.
+
+A goroutine that has just arrived may acquire an unlocked mutex before a goroutine that was already waiting and has been woken.
+
+This can improve throughput because newly running goroutines may acquire the lock without waiting for an older waiter to be scheduled.
+
+However, under heavy contention, a waiter could repeatedly lose opportunities to acquire the mutex.
+
+### Starvation mode
+
+Starvation mode is designed to prevent waiters from being delayed indefinitely.
+
+When a waiter has waited long enough, the mutex can switch into starvation mode.
+
+In this mode, unlocking hands the mutex opportunity more directly to a queued waiter rather than allowing newly arriving goroutines to repeatedly win through the normal fast path.
+
+This improves fairness at the cost of some throughput.
+
+### When does starvation mode activate?
+
+In the current Go mutex implementation, starvation mode is triggered when a waiter has waited for roughly one millisecond.
+
+This threshold is an implementation detail, not a public API guarantee. It can change in future Go versions.
+
+### How starvation mode ends
+
+Starvation mode is not permanent.
+
+The mutex can return to normal mode when conditions indicate that fairness pressure has reduced, such as when the queue becomes empty or a waiter acquires the lock without having waited long enough to remain in starvation mode.
+
+### Comparison
+
+| Feature | Normal mode | Starvation mode |
+| --- | --- | --- |
+| Main goal | Throughput | Fairness |
+| New arrivals | Can acquire before woken waiters | Queue handoff is favored |
+| Waiter behavior | May compete with new arrivals | Receives stronger priority |
+| Performance | Often higher throughput | Can reduce throughput |
+| Main concern | Possible prolonged waiting | Preventing starvation |
+
+### Why have two modes?
+
+Always prioritizing the oldest waiter could reduce throughput in workloads where locks are held briefly and goroutines frequently arrive and leave.
+
+Always prioritizing new arrivals could cause some waiting goroutines to make very little progress.
+
+The two-mode design balances these competing goals.
+
+---
+
+## 8. RWMutex Internals: Reader Count and Writer Coordination
+
+Go also provides `sync.RWMutex`.
+
+An `RWMutex` allows:
+
+- Multiple readers to hold the read lock simultaneously.
+- Only one writer to hold the write lock.
+- A writer to exclude readers while it owns the lock.
+
+This is useful when data is read frequently but updated less often.
+
+Create one with:
+
+```go
+var mu sync.RWMutex
+```
+
+Readers use:
+
+```go
+mu.RLock()
+defer mu.RUnlock()
+```
+
+Writers use:
+
+```go
+mu.Lock()
+defer mu.Unlock()
+```
+
+### Reader count
+
+Internally, the `RWMutex` uses atomic state to track reader activity and coordinate writers.
+
+A simplified conceptual representation is:
+
+```go
+type RWMutex struct {
+    w           Mutex
+    writerSem   uint32
+    readerSem   uint32
+    readerCount atomic.Int32
+    readerWait  atomic.Int32
+}
+```
+
+This is an explanatory representation, not a guarantee of the exact source layout for every Go release.
+
+The important field is `readerCount`.
+
+It tracks active readers and participates in coordinating readers with waiting writers.
+
+### How readers work
+
+When a reader calls `RLock`, it updates the reader count.
+
+If no writer is preventing new readers, multiple readers can proceed concurrently.
+
+For example:
+
+```text
+Reader 1 ----\
+Reader 2 -----+---- Shared read access
+Reader 3 ----/
+```
+
+All three readers can access the protected data at the same time, provided no writer currently holds the lock or has established writer exclusion.
+
+### How writers work
+
+A writer calls `Lock`.
+
+The `RWMutex` coordinates through an internal mutex and reader-count state so that existing readers finish and new readers are prevented from entering while the writer is waiting to proceed.
+
+Conceptually:
+
+```text
+Readers active
+      |
+      v
+Writer requests lock
+      |
+      v
+New readers are blocked
+      |
+      v
+Existing readers finish
+      |
+      v
+Writer enters critical section
+      |
+      v
+Writer unlocks
+      |
+      v
+Readers can proceed again
+```
+
+### Writer preference
+
+Go's `RWMutex` is designed to avoid indefinitely delaying a writer because new readers continually arrive.
+
+When a writer is waiting, new readers are blocked until the writer can proceed.
+
+This does not mean that every workload benefits from an `RWMutex`. Its bookkeeping has overhead, and a regular `Mutex` can be faster for many workloads.
+
+### Example: Multiple readers and one writer
+
+File: `rwmutex-basic.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+    "time"
+)
+
+func main() {
+    var mu sync.RWMutex
+    value := 100
+
+    var wg sync.WaitGroup
+
+    for i := 1; i <= 3; i++ {
+        wg.Add(1)
+
+        go func(id int) {
+            defer wg.Done()
+
+            mu.RLock()
+            fmt.Println("Reader", id, "read:", value)
+            mu.RUnlock()
+        }(i)
+    }
+
+    wg.Add(1)
+
+    go func() {
+        defer wg.Done()
+
+        time.Sleep(50 * time.Millisecond)
+
+        mu.Lock()
+        value = 200
+        fmt.Println("Writer updated value:", value)
+        mu.Unlock()
+    }()
+
+    wg.Wait()
+}
+```
+
+Run it:
+
+```bash
+go run rwmutex-basic.go
+```
+
+The output order can vary:
+
+```text
+Reader 1 read: 100
+Reader 2 read: 100
+Reader 3 read: 100
+Writer updated value: 200
+```
+
+The writer updates the value while holding the write lock. Readers use read locks to access the value safely.
+
+The example does not guarantee that all readers finish before the writer starts. Scheduling and lock acquisition determine the actual order.
+
+---
+
+## 9. TryLock and TryRLock
+
+Go provides non-blocking lock acquisition methods.
+
+For `sync.Mutex`, the method is:
+
+```go
+mu.TryLock()
+```
+
+It attempts to acquire the mutex immediately.
+
+If successful, it returns `true` and the caller owns the lock.
+
+If unsuccessful, it returns `false` without waiting.
+
+For `sync.RWMutex`, the corresponding methods are:
+
+```go
+mu.TryLock()
+mu.TryRLock()
+```
+
+`TryLock` attempts to acquire the write lock. `TryRLock` attempts to acquire a read lock.
+
+These methods were introduced in Go 1.18.
+
+### Example: TryLock
+
+File: `mutex-trylock.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    var mu sync.Mutex
+
+    mu.Lock()
+
+    acquired := mu.TryLock()
+
+    fmt.Println("Acquired while locked:", acquired)
+
+    mu.Unlock()
+
+    acquired = mu.TryLock()
+
+    fmt.Println("Acquired after unlock:", acquired)
+
+    if acquired {
+        mu.Unlock()
+    }
+}
+```
+
+Run it:
+
+```bash
+go run mutex-trylock.go
+```
+
+Expected output:
+
+```text
+Acquired while locked: false
+Acquired after unlock: true
+```
+
+The first attempt fails because the current goroutine already holds the mutex.
+
+After unlocking, the second attempt succeeds.
+
+### When should you use TryLock?
+
+`TryLock` can be useful when an application has a meaningful alternative to waiting.
+
+For example, a background task may skip an optional operation if another goroutine is already performing it.
+
+However, using `TryLock` simply to avoid normal lock blocking can make synchronization logic harder to understand.
+
+A failed attempt does not automatically mean that the application should retry continuously.
+
+---
+
+## 10. Mutex Memory Ordering and Data Safety
+
+A mutex does more than prevent two goroutines from entering the same critical section simultaneously.
+
+It also establishes synchronization relationships that make writes visible to other goroutines.
+
+The Go memory model defines synchronization behavior for mutex operations.
+
+In practical terms, an unlock of a mutex synchronizes before a later successful lock of that same mutex.
+
+This means writes performed inside a protected critical section can be observed by a goroutine that later acquires the same mutex.
+
+### Example: Protecting shared data
+
+File: `mutex-memory-order.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    var mu sync.Mutex
+    message := ""
+
+    var wg sync.WaitGroup
+
+    wg.Add(1)
+
+    go func() {
+        defer wg.Done()
+
+        mu.Lock()
+        message = "Hello from worker"
+        mu.Unlock()
+    }()
+
+    wg.Wait()
+
+    mu.Lock()
+    fmt.Println(message)
+    mu.Unlock()
+}
+```
+
+Run it:
+
+```bash
+go run mutex-memory-order.go
+```
+
+Expected output:
+
+```text
+Hello from worker
+```
+
+The `WaitGroup` ensures the worker completes before the main goroutine continues. The mutex also protects access to `message`.
+
+### Important distinction
+
+A mutex protects only the data accesses that follow the synchronization discipline.
+
+If one goroutine accesses a variable without the lock while another modifies it under the lock, the program may still have a data race.
+
+Every goroutine accessing shared mutable state must follow a consistent synchronization strategy.
+
+---
+
+## 11. Complete Example: Contended Counter
+
+Now build a counter that multiple goroutines update concurrently.
+
+Without a mutex, concurrent increments can lose updates because incrementing a variable involves multiple steps.
+
+The mutex ensures that each increment is performed exclusively.
+
+File: `mutex-counter.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+type Counter struct {
+    mu    sync.Mutex
+    value int
+}
+
+func (c *Counter) Increment() {
+    c.mu.Lock()
+    c.value++
+    c.mu.Unlock()
+}
+
+func (c *Counter) Value() int {
+    c.mu.Lock()
+    defer c.mu.Unlock()
+
+    return c.value
+}
+
+func main() {
+    const (
+        workers    = 100
+        increments = 1000
+    )
+
+    counter := Counter{}
+
+    var wg sync.WaitGroup
+
+    for i := 0; i < workers; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            for j := 0; j < increments; j++ {
+                counter.Increment()
+            }
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println("Final counter:", counter.Value())
+    fmt.Println("Expected:", workers*increments)
+}
+```
+
+Run it:
+
+```bash
+go run mutex-counter.go
+```
+
+Expected output:
+
+```text
+Final counter: 100000
+Expected: 100000
+```
+
+### Understand the implementation
+
+The counter stores its mutex and value together:
+
+```go
+type Counter struct {
+    mu    sync.Mutex
+    value int
+}
+```
+
+The `Increment` method locks before modifying the value:
+
+```go
+func (c *Counter) Increment() {
+    c.mu.Lock()
+    c.value++
+    c.mu.Unlock()
+}
+```
+
+This ensures that only one goroutine modifies the counter at a time.
+
+The `Value` method also uses the mutex:
+
+```go
+func (c *Counter) Value() int {
+    c.mu.Lock()
+    defer c.mu.Unlock()
+
+    return c.value
+}
+```
+
+This protects the read from concurrent updates.
+
+The `WaitGroup` ensures that the main goroutine waits for all workers before reading the final result.
+
+### Run the race detector
+
+The Go race detector helps identify unsynchronized memory access.
+
+Run:
+
+```bash
+go run -race mutex-counter.go
+```
+
+Expected output:
+
+```text
+Final counter: 100000
+Expected: 100000
+```
+
+No race warning should be reported for this program.
+
+### What happens without the mutex?
+
+For comparison, remove the lock from `Increment` and `Value`:
+
+```go
+func (c *Counter) Increment() {
+    c.value++
+}
+
+func (c *Counter) Value() int {
+    return c.value
+}
+```
+
+Now run:
+
+```bash
+go run -race mutex-counter.go
+```
+
+The race detector should report concurrent accesses to the counter value.
+
+The final count may also be lower than the expected result, although the exact result is not predictable.
+
+Do not rely only on incorrect output to identify a race. A program can contain a data race even when a particular execution happens to produce the expected value.
+
+---
+
+## 12. Mutex Performance and Practical Design
+
+Mutexes are designed to make synchronization practical, but unnecessary locking can still reduce performance.
+
+A lock introduces coordination between goroutines. When contention becomes high, goroutines may spend time waiting, spinning, parking, and waking.
+
+The goal is not to eliminate mutexes. It is to use them where they provide clear protection without creating unnecessary contention.
+
+### Keep critical sections short
+
+Avoid holding a mutex while performing slow operations such as:
+
+- Network requests.
+- File downloads.
+- Long-running computations.
+- Waiting for user input.
+- Sleeping.
+
+For example, avoid this pattern:
+
+```go
+mu.Lock()
+time.Sleep(time.Second)
+updateSharedState()
+mu.Unlock()
+```
+
+The lock remains held while the goroutine sleeps.
+
+Other goroutines that need the same mutex must wait even though the current goroutine is not doing useful protected work.
+
+### Protect related state together
+
+If multiple fields must always remain consistent, protect them using the same synchronization strategy.
+
+For example, a bank account may have a balance and transaction count that must be updated together.
+
+A single critical section can preserve the relationship between these fields.
+
+### Avoid copying mutex values
+
+A mutex must not be copied after first use.
+
+Copying a used mutex can create independent copies of its internal state, which breaks synchronization assumptions.
+
+Prefer pointers to structs containing mutexes when sharing those structs between functions.
+
+### Do not assume RWMutex is always faster
+
+`RWMutex` allows concurrent readers, but it has more complex coordination than `Mutex`.
+
+For small critical sections or workloads with frequent writes, a regular `Mutex` may perform better.
+
+Choose based on actual workload behavior and measurements.
+
+---
+
+## 13. Common Mistakes
+
+### Mistake 1: Forgetting to unlock a mutex
+
+If a goroutine locks a mutex and never unlocks it, other goroutines may wait forever.
+
+Correct approach: Use `defer mu.Unlock()` when appropriate, especially when a function has multiple return paths.
+
+```go
+mu.Lock()
+defer mu.Unlock()
+```
+
+### Mistake 2: Unlocking a mutex that is not locked
+
+Calling `Unlock` on an unlocked mutex causes a runtime panic.
+
+Correct approach: Ensure that every successful lock acquisition has exactly one corresponding unlock.
+
+### Mistake 3: Assuming mutexes are recursive
+
+Go mutexes are not recursive.
+
+A goroutine that locks a mutex and then attempts to lock the same mutex again will block because it is already holding the lock.
+
+Correct approach: Avoid nested acquisition of the same mutex unless the locking design explicitly prevents it.
+
+### Mistake 4: Copying a mutex after first use
+
+Copying a mutex can duplicate internal state and break synchronization.
+
+Correct approach: Keep mutexes inside structs that are shared by pointer, and do not copy those structs after the mutex has been used.
+
+### Mistake 5: Holding locks during slow operations
+
+Holding a lock during network calls, sleeps, or expensive work can create unnecessary contention.
+
+Correct approach: Keep critical sections short and move unrelated slow work outside the locked region when it is safe to do so.
+
+### Mistake 6: Assuming Unlock transfers ownership directly to a waiter
+
+In normal mode, a newly arriving goroutine may acquire the mutex before a woken waiter runs.
+
+Correct approach: Do not depend on mutex acquisition order or assume that a particular goroutine will acquire the lock next.
+
+### Mistake 7: Using RWMutex for every shared variable
+
+`RWMutex` has additional coordination overhead and may not improve performance when writes are frequent.
+
+Correct approach: Start with a regular `Mutex` when it provides clear synchronization, then benchmark before changing the design.
+
+### Mistake 8: Ignoring the race detector
+
+A program can produce correct output in one execution while still containing data races.
+
+Correct approach: Run concurrent programs with `go run -race` or `go test -race` during development.
+
+### Mistake 9: Treating TryLock as a replacement for normal locking
+
+`TryLock` returns immediately when acquisition fails. Repeatedly retrying it can create busy waiting and complicated control flow.
+
+Correct approach: Use `TryLock` only when the application has a meaningful non-blocking alternative.
+
+---
+
+## 14. Practice Exercises
+
+### Exercise 1: Build a Safe Counter
+
+Create a counter shared by 10 goroutines.
+
+Requirements:
+
+- Each goroutine increments the counter 1,000 times.
+- Protect updates with `sync.Mutex`.
+- Wait for all goroutines to finish.
+- Print the final value.
+
+Expected output:
+
+```text
+Final counter: 10000
+```
+
+### Exercise 2: Use RWMutex
+
+Create a shared configuration value protected by `sync.RWMutex`.
+
+Requirements:
+
+- Start three reader goroutines.
+- Start one writer goroutine.
+- Readers must use `RLock` and `RUnlock`.
+- The writer must use `Lock` and `Unlock`.
+- Print the value observed by each reader and the value written by the writer.
+
+The order of output may vary depending on scheduling.
+
+### Exercise 3: Use TryLock
+
+Create a mutex and test non-blocking acquisition.
+
+Requirements:
+
+- Lock the mutex.
+- Call `TryLock` and print its result.
+- Unlock the mutex.
+- Call `TryLock` again.
+- If the second attempt succeeds, unlock it.
+
+Expected output:
+
+```text
+Acquired while locked: false
+Acquired after unlock: true
+```
+
+### Solutions
+
+#### Solution 1: Build a Safe Counter
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    const workers = 10
+    const increments = 1000
+
+    var mu sync.Mutex
+    counter := 0
+
+    var wg sync.WaitGroup
+
+    for i := 0; i < workers; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            for j := 0; j < increments; j++ {
+                mu.Lock()
+                counter++
+                mu.Unlock()
+            }
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println("Final counter:", counter)
+}
+```
+
+Expected output:
+
+```text
+Final counter: 10000
+```
+
+Each increment is protected by the mutex, so concurrent updates cannot overwrite one another.
+
+#### Solution 2: Use RWMutex
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+    "time"
+)
+
+func main() {
+    var mu sync.RWMutex
+    config := "development"
+
+    var wg sync.WaitGroup
+
+    for i := 1; i <= 3; i++ {
+        wg.Add(1)
+
+        go func(id int) {
+            defer wg.Done()
+
+            mu.RLock()
+            fmt.Println("Reader", id, ":", config)
+            mu.RUnlock()
+        }(i)
+    }
+
+    wg.Add(1)
+
+    go func() {
+        defer wg.Done()
+
+        time.Sleep(50 * time.Millisecond)
+
+        mu.Lock()
+        config = "production"
+        fmt.Println("Writer updated:", config)
+        mu.Unlock()
+    }()
+
+    wg.Wait()
+}
+```
+
+Run it:
+
+```bash
+go run -race main.go
+```
+
+The output order can vary because the scheduler determines when each goroutine runs.
+
+Readers use `RLock` because they only inspect the shared configuration. The writer uses `Lock` because it modifies the configuration.
+
+#### Solution 3: Use TryLock
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    var mu sync.Mutex
+
+    mu.Lock()
+
+    first := mu.TryLock()
+
+    fmt.Println("Acquired while locked:", first)
+
+    mu.Unlock()
+
+    second := mu.TryLock()
+
+    fmt.Println("Acquired after unlock:", second)
+
+    if second {
+        mu.Unlock()
+    }
+}
+```
+
+Expected output:
+
+```text
+Acquired while locked: false
+Acquired after unlock: true
+```
+
+The first attempt fails because the mutex is already locked. The second succeeds because the mutex has been released.
+
+---
+
+## Summary
+
+- A mutex provides mutual exclusion so that only one goroutine at a time can access a protected critical section.
+- Go's `sync.Mutex` uses internal state and semaphore mechanisms to coordinate lock acquisition and waiting.
+- The fast path uses atomic operations such as compare-and-swap to acquire an available mutex efficiently.
+- The slow path handles contention through additional state checks, spinning, waiter coordination, and parking.
+- Spinning briefly checks whether a lock becomes available, while parking suspends a waiting goroutine.
+- Semaphore mechanisms help the runtime coordinate waking and waiting goroutines.
+- Normal mode prioritizes efficient lock acquisition, while starvation mode gives queued waiters stronger priority.
+- Go's mutex implementation can switch to starvation mode when a waiter has waited for roughly one millisecond, though this is an implementation detail.
+- `sync.RWMutex` supports concurrent readers while coordinating exclusive writers through reader-count and writer state.
+- `TryLock` and `TryRLock` attempt immediate lock acquisition without waiting.
+- Mutex operations establish synchronization relationships that help make protected writes visible to later lock holders.
+- Critical sections should remain short, and mutex values must not be copied after first use.
+- The race detector can help identify unsafe concurrent memory access using `go run -race` and `go test -race`.
+- Understanding mutex internals helps you reason about contention, fairness, synchronization, and concurrent performance.

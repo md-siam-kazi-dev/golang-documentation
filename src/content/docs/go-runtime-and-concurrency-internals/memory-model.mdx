@@ -1,25 +1,240 @@
 ---
 title: "Memory Model"
-description: "Learn about memory model in Go."
 order: 7
 section: "Go - Runtime & Concurrency Internals"
-slug: "memory-model"
+description: "Understand how the Go memory model defines visibility and ordering between goroutines, prevents data races, and establishes synchronization guarantees."
 ---
 
-Memory Model is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine two people working in separate rooms. One person writes a value on a whiteboard, while the other person reads it from another room. If they have no agreed way to communicate, the reader cannot know whether the new value is visible yet.
 
-## Overview
+Concurrent programs have the same problem. Multiple goroutines can access shared memory, but the Go memory model defines which changes must be visible, which operations are ordered, and what guarantees synchronization provides.
 
-Memory Model fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+The memory model is not simply a description of how the CPU reads and writes memory. It is a contract between your Go program, the compiler, and the runtime. Understanding this contract helps you write concurrent code that remains correct across different processors, operating systems, and Go versions.
 
-## Key Concepts
+---
 
-- Understand the core idea behind memory model.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Why Does a Memory Model Exist?
 
-## Example
+A Go program may run several goroutines simultaneously. Those goroutines can share variables, access the same objects, and communicate through channels or synchronization primitives.
+
+The challenge is that concurrent operations do not automatically happen in the order you wrote them.
+
+Consider this example:
+
+```go
+package main
+
+import (
+    "fmt"
+    "time"
+)
+
+var message string
+
+func main() {
+    go func() {
+        message = "Hello from goroutine"
+    }()
+
+    time.Sleep(100 * time.Millisecond)
+
+    fmt.Println(message)
+}
+```
+
+You might expect the program to print:
+
+```text
+Hello from goroutine
+```
+
+But the program has no synchronization between the write and the read. Sleeping does not establish a memory-ordering guarantee.
+
+The program contains a data race, so its behavior is not guaranteed.
+
+### What the memory model defines
+
+The Go memory model explains:
+
+- When a write performed by one goroutine is guaranteed to be visible to another goroutine.
+- Which operations establish ordering between goroutines.
+- How synchronization affects reads and writes.
+- What behavior is permitted when goroutines access shared memory concurrently.
+- Which guarantees are provided by channels, mutexes, atomics, and other synchronization tools.
+
+Without a memory model, developers could not reliably reason about concurrent programs.
+
+### Why compiler and CPU behavior matters
+
+Compilers and processors optimize program execution. They may reorder operations when doing so preserves the behavior required by the language.
+
+For example, a compiler might move an independent calculation before another operation. A CPU might use caches or store buffers that affect when another processor observes a write.
+
+These optimizations are normally safe for sequential code. However, without proper synchronization, one goroutine cannot assume that another goroutine observes its operations in source-code order.
+
+The memory model defines the rules that implementations must follow.
+
+---
+
+## 2. Data Races
+
+A data race happens when two goroutines access the same memory location concurrently, at least one access is a write, and the accesses are not properly synchronized.
+
+There are three important conditions:
+
+1. Multiple goroutines access the same memory location.
+2. At least one access modifies that memory location.
+3. There is no synchronization establishing the required ordering.
+
+If all three conditions are present, you have a data race.
+
+### Example: A shared counter
+
+Create a file named `race.go`.
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    var counter int
+
+    var wg sync.WaitGroup
+
+    for i := 0; i < 1000; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            counter++
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println("Counter:", counter)
+}
+```
+
+Run it:
+
+```bash
+go run race.go
+```
+
+The output might be:
+
+```text
+Counter: 947
+```
+
+The exact output can vary. It might even print 1000 on a particular run, but that does not make the program correct.
+
+### Why does this happen?
+
+The expression:
+
+```go
+counter++
+```
+
+looks like one operation, but it involves multiple steps:
+
+1. Read the current counter value.
+2. Add one.
+3. Write the updated value.
+
+Imagine two goroutines reading the value 10 simultaneously.
+
+1. Goroutine A reads 10.
+2. Goroutine B reads 10.
+3. Goroutine A calculates 11.
+4. Goroutine B calculates 11.
+5. Goroutine A writes 11.
+6. Goroutine B writes 11.
+
+The final value is 11 instead of 12.
+
+This is a lost update. The individual operations are not protected against concurrent access.
+
+### A data race is not the same as a logical race
+
+A data race is a specific memory-access problem. A logical race condition is a broader situation where program correctness depends on the timing or ordering of operations.
+
+For example, two goroutines might both safely access different variables but still compete to complete a business operation first.
+
+A program can have logical race conditions without having a data race.
+
+Likewise, a program can have a data race even if its output appears correct during testing.
+
+### Why data races are dangerous
+
+Data races can cause:
+
+- Incorrect calculations.
+- Inconsistent application state.
+- Unexpected behavior under load.
+- Bugs that appear only on certain processors.
+- Problems that disappear when debugging or logging is enabled.
+
+In Go, programs containing data races are not guaranteed to behave as expected. Do not rely on the apparent behavior of a particular execution.
+
+---
+
+## 3. Visibility Guarantees
+
+Visibility describes whether one goroutine is guaranteed to observe a value written by another goroutine.
+
+Consider two goroutines:
+
+```go
+var ready bool
+var data string
+```
+
+One goroutine writes:
+
+```go
+data = "completed"
+ready = true
+```
+
+Another goroutine reads:
+
+```go
+if ready {
+    fmt.Println(data)
+}
+```
+
+It is tempting to assume that seeing `ready == true` guarantees that `data` contains `"completed"`.
+
+That assumption is incorrect without synchronization.
+
+### Why visibility is not automatic
+
+The source code shows the writes in a particular order, but the second goroutine has no synchronization relationship with the first one.
+
+The reader is not guaranteed to observe the writer's updates in the way the source code appears to describe.
+
+The important lesson is:
+
+A write in one goroutine does not automatically become safely visible to another goroutine.
+
+You need a synchronization mechanism to establish the required ordering.
+
+### Visibility through synchronization
+
+A synchronization operation can establish a happens-before relationship.
+
+If a write happens before a synchronization operation, and that synchronization operation establishes ordering with a corresponding operation in another goroutine, the second goroutine can safely observe the earlier write.
+
+For example, sending a value through a channel and receiving that value establishes synchronization.
 
 ```go
 package main
@@ -27,12 +242,1454 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Memory Model")
+    message := "Hello from goroutine"
+
+    ch := make(chan string)
+
+    go func() {
+        ch <- message
+    }()
+
+    result := <-ch
+
+    fmt.Println(result)
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying memory model to a small project.
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Hello from goroutine
+```
+
+The channel provides the communication and synchronization needed for the receiver to safely obtain the message.
+
+---
+
+## 4. Happens-Before Relationship
+
+Happens-before is one of the most important concepts in the Go memory model.
+
+It describes the ordering relationship between operations in a concurrent program.
+
+If operation A happens before operation B, then A is guaranteed to be ordered before B.
+
+This relationship can be established through:
+
+- Program order within a goroutine.
+- Synchronization between goroutines.
+- A combination of both.
+
+### 4.1 Program order
+
+Within one goroutine, operations are sequenced according to the program's execution order.
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    a := 10
+    b := a + 5
+
+    fmt.Println(b)
+}
+```
+
+The assignment to `a` is ordered before the calculation of `b`.
+
+The program prints:
+
+```text
+15
+```
+
+This is ordinary sequential ordering within one goroutine.
+
+### 4.2 Synchronization order
+
+Operations in different goroutines need synchronization to establish ordering.
+
+Consider a channel:
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    ch := make(chan struct{})
+
+    var message string
+
+    go func() {
+        message = "Task completed"
+        close(ch)
+    }()
+
+    <-ch
+
+    fmt.Println(message)
+}
+```
+
+Expected output:
+
+```text
+Task completed
+```
+
+The write to `message` happens before the channel is closed. Receiving from the closed channel returns only after the close has occurred.
+
+The channel close and receive establish the synchronization needed to make the earlier write visible.
+
+### 4.3 Transitive ordering
+
+Happens-before relationships are transitive.
+
+If A happens before B, and B happens before C, then A happens before C.
+
+For example:
+
+1. Goroutine A writes a value.
+2. A sends a signal through a channel.
+3. Goroutine B receives the signal.
+4. B sends another signal.
+5. Goroutine C receives the second signal.
+
+The synchronization chain can establish visibility from A to C.
+
+### A useful way to think about it
+
+Do not ask only whether one goroutine finished a line of code before another goroutine started reading.
+
+Ask whether the program contains a synchronization relationship that establishes the required ordering.
+
+That is the difference between an assumption and a memory-model guarantee.
+
+---
+
+## 5. Synchronization Guarantees
+
+Go provides several synchronization mechanisms. Each one establishes specific ordering guarantees.
+
+The most commonly used mechanisms are:
+
+- Channels.
+- Mutexes.
+- Atomic operations.
+- `sync.Once`.
+- `sync.WaitGroup`.
+
+They solve different problems, but all help coordinate concurrent execution safely.
+
+---
+
+## 6. Channels and Memory Ordering
+
+Channels are both communication mechanisms and synchronization mechanisms.
+
+When one goroutine sends a value and another receives it, the channel establishes a synchronization relationship.
+
+### 6.1 Unbuffered channels
+
+For an unbuffered channel, a send is synchronized before the corresponding receive completes.
+
+This allows one goroutine to communicate with another while establishing the necessary ordering.
+
+Example: `channel-sync.go`
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    ch := make(chan struct{})
+
+    var result string
+
+    go func() {
+        result = "Work completed"
+
+        ch <- struct{}{}
+    }()
+
+    <-ch
+
+    fmt.Println(result)
+}
+```
+
+Run:
+
+```bash
+go run channel-sync.go
+```
+
+Expected output:
+
+```text
+Work completed
+```
+
+The write to `result` occurs before the send. The receive is synchronized with that send, so the receiving goroutine can safely read the result.
+
+### 6.2 Buffered channels
+
+Buffered channels also establish synchronization, but the exact relationship differs from an unbuffered channel.
+
+For a channel with capacity C, the kth receive is synchronized before completion of the k+Cth send.
+
+This rule is especially important when using buffered channels as semaphores.
+
+For example, with capacity one:
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    sem := make(chan struct{}, 1)
+
+    var wg sync.WaitGroup
+
+    for i := 1; i <= 3; i++ {
+        wg.Add(1)
+
+        go func(id int) {
+            defer wg.Done()
+
+            sem <- struct{}{}
+
+            fmt.Println("Working:", id)
+
+            <-sem
+        }(i)
+    }
+
+    wg.Wait()
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Possible output:
+
+```text
+Working: 3
+Working: 1
+Working: 2
+```
+
+The output order is not guaranteed.
+
+The channel capacity limits how many goroutines can hold the semaphore at once. The example demonstrates coordination, although a mutex is usually a simpler choice for protecting a shared critical section.
+
+### 6.3 Closing a channel
+
+Closing a channel also establishes a synchronization relationship.
+
+A close is synchronized before a receive that returns a zero value because the channel is closed.
+
+This makes channel closure useful for broadcasting completion.
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    done := make(chan struct{})
+
+    var result string
+
+    go func() {
+        result = "Finished"
+        close(done)
+    }()
+
+    <-done
+
+    fmt.Println(result)
+}
+```
+
+Expected output:
+
+```text
+Finished
+```
+
+The receiver can safely observe the write performed before the close.
+
+### Important channel rule
+
+Do not assume that every channel operation establishes every possible ordering between unrelated operations.
+
+Use the specific synchronization guarantees defined by the memory model, and keep the communication pattern clear.
+
+---
+
+## 7. Mutexes and Memory Ordering
+
+A mutex protects shared data by allowing only one goroutine at a time to hold the lock.
+
+In Go, the `sync.Mutex` type provides the locking mechanism.
+
+A successful call to `Unlock` synchronizes before a later successful call to `Lock` on the same mutex.
+
+This means writes performed while holding the lock can be safely observed by a goroutine that later acquires that lock.
+
+### Example: Protecting shared data
+
+File: `mutex-sync.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    var mu sync.Mutex
+
+    var balance int
+
+    var wg sync.WaitGroup
+
+    for i := 0; i < 1000; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            mu.Lock()
+            balance += 10
+            mu.Unlock()
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println("Balance:", balance)
+}
+```
+
+Run:
+
+```bash
+go run mutex-sync.go
+```
+
+Expected output:
+
+```text
+Balance: 10000
+```
+
+The mutex prevents simultaneous modifications to `balance`. It also establishes the synchronization needed to make protected updates visible between goroutines.
+
+### Locking must be consistent
+
+This is incorrect:
+
+```go
+var mu sync.Mutex
+var balance int
+
+func update() {
+    mu.Lock()
+    balance += 10
+    mu.Unlock()
+}
+
+func read() int {
+    return balance
+}
+```
+
+The write is protected, but the read is not.
+
+If `update` and `read` execute concurrently, the program can still contain a data race.
+
+Correct version:
+
+```go
+func read() int {
+    mu.Lock()
+    defer mu.Unlock()
+
+    return balance
+}
+```
+
+All concurrent accesses to the shared variable must follow the same synchronization strategy.
+
+### Mutex rules to remember
+
+- Protect every concurrent access to shared mutable state.
+- Keep critical sections reasonably short.
+- Always release a lock.
+- Do not copy a mutex after it has been used.
+- Do not assume that locking one mutex protects unrelated data accessed without that mutex.
+
+A mutex is useful when several operations must behave as one protected unit.
+
+---
+
+## 8. Atomic Operations and Memory Ordering
+
+The `sync/atomic` package provides atomic operations on supported values.
+
+Atomic operations are useful when you need to safely read or update a shared variable without using a mutex.
+
+They are especially useful for counters, flags, and simple shared state.
+
+### Example: Atomic counter
+
+File: `atomic-sync.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+    "sync/atomic"
+)
+
+func main() {
+    var counter atomic.Int64
+
+    var wg sync.WaitGroup
+
+    for i := 0; i < 1000; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            counter.Add(1)
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println("Counter:", counter.Load())
+}
+```
+
+Run:
+
+```bash
+go run atomic-sync.go
+```
+
+Expected output:
+
+```text
+Counter: 1000
+```
+
+`atomic.Int64` provides methods such as `Add`, `Load`, and `Store`.
+
+The atomic increment prevents the lost-update problem from the earlier counter example.
+
+### Atomic operations are not ordinary assignments
+
+An atomic operation provides guarantees that ordinary reads and writes do not provide.
+
+For example:
+
+```go
+var ready atomic.Bool
+```
+
+You can safely publish a simple state flag:
+
+```go
+ready.Store(true)
+```
+
+And another goroutine can read it:
+
+```go
+if ready.Load() {
+    fmt.Println("Ready")
+}
+```
+
+Go's atomic operations are sequentially consistent. They behave as though all atomic operations occur in a single global order consistent with each goroutine's program order.
+
+This is a strong ordering guarantee.
+
+### Publishing data with an atomic flag
+
+An atomic flag can also publish data written before the flag is stored.
+
+File: `atomic-publish.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync/atomic"
+)
+
+func main() {
+    var ready atomic.Bool
+
+    var message string
+
+    go func() {
+        message = "Data is ready"
+
+        ready.Store(true)
+    }()
+
+    for !ready.Load() {
+        // Wait until the data is published.
+    }
+
+    fmt.Println(message)
+}
+```
+
+Possible output:
+
+```text
+Data is ready
+```
+
+The atomic store and load establish the required ordering. Once the load observes the stored `true`, the earlier write to `message` is visible.
+
+This example is for demonstrating memory ordering. In production code, a channel is often a clearer way to wait for a one-time event.
+
+### When should you use atomics?
+
+Use atomics when:
+
+- The shared state is simple.
+- You need a counter or flag.
+- A small atomic operation is sufficient.
+- You understand the ordering requirements.
+
+Use a mutex when multiple related operations must be protected together.
+
+Atomic operations do not automatically make a complicated data structure safe.
+
+---
+
+## 9. sync.Once and Memory Ordering
+
+`sync.Once` ensures that a function is executed only once, even when multiple goroutines call it concurrently.
+
+It is commonly used for lazy initialization.
+
+The completion of the function passed to `Once.Do` synchronizes before the return of any call to `Do`.
+
+This guarantees that other goroutines returning from `Do` can safely observe the initialized data.
+
+### Example: Safe initialization
+
+File: `once-sync.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+type Config struct {
+    AppName string
+    Port    int
+}
+
+var (
+    once   sync.Once
+    config Config
+)
+
+func loadConfig() {
+    config = Config{
+        AppName: "Go API",
+        Port:    8080,
+    }
+
+    fmt.Println("Configuration initialized")
+}
+
+func getConfig() Config {
+    once.Do(loadConfig)
+
+    return config
+}
+
+func main() {
+    var wg sync.WaitGroup
+
+    for i := 0; i < 5; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            cfg := getConfig()
+
+            fmt.Println(cfg.AppName, cfg.Port)
+        }()
+    }
+
+    wg.Wait()
+}
+```
+
+Run:
+
+```bash
+go run once-sync.go
+```
+
+Possible output:
+
+```text
+Configuration initialized
+Go API 8080
+Go API 8080
+Go API 8080
+Go API 8080
+Go API 8080
+```
+
+The order of the output may vary, but the initialization function executes only once.
+
+### Why is sync.Once important?
+
+Without synchronization, several goroutines might try to initialize the same configuration simultaneously.
+
+This could result in:
+
+- Duplicate initialization.
+- Conflicting writes.
+- Partially initialized state being observed.
+- Unnecessary resource allocation.
+
+`sync.Once` handles the initialization coordination for you.
+
+### Important detail
+
+If the function passed to `Do` panics, `Once` considers that call complete. Later calls to `Do` do not retry the function.
+
+Therefore, `sync.Once` is not automatically a retry mechanism for failed initialization.
+
+---
+
+## 10. sync.WaitGroup and Memory Ordering
+
+A `sync.WaitGroup` lets one goroutine wait until a collection of goroutines has completed.
+
+It is commonly used when launching multiple independent tasks.
+
+The memory model guarantees that a `Done` call synchronizes before the return of a `Wait` call that it unblocks.
+
+This means results written by completed workers can be safely read after `Wait` returns, provided the workers do not access those results afterward.
+
+### Example: Collecting worker results
+
+File: `waitgroup-sync.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    results := make([]int, 3)
+
+    var wg sync.WaitGroup
+
+    for i := 0; i < 3; i++ {
+        wg.Add(1)
+
+        go func(index int) {
+            defer wg.Done()
+
+            results[index] = (index + 1) * 10
+        }(i)
+    }
+
+    wg.Wait()
+
+    fmt.Println(results)
+}
+```
+
+Run:
+
+```bash
+go run waitgroup-sync.go
+```
+
+Expected output:
+
+```text
+[10 20 30]
+```
+
+Each goroutine writes to a different slice element. The main goroutine waits for all workers before reading the results.
+
+The synchronization provided by `WaitGroup` ensures the completed writes are visible after `Wait` returns.
+
+### Important WaitGroup rules
+
+- Call `Add` before starting the goroutine that will call `Done`.
+- Do not call `Wait` while an unrelated goroutine may still be adding new tasks without a correctly coordinated lifecycle.
+- Do not copy a `WaitGroup` after first use.
+- Each completed task must call `Done`, usually through `defer`.
+
+A `WaitGroup` tracks completion. It does not protect arbitrary shared data while workers are still running.
+
+---
+
+## 11. What Is NOT Guaranteed?
+
+Understanding what Go does not guarantee is just as important as understanding synchronization.
+
+Many concurrency bugs come from assuming that an operation provides more ordering than it actually does.
+
+### 11.1 Goroutine creation does not automatically publish later writes
+
+Starting a goroutine does not guarantee that writes performed by that goroutine become visible to another goroutine.
+
+```go
+package main
+
+import "fmt"
+
+var message string
+
+func main() {
+    go func() {
+        message = "Hello"
+    }()
+
+    fmt.Println(message)
+}
+```
+
+The program contains a data race.
+
+The fact that `main` started the goroutine does not establish synchronization for the later write.
+
+### 11.2 Sleep does not establish synchronization
+
+This is not a correct synchronization strategy:
+
+```go
+go doWork()
+
+time.Sleep(time.Second)
+
+readResult()
+```
+
+A sleep only delays the current goroutine. It does not establish a happens-before relationship with the worker.
+
+Use a channel, mutex, `WaitGroup`, or another suitable synchronization mechanism.
+
+### 11.3 Logging does not make shared data safe
+
+Adding `fmt.Println` statements does not provide a reliable synchronization strategy for shared state.
+
+Logging may change execution timing, which can make a race appear or disappear during testing.
+
+Never use logging as a replacement for synchronization.
+
+### 11.4 Source-code order is not enough
+
+Two goroutines do not automatically share one global execution order.
+
+For example:
+
+```go
+var a, b int
+```
+
+One goroutine might perform:
+
+```go
+a = 1
+b = 2
+```
+
+Another goroutine might read:
+
+```go
+fmt.Println(a, b)
+```
+
+Without synchronization, the reader has no guaranteed visibility relationship with those writes. The program contains data races.
+
+### 11.5 Atomic access does not protect ordinary access
+
+This is unsafe:
+
+```go
+var counter int64
+```
+
+One goroutine performs an atomic update:
+
+```go
+atomic.AddInt64(&counter, 1)
+```
+
+Another goroutine performs an ordinary read:
+
+```go
+fmt.Println(counter)
+```
+
+The ordinary read is not synchronized with the atomic operation. Mixing atomic and non-atomic access to the same variable can create a data race.
+
+Use atomic operations consistently for that shared variable, or protect all accesses with a mutex.
+
+### 11.6 A WaitGroup does not protect concurrent writes
+
+This is unsafe:
+
+```go
+var total int
+
+var wg sync.WaitGroup
+
+for i := 0; i < 100; i++ {
+    wg.Add(1)
+
+    go func() {
+        defer wg.Done()
+
+        total++
+    }()
+}
+
+wg.Wait()
+```
+
+`Wait` ensures that the workers have completed before the final read. It does not prevent the workers from racing with each other while updating `total`.
+
+The updates themselves need synchronization.
+
+### 11.7 A mutex only protects code that uses it
+
+A mutex does not automatically protect a variable simply because the variable exists near the mutex.
+
+Every conflicting access must follow a consistent locking strategy.
+
+### 11.8 Correct output does not prove correctness
+
+A program may print the expected result thousands of times and still contain a data race.
+
+Different hardware, compiler optimizations, workloads, or execution schedules may expose the bug later.
+
+Use synchronization and the race detector rather than relying on repeated successful runs.
+
+---
+
+## 12. The Go Race Detector
+
+Go includes a built-in race detector.
+
+It instruments program execution to detect conflicting memory accesses that occur without proper synchronization.
+
+The race detector is one of the most useful tools for finding concurrency bugs.
+
+### 12.1 Run a program with the race detector
+
+Use:
+
+```bash
+go run -race race.go
+```
+
+You may see a report similar to:
+
+```text
+==================
+WARNING: DATA RACE
+Read at 0x... by goroutine ...
+Previous write at 0x... by goroutine ...
+==================
+Found 1 data race(s)
+exit status 66
+```
+
+The exact report depends on the program and execution.
+
+The report usually includes:
+
+- The memory location involved.
+- The goroutine performing the read.
+- The goroutine performing the write.
+- Stack traces showing where the accesses occurred.
+- Whether the program finished with a detected race.
+
+### 12.2 Run tests with the race detector
+
+For a Go project, use:
+
+```bash
+go test -race ./...
+```
+
+This runs tests across packages with race detection enabled.
+
+It is especially useful for:
+
+- HTTP servers.
+- Background workers.
+- Shared caches.
+- Concurrent database result processing.
+- Shared counters and metrics.
+- Applications with multiple goroutines accessing shared state.
+
+### 12.3 Important limitations
+
+The race detector does not prove that a program is free of all concurrency bugs.
+
+It can only report races that occur during the executions it observes.
+
+For example:
+
+- A code path that tests never execute may contain a race.
+- A race that requires a rare timing condition may not appear.
+- Logical race conditions may not be detected.
+- A program can have incorrect synchronization logic without producing a reported data race.
+
+Use realistic tests and exercise concurrent code paths.
+
+### 12.4 Performance overhead
+
+The race detector adds instrumentation and memory overhead.
+
+A race-enabled program can run significantly slower and use more memory than a normal build.
+
+Use it during development and testing. Do not assume a race-enabled build represents production performance.
+
+---
+
+## 13. Complete Example: Race vs Fixed Version
+
+Now let's build a small program that demonstrates a real data race and then fix it using a mutex.
+
+The example simulates multiple workers updating a shared counter.
+
+### 13.1 Project structure
+
+```text
+memory-model-demo/
+├── race.go
+└── fixed.go
+```
+
+### 13.2 Version 1: The race
+
+File: `race.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    var counter int
+
+    var wg sync.WaitGroup
+
+    workers := 10
+    increments := 1000
+
+    for i := 0; i < workers; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            for j := 0; j < increments; j++ {
+                counter++
+            }
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println("Expected:", workers*increments)
+    fmt.Println("Actual:", counter)
+}
+```
+
+Run normally:
+
+```bash
+go run race.go
+```
+
+Possible output:
+
+```text
+Expected: 10000
+Actual: 8247
+```
+
+The actual value can vary. It may occasionally equal the expected value, but the program is still incorrect.
+
+Run with the race detector:
+
+```bash
+go run -race race.go
+```
+
+You should see a data race report.
+
+### Why is this version unsafe?
+
+All ten goroutines update the same variable.
+
+The increment operation is not atomic, so concurrent updates can overwrite one another.
+
+The `WaitGroup` only ensures that all workers have finished before the final print. It does not synchronize their individual increments.
+
+### 13.3 Version 2: Fix with a mutex
+
+File: `fixed.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    var counter int
+
+    var mu sync.Mutex
+    var wg sync.WaitGroup
+
+    workers := 10
+    increments := 1000
+
+    for i := 0; i < workers; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            for j := 0; j < increments; j++ {
+                mu.Lock()
+                counter++
+                mu.Unlock()
+            }
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println("Expected:", workers*increments)
+    fmt.Println("Actual:", counter)
+}
+```
+
+Run:
+
+```bash
+go run fixed.go
+```
+
+Expected output:
+
+```text
+Expected: 10000
+Actual: 10000
+```
+
+Now run:
+
+```bash
+go run -race fixed.go
+```
+
+Expected result:
+
+```text
+Expected: 10000
+Actual: 10000
+```
+
+No data race should be reported for this program.
+
+### 13.4 Why does the fixed version work?
+
+The mutex ensures that only one goroutine can update `counter` inside the critical section at a time.
+
+The synchronization relationship between `Unlock` and a later successful `Lock` establishes the required ordering.
+
+The `WaitGroup` then ensures the main goroutine waits until every worker has completed.
+
+Both mechanisms have separate responsibilities:
+
+- Mutex protects the shared counter.
+- `WaitGroup` waits for worker completion.
+
+### 13.5 Alternative: Fix with an atomic counter
+
+For a simple counter, an atomic integer is another good option.
+
+File: `fixed-atomic.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+    "sync/atomic"
+)
+
+func main() {
+    var counter atomic.Int64
+
+    var wg sync.WaitGroup
+
+    workers := 10
+    increments := 1000
+
+    for i := 0; i < workers; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            for j := 0; j < increments; j++ {
+                counter.Add(1)
+            }
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println("Expected:", workers*increments)
+    fmt.Println("Actual:", counter.Load())
+}
+```
+
+Run:
+
+```bash
+go run -race fixed-atomic.go
+```
+
+Expected output:
+
+```text
+Expected: 10000
+Actual: 10000
+```
+
+The atomic counter makes each increment an atomic operation.
+
+For this simple example, both the mutex and atomic versions are correct. The better choice depends on whether you need to protect one value or a larger group of related operations.
+
+---
+
+## 14. Choosing the Right Synchronization Tool
+
+Different synchronization tools solve different problems.
+
+| Tool | Main purpose | Typical use |
+| --- | --- | --- |
+| Channel | Communication and synchronization | Sending results, signaling completion |
+| Mutex | Protect shared mutable state | Maps, structs, counters |
+| RWMutex | Multiple readers and exclusive writers | Read-heavy shared state |
+| Atomic | Safe atomic operations | Counters, flags, simple state |
+| Once | Execute initialization once | Lazy initialization |
+| WaitGroup | Wait for goroutines to finish | Worker groups |
+
+### Practical decision guide
+
+Use a channel when goroutines need to communicate or coordinate through events.
+
+Use a mutex when multiple goroutines need to access shared mutable data. Use an `RWMutex` when concurrent reads are common and exclusive writes are less frequent, but measure before choosing it.
+
+Use atomics for simple operations that fit their guarantees. Use `sync.Once` for one-time initialization and `WaitGroup` for waiting on a known group of tasks.
+
+Do not choose a synchronization primitive simply because it is faster in a small benchmark. Choose the simplest mechanism that correctly expresses the coordination you need.
+
+---
+
+## 15. Common Mistakes
+
+### Mistake 1: Assuming goroutine creation guarantees visibility
+
+Starting a goroutine does not guarantee that its later writes are visible to another goroutine.
+
+Better approach: Use a channel, mutex, atomic operation, or another documented synchronization mechanism.
+
+### Mistake 2: Using time.Sleep to coordinate goroutines
+
+Sleeping for a fixed duration does not establish a happens-before relationship.
+
+Better approach: Use a channel to signal completion or a `WaitGroup` when waiting for multiple workers.
+
+### Mistake 3: Assuming counter increments are atomic
+
+The expression `counter++` is a read-modify-write operation, not an atomic increment.
+
+Better approach: Protect the increment with a mutex or use an atomic integer.
+
+### Mistake 4: Protecting writes but not reads
+
+A variable is not safe merely because its writes happen under a mutex.
+
+Better approach: Protect every conflicting access using the same synchronization strategy.
+
+### Mistake 5: Mixing atomic and non-atomic access
+
+Using an atomic write and an ordinary read on the same variable does not make the ordinary read safe.
+
+Better approach: Use atomic operations consistently or protect all accesses with a mutex.
+
+### Mistake 6: Thinking WaitGroup protects shared variables
+
+A `WaitGroup` waits for completion. It does not serialize workers or prevent simultaneous updates.
+
+Better approach: Combine it with a mutex or atomic operation when workers modify shared state.
+
+### Mistake 7: Assuming correct output means no race
+
+A race can remain hidden because a particular execution happened to produce the expected result.
+
+Better approach: Run tests with `go test -race ./...` and inspect concurrent code carefully.
+
+### Mistake 8: Using a mutex without a clear ownership rule
+
+If different parts of an application access the same data with different locking strategies, the program can still have races.
+
+Better approach: Decide which mutex protects each shared resource and consistently follow that rule.
+
+---
+
+## 16. Practice Exercises
+
+Try these exercises before reading the solutions.
+
+### Exercise 1: Find the data race
+
+What is wrong with this program?
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    var total int
+
+    var wg sync.WaitGroup
+
+    for i := 0; i < 100; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            total += 5
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println(total)
+}
+```
+
+Tasks:
+
+- Identify the shared variable.
+- Explain why the update is unsafe.
+- Fix it using a mutex.
+- Run the program with the race detector.
+
+### Exercise 2: Use a channel to establish visibility
+
+Create a program with two goroutines.
+
+The first goroutine must:
+
+- Set a shared string to `"Task finished"`.
+- Signal completion using a channel.
+
+The main goroutine must:
+
+- Wait for the signal.
+- Print the shared string.
+
+Run the program with the race detector and explain why the read is safe.
+
+### Exercise 3: Choose the correct synchronization tool
+
+You are building a small Go backend with these requirements:
+
+- Several goroutines update a shared request counter.
+- Several goroutines read an application configuration.
+- The application configuration must be initialized only once.
+- The main goroutine must wait for all background workers to finish.
+
+Choose an appropriate synchronization tool for each requirement and briefly explain why.
+
+### Solutions
+
+#### Solution 1: Protect the counter with a mutex
+
+```go
+package main
+
+import (
+    "fmt"
+    "sync"
+)
+
+func main() {
+    var total int
+
+    var mu sync.Mutex
+    var wg sync.WaitGroup
+
+    for i := 0; i < 100; i++ {
+        wg.Add(1)
+
+        go func() {
+            defer wg.Done()
+
+            mu.Lock()
+            total += 5
+            mu.Unlock()
+        }()
+    }
+
+    wg.Wait()
+
+    fmt.Println(total)
+}
+```
+
+Run:
+
+```bash
+go run -race main.go
+```
+
+Expected output:
+
+```text
+500
+```
+
+The mutex protects every update. The `WaitGroup` ensures that the main goroutine reads `total` only after all workers have finished.
+
+#### Solution 2: Use a channel for visibility
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    var message string
+
+    done := make(chan struct{})
+
+    go func() {
+        message = "Task finished"
+
+        close(done)
+    }()
+
+    <-done
+
+    fmt.Println(message)
+}
+```
+
+Run:
+
+```bash
+go run -race main.go
+```
+
+Expected output:
+
+```text
+Task finished
+```
+
+The write happens before the channel is closed. The receive from the closed channel establishes synchronization, making the earlier write visible to the main goroutine.
+
+#### Solution 3: Select the appropriate primitives
+
+Request counter: Use `atomic.Int64` when the requirement is simply to increment and read a counter. Use a mutex if the counter must be updated together with other related state.
+
+Configuration reads: Initialize the configuration before starting workers, or use `sync.Once` for lazy one-time initialization. After initialization, concurrent reads are safe if the configuration is never modified.
+
+One-time initialization: Use `sync.Once` to ensure the initialization function runs only once and its completed writes are visible to callers returning from `Do`.
+
+Waiting for background workers: Use `sync.WaitGroup` to wait until all workers have completed.
+
+The key is to assign each synchronization primitive a clear responsibility instead of expecting one primitive to solve every concurrency problem.
+
+---
+
+## Summary
+
+- The Go memory model defines how concurrent operations are ordered and when writes become visible between goroutines.
+- A data race occurs when goroutines access the same memory location concurrently, at least one access is a write, and the accesses are not properly synchronized.
+- Happens-before relationships establish ordering between operations in different goroutines.
+- Channels provide communication and synchronization guarantees for sends, receives, and channel closure.
+- Mutexes protect shared mutable state and establish ordering between unlock and later successful lock operations.
+- Atomic operations provide safe, sequentially consistent access to supported shared values.
+- `sync.Once` provides safe one-time initialization.
+- `sync.WaitGroup` lets a goroutine wait for workers to complete, but does not protect their shared updates while they run.
+- Goroutine creation, `time.Sleep`, logging, and correct-looking output do not automatically establish synchronization.
+- The race detector helps identify data races with `go run -race` and `go test -race ./...`.
+- Choose synchronization primitives according to the problem, protect every conflicting access, and never rely on timing to make concurrent code correct.

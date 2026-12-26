@@ -1,25 +1,53 @@
 ---
 title: "Channel Internals"
-description: "Learn about channel internals in Go."
 order: 5
 section: "Go - Runtime & Concurrency Internals"
-slug: "channel-internals"
+description: "Understand how Go channels work internally, including their runtime structure, circular buffers, waiting queues, synchronization, select operations, and close semantics."
 ---
 
-Channel Internals is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine two workers sharing a delivery counter. One worker places packages into the counter, while another worker collects them. If the counter has available space, packages can wait there. If it is full, the sender must wait; if it is empty, the receiver must wait.
 
-## Overview
+Go channels work in a similar way. They provide a synchronization mechanism for goroutines to communicate by sending and receiving values. Internally, the Go runtime manages channel memory, waiting goroutines, synchronization, and communication.
 
-Channel Internals fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Understanding these internals helps explain why buffered and unbuffered channels behave differently, why sends sometimes block, and what happens when a channel is closed.
 
-## Key Concepts
+---
 
-- Understand the core idea behind channel internals.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is a Channel?
 
-## Example
+A channel is a typed communication mechanism between goroutines.
+
+You create a channel using `make`:
+
+```go
+ch := make(chan int)
+```
+
+This creates an unbuffered channel that carries integer values.
+
+You can send a value using the send operator:
+
+```go
+ch <- 42
+```
+
+You can receive a value using the receive operator:
+
+```go
+value := <-ch
+```
+
+A channel can also have a buffer:
+
+```go
+ch := make(chan int, 3)
+```
+
+This channel can hold up to three integer values without requiring a receiver to be ready for each send.
+
+### Basic channel example
+
+File: `channel-basic.go`
 
 ```go
 package main
@@ -27,12 +55,1307 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Channel Internals")
+    ch := make(chan int)
+
+    go func() {
+        ch <- 42
+    }()
+
+    value := <-ch
+
+    fmt.Println("Received:", value)
 }
 ```
 
-## Next Steps
+Run it:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying channel internals to a small project.
+```bash
+go run channel-basic.go
+```
+
+Expected output:
+
+```text
+Received: 42
+```
+
+The main goroutine waits for a value. The worker goroutine sends the value, allowing the receiver to continue.
+
+A channel therefore does more than store data. It also coordinates execution between goroutines.
+
+---
+
+## 2. The Internal hchan Structure
+
+Inside the Go runtime, a channel is represented by an internal structure commonly named `hchan`.
+
+The structure contains information required to manage the channel's buffer, waiting goroutines, element type, and synchronization.
+
+The exact fields and implementation details can change between Go releases. The following is a simplified conceptual representation, not a copy of the runtime's exact source code.
+
+```go
+type hchan struct {
+    qcount   uint
+    dataqsiz uint
+    buf      unsafe.Pointer
+    elemsize uint16
+    closed   uint32
+
+    sendx uint
+    recvx uint
+
+    recvq waitq
+    sendq waitq
+
+    lock mutex
+}
+```
+
+Let's understand the important fields.
+
+### qcount
+
+Represents the number of elements currently stored in the channel buffer.
+
+For example, if a buffered channel has a capacity of five and contains three values, its queue count is three.
+
+### dataqsiz
+
+Represents the channel buffer capacity.
+
+For a channel created with:
+
+```go
+ch := make(chan int, 5)
+```
+
+The capacity is five.
+
+### buf
+
+Points to the memory used for the circular buffer.
+
+An unbuffered channel has no data buffer. A buffered channel uses this memory to hold values until receivers collect them.
+
+### elemsize
+
+Represents the size of each channel element in bytes.
+
+For example, an `int` and a large struct can require different amounts of memory per buffered element.
+
+### closed
+
+Tracks whether the channel has been closed.
+
+A closed channel cannot accept new sends. Receivers can still collect values that were already buffered.
+
+### sendx and recvx
+
+These fields track positions in the circular buffer.
+
+`sendx` identifies the next position for a buffered send.
+
+`recvx` identifies the next position for a buffered receive.
+
+### sendq and recvq
+
+These represent queues of goroutines waiting to send or receive.
+
+`sendq` contains senders waiting for the channel.
+
+`recvq` contains receivers waiting for the channel.
+
+### lock
+
+The channel uses synchronization internally to protect shared state.
+
+This prevents concurrent operations from corrupting the channel's buffer and queue metadata.
+
+---
+
+## 3. The Circular Buffer
+
+A buffered channel uses a circular buffer to store values.
+
+A circular buffer is a fixed-capacity storage structure where the next write position wraps around to the beginning when it reaches the end.
+
+For example:
+
+```go
+ch := make(chan int, 3)
+```
+
+This channel has three buffer positions.
+
+Conceptually:
+
+```text
++------+------+------+
+|  10  |  20  |  30  |
++------+------+------+
+   0      1      2
+```
+
+Suppose the receiver removes the first value. The buffer now has available capacity.
+
+A later send can reuse the position that became available.
+
+```text
+Before receiving:
+
++------+------+------+
+|  10  |  20  |  30  |
++------+------+------+
+
+Receive 10:
+
++------+------+------+
+| Empty|  20  |  30  |
++------+------+------+
+
+Send 40:
+
++------+------+------+
+|  40  |  20  |  30  |
++------+------+------+
+```
+
+This diagram is simplified. The actual buffer also tracks read and write positions so that values are received in FIFO order.
+
+FIFO means first in, first out. Values are received in the order they were successfully placed into the buffer.
+
+### How wraparound works
+
+Imagine a buffer with capacity three.
+
+Initially:
+
+```text
+sendx = 0
+recvx = 0
+```
+
+After three sends:
+
+```text
+sendx = 0
+recvx = 0
+```
+
+The write position wraps around after reaching the end.
+
+After receiving one value:
+
+```text
+recvx = 1
+```
+
+A new send can reuse the freed position.
+
+The runtime updates these indexes as values are sent and received.
+
+### Example: Buffered FIFO behavior
+
+File: `channel-buffer.go`
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    ch := make(chan int, 3)
+
+    ch <- 10
+    ch <- 20
+    ch <- 30
+
+    fmt.Println(<-ch)
+    fmt.Println(<-ch)
+    fmt.Println(<-ch)
+}
+```
+
+Run it:
+
+```bash
+go run channel-buffer.go
+```
+
+Expected output:
+
+```text
+10
+20
+30
+```
+
+The values are received in the same order they were sent.
+
+---
+
+## 4. Send and Receive Queues
+
+A channel must handle situations where a sender or receiver cannot continue immediately.
+
+For example:
+
+- A sender may arrive when an unbuffered channel has no waiting receiver.
+- A sender may arrive when a buffered channel is full.
+- A receiver may arrive when a buffered channel is empty.
+- A receiver may arrive before any sender is ready.
+
+The runtime handles these situations using waiting queues.
+
+The simplified `hchan` structure has two important queues:
+
+```text
+sendq
+recvq
+```
+
+### Sender queue
+
+The sender queue contains goroutines waiting to send values.
+
+A sender can wait when:
+
+- An unbuffered channel has no receiver ready.
+- A buffered channel has no free buffer capacity.
+
+### Receiver queue
+
+The receiver queue contains goroutines waiting to receive values.
+
+A receiver can wait when:
+
+- An unbuffered channel has no sender ready.
+- A buffered channel has no buffered values available.
+
+### What is sudog?
+
+The Go runtime uses an internal structure called `sudog` to represent a goroutine waiting on a synchronization operation.
+
+A `sudog` is associated with a waiting goroutine and contains information needed to resume that goroutine when the operation can proceed.
+
+For channel operations, a waiting sender's `sudog` can hold information about the value being sent. A waiting receiver's `sudog` helps the runtime identify where the received value should be delivered.
+
+A simplified conceptual structure might look like this:
+
+```go
+type sudog struct {
+    g        *g
+    elem     unsafe.Pointer
+    next     *sudog
+    prev     *sudog
+    success  bool
+}
+```
+
+This is illustrative, not the exact runtime definition.
+
+### How a sender waits
+
+Consider an unbuffered channel:
+
+```go
+ch := make(chan int)
+```
+
+If a goroutine executes:
+
+```go
+ch <- 100
+```
+
+and no receiver is ready, the sender cannot complete the operation.
+
+Conceptually, the runtime:
+
+1. Checks the channel state.
+2. Finds that no receiver is waiting.
+3. Creates or prepares a waiting record for the sender.
+4. Places the sender in the send queue.
+5. Parks the sender goroutine.
+6. Allows the scheduler to run other goroutines.
+
+When a receiver becomes available, the runtime can complete the communication and make the sender runnable again.
+
+### How a receiver waits
+
+Now consider:
+
+```go
+value := <-ch
+```
+
+If no sender is ready and the buffer is empty, the receiver must wait.
+
+Conceptually, the runtime:
+
+1. Checks the channel state.
+2. Finds no buffered value or waiting sender.
+3. Creates or prepares a waiting record for the receiver.
+4. Places the receiver in the receive queue.
+5. Parks the receiver goroutine.
+
+When a sender arrives, the runtime can deliver the value and wake the receiver.
+
+---
+
+## 5. Direct Send to a Waiting Receiver
+
+One important channel optimization is direct communication between a sender and a waiting receiver.
+
+For an unbuffered channel, there is no circular buffer to store values. The sender and receiver must synchronize directly.
+
+If a receiver is already waiting, the runtime can transfer the value directly to the receiver instead of placing it in a channel buffer.
+
+Conceptually:
+
+```text
+Sender goroutine
+       |
+       | Sends value 42
+       v
+   Channel hchan
+       |
+       | Finds waiting receiver
+       v
+Receiver goroutine
+       |
+       | Receives value 42
+       v
+   Continues execution
+```
+
+The runtime coordinates this transfer and wakes the waiting goroutine when the operation can complete.
+
+### Why direct transfer matters
+
+Without a buffer, the channel does not need to store the value for later collection.
+
+Direct transfer helps implement unbuffered channel communication efficiently. It also provides synchronization: the send and receive must meet before the operation can complete.
+
+### Example: Waiting receiver
+
+File: `channel-direct-send.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "time"
+)
+
+func main() {
+    ch := make(chan string)
+
+    go func() {
+        fmt.Println("Receiver: waiting")
+
+        value := <-ch
+
+        fmt.Println("Receiver: got", value)
+    }()
+
+    time.Sleep(200 * time.Millisecond)
+
+    fmt.Println("Sender: sending value")
+
+    ch <- "hello"
+
+    fmt.Println("Sender: send completed")
+}
+```
+
+Run it:
+
+```bash
+go run channel-direct-send.go
+```
+
+Typical output:
+
+```text
+Receiver: waiting
+Sender: sending value
+Receiver: got hello
+Sender: send completed
+```
+
+The sleep gives the receiver an opportunity to start waiting before the send occurs. Scheduling can vary, so the exact output order around concurrent operations should not be treated as a general guarantee.
+
+The important behavior is that the unbuffered send cannot complete until a receiver participates.
+
+---
+
+## 6. Channel Locking and Synchronization
+
+Multiple goroutines can send and receive on the same channel concurrently.
+
+The runtime must protect shared channel state, including:
+
+- Buffer contents.
+- Buffer read and write indexes.
+- Number of buffered elements.
+- Waiting sender and receiver queues.
+- Closed state.
+
+The channel's internal lock protects the relevant state while the runtime performs channel operations.
+
+A simplified operation might look like this:
+
+```text
+Goroutine starts send
+        |
+        v
+Acquire channel lock
+        |
+        v
+Inspect channel state
+        |
+        v
+Update buffer or waiting queues
+        |
+        v
+Release channel lock
+        |
+        v
+Complete or wait
+```
+
+This is a conceptual sequence. The runtime may use optimized paths and carefully structured synchronization rather than holding the lock for every part of every operation.
+
+### Why locking is necessary
+
+Imagine two goroutines sending values into a buffered channel at the same time.
+
+Both operations may attempt to update the buffer and its indexes. Without synchronization, they could overwrite the same position or corrupt the queue count.
+
+The runtime coordinates these operations so that channel state remains consistent.
+
+### Does a channel lock mean the entire send blocks?
+
+No. A channel's internal lock protects short critical sections. If a goroutine must wait for a receiver or buffer capacity, it is parked rather than continuously holding the channel lock.
+
+This allows other goroutines to interact with the channel.
+
+### Channel synchronization and the memory model
+
+Channels also establish synchronization relationships between goroutines.
+
+For example, a send on a channel is synchronized with the corresponding receive. This means writes performed before the send can be made visible to the receiving goroutine after the receive.
+
+Consider:
+
+```go
+var message string
+
+ch := make(chan struct{})
+
+go func() {
+    message = "ready"
+    ch <- struct{}{}
+}()
+
+<-ch
+
+fmt.Println(message)
+```
+
+The receive provides synchronization with the send. The receiving goroutine can safely observe the write that happened before the send.
+
+Channels are therefore useful for coordinating access to data, not just transporting values.
+
+---
+
+## 7. Buffered and Unbuffered Channels Internally
+
+The main difference between buffered and unbuffered channels is how values are transferred and whether the channel can store values temporarily.
+
+### Unbuffered channel
+
+Created with:
+
+```go
+ch := make(chan int)
+```
+
+An unbuffered channel has no data buffer.
+
+A send must synchronize with a receive before it can complete. If the other side is not ready, the goroutine waits.
+
+### Buffered channel
+
+Created with:
+
+```go
+ch := make(chan int, 3)
+```
+
+A buffered channel can temporarily store up to three values.
+
+A send can complete without a receiver if the buffer has available capacity. A receive can complete without a sender if the buffer contains a value.
+
+### Behavior comparison
+
+| Operation | Unbuffered channel | Buffered channel |
+| --- | --- | --- |
+| Send with receiver ready | Can complete through direct transfer | Can complete through channel operation |
+| Send without receiver | Waits | Completes if buffer has space |
+| Send when buffer is full | Not applicable | Waits |
+| Receive with sender ready | Can complete through direct transfer | Can receive according to buffer and waiting sender state |
+| Receive without sender | Waits | Completes if buffer has a value |
+| Receive from closed channel | Returns zero value and false in comma-ok form | Drains buffered values, then returns zero value and false |
+
+A buffered channel does not remove synchronization. It changes when the sender and receiver need to meet.
+
+---
+
+## 8. How select Works Internally
+
+The `select` statement lets a goroutine wait on multiple channel operations.
+
+For example:
+
+```go
+select {
+case value := <-ch1:
+    fmt.Println(value)
+
+case ch2 <- 10:
+    fmt.Println("Sent")
+
+default:
+    fmt.Println("No operation ready")
+}
+```
+
+The runtime must determine which communication can proceed.
+
+Internally, a `select` operation involves checking the available channel cases and coordinating with the channels' waiting queues.
+
+The implementation uses runtime mechanisms to manage cases that cannot proceed immediately.
+
+### Select operation flow
+
+Conceptually, the runtime:
+
+1. Evaluates the channel expressions and send values.
+2. Determines the cases that are ready.
+3. Chooses among ready cases according to `select` semantics.
+4. Performs the selected communication.
+5. If no case is ready and there is no `default`, registers the goroutine as waiting on the relevant channel operations.
+6. Parks the goroutine until an operation can proceed.
+7. Removes or cleans up the registrations for cases that were not selected.
+
+The implementation is more involved because one goroutine may be waiting on several channels at once.
+
+### Why multiple waiting registrations matter
+
+Imagine a goroutine waiting for data from two channels:
+
+```go
+select {
+case value := <-ch1:
+    fmt.Println("First:", value)
+
+case value := <-ch2:
+    fmt.Println("Second:", value)
+}
+```
+
+The goroutine should wake when either receive can proceed.
+
+The runtime needs to coordinate registrations across both channels so that only one case wins and the other waiting registrations are cleaned up.
+
+This is one reason the internal implementation of `select` is more complex than a simple channel send or receive.
+
+### Select does not guarantee source-order priority
+
+If multiple cases are ready, Go chooses one using a pseudo-random selection mechanism.
+
+You should not rely on the first case always being selected.
+
+For example:
+
+```go
+select {
+case value := <-ch1:
+    fmt.Println("ch1:", value)
+
+case value := <-ch2:
+    fmt.Println("ch2:", value)
+}
+```
+
+If both channels are ready, either case may be selected.
+
+### The default case
+
+A `default` case makes the `select` non-blocking.
+
+If no communication case is ready, the `default` case runs immediately.
+
+```go
+select {
+case value := <-ch:
+    fmt.Println(value)
+
+default:
+    fmt.Println("Nothing available")
+}
+```
+
+The goroutine does not wait for the channel operation in this example.
+
+---
+
+## 9. Channel Close Semantics Internally
+
+Closing a channel changes its state so that no further values can be sent.
+
+You close a channel using:
+
+```go
+close(ch)
+```
+
+Closing a channel is not the same as deleting its buffered values.
+
+If a channel contains buffered values when it is closed, receivers can still collect those values.
+
+After all buffered values have been received, further receives return the element type's zero value.
+
+### What happens internally?
+
+Conceptually, closing a channel involves these steps:
+
+1. The runtime acquires the channel's lock.
+2. It checks whether the channel is already closed.
+3. It marks the channel as closed.
+4. It wakes goroutines waiting to receive.
+5. It wakes goroutines waiting to send so they can fail with a send-on-closed-channel panic.
+6. It releases the lock.
+
+The exact implementation includes additional details for waiting queues and `select` operations.
+
+### Receiving from a closed channel
+
+A receive from a closed channel does not panic.
+
+It returns buffered values first. Once the buffer is empty, the receive returns the zero value for the channel's element type.
+
+The comma-ok form lets you distinguish a real value from a closed-and-empty channel:
+
+```go
+value, ok := <-ch
+```
+
+`ok` is `true` when a value was received.
+
+`ok` is `false` when the channel is closed and no buffered values remain.
+
+### Example: Close and drain
+
+File: `channel-close.go`
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    ch := make(chan int, 3)
+
+    ch <- 10
+    ch <- 20
+    ch <- 30
+
+    close(ch)
+
+    for {
+        value, ok := <-ch
+
+        if !ok {
+            fmt.Println("Channel drained")
+            break
+        }
+
+        fmt.Println("Received:", value)
+    }
+}
+```
+
+Run it:
+
+```bash
+go run channel-close.go
+```
+
+Expected output:
+
+```text
+Received: 10
+Received: 20
+Received: 30
+Channel drained
+```
+
+Closing the channel does not discard the three buffered values.
+
+### Sending after close
+
+Sending to a closed channel causes a panic.
+
+```go
+ch := make(chan int)
+
+close(ch)
+
+ch <- 10
+```
+
+The runtime reports a send-on-closed-channel panic.
+
+### Closing an already closed channel
+
+Closing an already closed channel also causes a panic.
+
+```go
+ch := make(chan int)
+
+close(ch)
+close(ch)
+```
+
+### Closing a nil channel
+
+Closing a nil channel causes a panic.
+
+A nil channel is not an initialized channel with an empty buffer. It has no channel runtime structure to operate on.
+
+---
+
+## 10. Complete Example: Buffered and Unbuffered Channel Timing
+
+Now build a small program that compares buffered and unbuffered channel behavior.
+
+The program measures how long a send operation takes in each case.
+
+The important difference is:
+
+- An unbuffered send must wait for a receiver.
+- A buffered send can complete immediately if there is available capacity.
+
+The measured times are illustrative. Actual timing depends on scheduling, machine load, and runtime behavior.
+
+File: `channel-timing.go`
+
+```go
+package main
+
+import (
+    "fmt"
+    "time"
+)
+
+func unbufferedExample() {
+    fmt.Println("Unbuffered channel")
+
+    ch := make(chan int)
+
+    go func() {
+        time.Sleep(300 * time.Millisecond)
+
+        value := <-ch
+
+        fmt.Println("Receiver got:", value)
+    }()
+
+    start := time.Now()
+
+    ch <- 100
+
+    elapsed := time.Since(start)
+
+    fmt.Println("Send duration:", elapsed)
+}
+
+func bufferedExample() {
+    fmt.Println()
+    fmt.Println("Buffered channel")
+
+    ch := make(chan int, 1)
+
+    go func() {
+        time.Sleep(300 * time.Millisecond)
+
+        value := <-ch
+
+        fmt.Println("Receiver got:", value)
+    }()
+
+    start := time.Now()
+
+    ch <- 200
+
+    elapsed := time.Since(start)
+
+    fmt.Println("Send duration:", elapsed)
+
+    time.Sleep(400 * time.Millisecond)
+}
+
+func main() {
+    unbufferedExample()
+    bufferedExample()
+}
+```
+
+Run it:
+
+```bash
+go run channel-timing.go
+```
+
+Typical output:
+
+```text
+Unbuffered channel
+Receiver got: 100
+Send duration: 300.4ms
+
+Buffered channel
+
+Send duration: 1.2µs
+Receiver got: 200
+```
+
+The exact durations and output ordering can vary.
+
+### Understand the unbuffered operation
+
+The channel is created without a capacity:
+
+```go
+ch := make(chan int)
+```
+
+The receiver waits for 300 milliseconds before receiving.
+
+The sender executes:
+
+```go
+ch <- 100
+```
+
+Because the channel has no buffer, the send cannot complete until the receiver is ready.
+
+Therefore, the measured send duration includes the receiver's delay.
+
+### Understand the buffered operation
+
+The channel is created with capacity one:
+
+```go
+ch := make(chan int, 1)
+```
+
+The sender sends:
+
+```go
+ch <- 200
+```
+
+The channel has available capacity, so the value can be placed in the buffer without waiting for the receiver.
+
+The sender can finish before the receiver wakes up.
+
+The final sleep gives the receiver time to collect the value before the program exits.
+
+### Important observation
+
+A buffered channel does not make every send non-blocking.
+
+If the buffer is full, another send must wait until a receiver frees capacity.
+
+For example:
+
+```go
+ch := make(chan int, 1)
+
+ch <- 10
+
+// This send blocks until a receiver removes 10.
+ch <- 20
+```
+
+The buffer capacity determines how many values can wait inside the channel.
+
+---
+
+## 11. Nil Channels and Their Runtime Behavior
+
+A nil channel is a channel variable that has not been initialized.
+
+For example:
+
+```go
+var ch chan int
+```
+
+Its value is `nil`.
+
+Operations on nil channels have special behavior:
+
+- Sending to a nil channel blocks forever.
+- Receiving from a nil channel blocks forever.
+- Closing a nil channel panics.
+- The length and capacity of a nil channel are zero.
+
+### Why does a nil channel block?
+
+A nil channel has no initialized `hchan` structure, no buffer, and no waiting queues.
+
+There is no communication operation that can become ready through that channel.
+
+Therefore, a send or receive on a nil channel cannot complete.
+
+### Example: Nil channel with select
+
+File: `channel-nil.go`
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    var ch chan int
+
+    select {
+    case value := <-ch:
+        fmt.Println("Received:", value)
+
+    default:
+        fmt.Println("No channel operation is ready")
+    }
+}
+```
+
+Run it:
+
+```bash
+go run channel-nil.go
+```
+
+Expected output:
+
+```text
+No channel operation is ready
+```
+
+The receive case is not ready because the channel is nil. The `default` case runs immediately.
+
+### Why nil channels can be useful
+
+Nil channels can be used to disable cases in a `select`.
+
+For example, assigning `nil` to a channel variable makes its send and receive cases unavailable.
+
+This can be useful when implementing optional communication paths or managing several channels dynamically.
+
+---
+
+## 12. Common Mistakes
+
+### Mistake 1: Thinking a buffered channel never blocks
+
+A buffered channel can store values only up to its capacity.
+
+Once the buffer is full, additional sends wait until space becomes available.
+
+Correct approach: Track channel capacity and make sure receivers consume values when producers may send more than the buffer can hold.
+
+### Mistake 2: Assuming an unbuffered channel stores values
+
+An unbuffered channel has no data buffer.
+
+A send must synchronize with a receive before it can complete.
+
+Correct approach: Use an unbuffered channel when the sender and receiver should coordinate directly.
+
+### Mistake 3: Thinking closing a channel deletes buffered values
+
+Closing a channel prevents new sends, but it does not discard values already stored in its buffer.
+
+Receivers can continue collecting those values.
+
+Correct approach: Drain buffered values when they need to be processed after the channel is closed.
+
+### Mistake 4: Sending to a closed channel
+
+A send on a closed channel causes a panic.
+
+Closing a channel should be coordinated so that no sender can continue sending afterward.
+
+Correct approach: Usually let the goroutine responsible for producing values own the decision to close the channel.
+
+### Mistake 5: Closing a channel multiple times
+
+Closing an already closed channel causes a panic.
+
+Multiple goroutines should not independently close the same channel without coordination.
+
+Correct approach: Establish one clear owner for channel closure or use synchronization when multiple components can request shutdown.
+
+### Mistake 6: Assuming select always chooses the first ready case
+
+When multiple communication cases are ready, Go selects one using pseudo-random selection.
+
+Source-code order does not provide priority.
+
+Correct approach: Implement explicit priority logic if your application requires it.
+
+### Mistake 7: Forgetting that a nil channel blocks
+
+Sending or receiving on a nil channel blocks forever outside a ready `select` alternative.
+
+This can cause goroutine leaks or deadlocks.
+
+Correct approach: Initialize channels before using them, and deliberately use `nil` only when you understand its behavior.
+
+### Mistake 8: Assuming channel operations remove the need for all other synchronization
+
+Channels establish synchronization for corresponding communication operations, but they do not automatically make every shared-memory access safe.
+
+Two goroutines can still race when accessing shared data without an appropriate synchronization relationship.
+
+Correct approach: Understand which data is protected by channel communication and use mutexes or other synchronization when necessary.
+
+---
+
+## 13. Practice Exercises
+
+### Exercise 1: Build a Buffered Channel
+
+Create a buffered integer channel with capacity three.
+
+Requirements:
+
+- Send three values without starting a receiver.
+- Print the channel length and capacity.
+- Receive all three values.
+- Print the received values in order.
+
+Expected output:
+
+```text
+Length: 3
+Capacity: 3
+Received: 10
+Received: 20
+Received: 30
+```
+
+### Exercise 2: Close and Drain a Channel
+
+Create a buffered string channel with capacity three.
+
+Requirements:
+
+- Send three messages.
+- Close the channel.
+- Use a `for range` loop to receive all buffered messages.
+- Print a completion message after the loop.
+
+Expected output:
+
+```text
+Message: Go
+Message: Channels
+Message: Internals
+Finished reading channel
+```
+
+### Exercise 3: Compare Send Blocking
+
+Create two functions:
+
+- One uses an unbuffered channel.
+- The other uses a buffered channel with capacity one.
+
+Requirements:
+
+- Start a receiver goroutine in each function.
+- Make each receiver wait for approximately 200 milliseconds before receiving.
+- Measure the duration of the send operation.
+- Print both durations.
+- Explain why they differ.
+
+The unbuffered send should generally take approximately the receiver's waiting time. The buffered send should generally finish much sooner because the buffer has available capacity.
+
+### Solutions
+
+#### Solution 1: Build a Buffered Channel
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    ch := make(chan int, 3)
+
+    ch <- 10
+    ch <- 20
+    ch <- 30
+
+    fmt.Println("Length:", len(ch))
+    fmt.Println("Capacity:", cap(ch))
+
+    for i := 0; i < 3; i++ {
+        fmt.Println("Received:", <-ch)
+    }
+}
+```
+
+Expected output:
+
+```text
+Length: 3
+Capacity: 3
+Received: 10
+Received: 20
+Received: 30
+```
+
+`len(ch)` reports the number of buffered values, while `cap(ch)` reports the buffer capacity.
+
+#### Solution 2: Close and Drain a Channel
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    ch := make(chan string, 3)
+
+    ch <- "Go"
+    ch <- "Channels"
+    ch <- "Internals"
+
+    close(ch)
+
+    for value := range ch {
+        fmt.Println("Message:", value)
+    }
+
+    fmt.Println("Finished reading channel")
+}
+```
+
+Expected output:
+
+```text
+Message: Go
+Message: Channels
+Message: Internals
+Finished reading channel
+```
+
+The range loop receives buffered values until the channel is closed and empty.
+
+#### Solution 3: Compare Send Blocking
+
+```go
+package main
+
+import (
+    "fmt"
+    "time"
+)
+
+func measureUnbuffered() time.Duration {
+    ch := make(chan int)
+
+    go func() {
+        time.Sleep(200 * time.Millisecond)
+        <-ch
+    }()
+
+    start := time.Now()
+
+    ch <- 10
+
+    return time.Since(start)
+}
+
+func measureBuffered() time.Duration {
+    ch := make(chan int, 1)
+
+    go func() {
+        time.Sleep(200 * time.Millisecond)
+        <-ch
+    }()
+
+    start := time.Now()
+
+    ch <- 20
+
+    elapsed := time.Since(start)
+
+    return elapsed
+}
+
+func main() {
+    unbuffered := measureUnbuffered()
+    buffered := measureBuffered()
+
+    fmt.Println("Unbuffered send:", unbuffered)
+    fmt.Println("Buffered send:", buffered)
+
+    time.Sleep(250 * time.Millisecond)
+}
+```
+
+Run it:
+
+```bash
+go run main.go
+```
+
+Example output:
+
+```text
+Unbuffered send: 200.3ms
+Buffered send: 1.1µs
+```
+
+The actual durations vary.
+
+The unbuffered send waits for the receiver. The buffered send places its value in the available buffer slot and completes without waiting for the receiver.
+
+---
+
+## Summary
+
+- Go channels provide typed communication and synchronization between goroutines.
+- The runtime represents channels internally using a structure commonly called `hchan`.
+- `hchan` tracks buffer state, capacity, waiting queues, closed state, and synchronization.
+- Buffered channels use a circular buffer with read and write positions that wrap around.
+- The runtime uses sender and receiver waiting queues to manage blocked goroutines.
+- A `sudog` represents a goroutine waiting on a synchronization operation.
+- An unbuffered channel can transfer values directly between a waiting sender and receiver.
+- Channel locking protects shared buffer and queue state during concurrent operations.
+- Channel sends and receives establish synchronization relationships between goroutines.
+- The `select` statement coordinates multiple channel operations and uses runtime mechanisms to manage waiting cases.
+- Closing a channel prevents future sends but allows receivers to drain existing buffered values.
+- Sending to a closed channel, closing an already closed channel, and closing a nil channel cause panics.
+- Sending or receiving on a nil channel blocks forever unless another `select` case can proceed.
+- Buffered channels allow sends to complete while capacity is available, while unbuffered sends require a corresponding receiver.
+- Understanding channel internals helps you design safer concurrent programs and diagnose blocking, deadlocks, and goroutine leaks.

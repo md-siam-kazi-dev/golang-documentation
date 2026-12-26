@@ -1,36 +1,2584 @@
 ---
 title: "Service Discovery"
-description: "Learn about service discovery in Go."
 order: 4
 section: "Go - Distributed Systems"
-slug: "service-discovery"
+description: "Learn how Go services find, register, monitor, and communicate with other services in a distributed system."
 ---
 
-## Overview
+Imagine a large office with hundreds of employees. You need to contact the person responsible for payments, but you do not know which room they are working in today. Instead of searching every room, you ask the reception desk. The reception desk tells you where the payments team is currently available.
 
-Service Discovery fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Service discovery works in a similar way. In a distributed system, services need to find other services without depending on fixed IP addresses or manually configured locations. A discovery mechanism helps services register their locations, find available instances, and stop sending requests to unhealthy instances.
 
-## Key Concepts
+---
 
-- Understand the core idea behind service discovery.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Service Discovery?
 
-## Example
+Service discovery is the process of finding network locations of services dynamically. It allows one service to locate another service using a stable service name instead of knowing its IP address and port in advance.
+
+For example, imagine an application with three services:
+
+- `api-service` handles incoming HTTP requests.
+- `user-service` manages user information.
+- `payment-service` processes payments.
+
+The API service needs to communicate with the user service. It should not need to know whether the user service runs at `10.0.0.5:8080` or `10.0.0.8:8080`.
+
+Instead, it asks the discovery system for available instances of `user-service`.
+
+```text
+                  +----------------+
+                  |   API Service  |
+                  +--------+-------+
+                           |
+                           | Find user-service
+                           v
+                  +----------------+
+                  | Service Registry|
+                  +--------+-------+
+                           |
+                  +--------+--------+
+                  |                 |
+                  v                 v
+          +---------------+ +---------------+
+          | User Service  | | User Service  |
+          | 10.0.0.5:8080 | | 10.0.0.8:8080 |
+          +---------------+ +---------------+
+```
+
+The registry stores information about available service instances. The API service uses that information to select an instance and send a request.
+
+### Why Is Service Discovery Needed?
+
+In small applications, a service address can be configured manually. This becomes difficult when the application grows and services run across multiple servers, containers, or cloud environments.
+
+Service discovery helps solve several problems:
+
+- Dynamic IP addresses: Containers and cloud instances may receive different IP addresses after restarting.
+- Multiple instances: A service may run several instances to handle more requests.
+- Scaling: New instances can be added or removed without manually updating every client.
+- Failure handling: Unhealthy instances can be removed from the available service list.
+- Deployment changes: Services can move between machines without requiring clients to change their configuration.
+- Load distribution: Requests can be distributed across multiple healthy instances.
+
+### Without Service Discovery
+
+A client may contain a hardcoded address:
+
+```go
+const userServiceURL = "http://10.0.0.5:8080"
+```
+
+This works only while the service remains at that address.
+
+If the service moves to another machine, the client configuration must change. If the service has five instances, the client also needs a way to choose between them.
+
+### With Service Discovery
+
+The client uses a service name:
+
+```go
+const serviceName = "user-service"
+```
+
+It asks a registry for available instances and selects one.
+
+The service name remains stable even when individual instances change their network locations.
+
+---
+
+## 2. How Service Discovery Works
+
+A typical service discovery workflow has four main steps.
+
+1. Registration: A service starts and registers its name, address, port, and metadata.
+2. Discovery: A client asks the registry for instances of the required service.
+3. Selection: The client chooses one available instance.
+4. Communication: The client sends a request to the selected instance.
+
+```text
+Service Instance             Registry              Client
+      |                          |                    |
+      |---- Register ----------->|                    |
+      |                          |                    |
+      |                          |<--- Discover ------|
+      |                          |                    |
+      |                          |---- Instances ---->|
+      |                          |                    |
+      |<-------------------------------- Request ------|
+      |                          |                    |
+      |-------------------------------- Response ----->|
+```
+
+Registration and discovery can happen independently.
+
+A service usually registers when it starts. A client may discover that service whenever it needs to make a request, or it may cache the discovered addresses for a limited time.
+
+### Service Instance Information
+
+A registry commonly stores information like:
+
+| Field | Purpose | Example |
+|---|---|---|
+| Service name | Identifies the service | `user-service` |
+| Instance ID | Identifies one running instance | `user-01` |
+| Host | Network hostname or IP | `10.0.0.5` |
+| Port | Service listening port | `8080` |
+| Health status | Indicates availability | `healthy` |
+| Metadata | Additional information | `region=asia` |
+| Last heartbeat | Last successful health signal | Timestamp |
+
+An instance ID is important because one service can have multiple running instances.
+
+For example, `user-01` and `user-02` may both belong to `user-service`, but they have different addresses.
+
+---
+
+## 3. Client-Side Discovery
+
+In client-side discovery, the client communicates directly with the service registry.
+
+The registry returns available instances, and the client chooses which instance should receive the request.
+
+```text
+                    +----------------+
+                    |     Client     |
+                    +--------+-------+
+                             |
+                             | 1. Discover
+                             v
+                    +----------------+
+                    | Service Registry|
+                    +--------+-------+
+                             |
+                             | 2. Return instances
+                             v
+                    +----------------+
+                    | Available List |
+                    +----------------+
+                       |          |
+                       v          v
+                +-----------+ +-----------+
+                | Instance A| | Instance B|
+                +-----------+ +-----------+
+                       ^
+                       |
+                  3. Request
+```
+
+The client may use a selection strategy such as:
+
+- Round robin: Select instances in rotation.
+- Random selection: Choose a random healthy instance.
+- Least connections: Prefer the instance with fewer active connections.
+- Locality-aware selection: Prefer instances in the same region or availability zone.
+
+### Advantages
+
+- The client can choose an instance using its own load-balancing strategy.
+- There is no separate proxy required for every request.
+- The client can make decisions using instance metadata.
+- It can reduce the number of network hops.
+
+### Disadvantages
+
+- Every client needs discovery and load-balancing logic.
+- Different clients may implement different selection strategies.
+- Clients need to handle registry failures and stale addresses.
+- Supporting many programming languages can increase complexity.
+
+### When to Use It
+
+Client-side discovery is useful when applications need control over how service instances are selected.
+
+For example, a Go application may use a registry to discover several `payment-service` instances and distribute requests between them.
+
+---
+
+## 4. Server-Side Discovery
+
+In server-side discovery, the client sends requests to a stable endpoint, such as a load balancer or gateway. That component discovers available instances and forwards requests to one of them.
+
+The client does not need to communicate with the registry directly.
+
+```text
+                 +----------------+
+                 |     Client     |
+                 +--------+-------+
+                          |
+                          | Request
+                          v
+                 +----------------+
+                 | Load Balancer  |
+                 +--------+-------+
+                          |
+                          | Discover instances
+                          v
+                 +----------------+
+                 | Service Registry|
+                 +----------------+
+                          |
+                          | Available instances
+                          v
+                 +----------------+
+                 | Load Balancer  |
+                 +--------+-------+
+                          |
+                    +-----+-----+
+                    |           |
+                    v           v
+              +-----------+ +-----------+
+              | Instance A| | Instance B|
+              +-----------+ +-----------+
+```
+
+The load balancer is responsible for selecting an instance and forwarding the request.
+
+### Advantages
+
+- Clients do not need registry integration.
+- Discovery and load balancing are centralized.
+- Multiple types of clients can use the same endpoint.
+- Routing policies can be managed independently of application code.
+
+### Disadvantages
+
+- The load balancer becomes an important infrastructure component.
+- Additional network hops may increase latency.
+- Load balancers need their own availability and scaling strategy.
+- Infrastructure configuration can become complex.
+
+### When to Use It
+
+Server-side discovery is useful when many applications or programming languages need to communicate through a shared infrastructure layer.
+
+For example, an API gateway can route requests to healthy instances without requiring each client to understand the service registry.
+
+### Client-Side vs Server-Side Discovery
+
+| Feature | Client-Side | Server-Side |
+|---|---|---|
+| Registry communication | Client | Load balancer or gateway |
+| Instance selection | Client | Load balancer |
+| Client complexity | Higher | Lower |
+| Infrastructure complexity | Lower | Higher |
+| Load balancing | Client-controlled | Centralized |
+| Typical example | Application discovery library | Gateway or reverse proxy |
+
+Neither approach is universally better. The choice depends on the application's architecture, infrastructure, and operational requirements.
+
+---
+
+## 5. DNS-Based Service Discovery
+
+DNS-based discovery uses the Domain Name System to resolve a service name into a network address.
+
+Instead of asking a registry through a custom API, a client performs a DNS lookup.
+
+For example:
+
+```text
+user-service.internal
+```
+
+The DNS system may resolve that name to an IP address:
+
+```text
+user-service.internal -> 10.0.0.5
+```
+
+If multiple instances are available, DNS can return multiple addresses:
+
+```text
+user-service.internal
+    |
+    +---- 10.0.0.5
+    |
+    +---- 10.0.0.8
+    |
+    +---- 10.0.0.12
+```
+
+The client or its networking library can use these addresses to connect to the service.
+
+### How DNS Discovery Works
+
+1. A service or infrastructure component publishes a DNS record.
+2. A client requests the service hostname.
+3. A DNS resolver returns one or more addresses.
+4. The client connects to an address.
+5. DNS records are updated when service locations change.
+
+### DNS Records
+
+Common DNS record types include:
+
+- `A`: Maps a hostname to an IPv4 address.
+- `AAAA`: Maps a hostname to an IPv6 address.
+- `SRV`: Provides a service target and port.
+- `CNAME`: Maps one hostname to another hostname.
+
+An SRV record is useful when a service uses a port that is not known in advance.
+
+For example, a DNS SRV lookup may return:
+
+```text
+_grpc._tcp.user-service.internal
+
+priority: 10
+weight:   5
+port:     50051
+target:   user-01.internal
+```
+
+The client can then resolve `user-01.internal` to an IP address.
+
+### DNS TTL
+
+TTL means Time To Live. It tells DNS resolvers how long a record may be cached.
+
+A shorter TTL can help clients observe address changes sooner, but it may increase DNS lookup traffic.
+
+A longer TTL reduces repeated lookups but can leave clients using old addresses for longer.
+
+DNS caching behavior also depends on the operating system, runtime, resolver, and client library. A low TTL does not guarantee that every client immediately sees a changed address.
+
+### Advantages of DNS Discovery
+
+- Simple to understand and operate.
+- Supported by nearly every networking environment.
+- Works with many programming languages.
+- Does not require application-specific registry APIs.
+- Integrates naturally with container and cloud networking.
+
+### Limitations of DNS Discovery
+
+- DNS caching can delay changes.
+- DNS records may not provide detailed health information.
+- Clients may not immediately stop using an unhealthy address.
+- Load distribution depends on resolver and client behavior.
+- DNS alone does not define application-level health-check policies.
+
+### Example: Resolving a Service Name in Go
+
+Go's standard library includes the `net` package for DNS lookups.
+
+File: `main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+	"net"
+	"time"
+)
 
 func main() {
-	fmt.Println("Hello from Service Discovery")
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		3*time.Second,
+	)
+	defer cancel()
+
+	addresses, err := net.DefaultResolver.LookupHost(
+		ctx,
+		"localhost",
+	)
+	if err != nil {
+		fmt.Println("DNS lookup failed:", err)
+		return
+	}
+
+	fmt.Println("Resolved addresses:")
+
+	for _, address := range addresses {
+		fmt.Println(address)
+	}
 }
 ```
 
-## Next Steps
+Run it:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying service discovery to a small project.
+```bash
+go run main.go
+```
+
+Expected output will contain one or more local addresses, depending on the operating system:
+
+```text
+Resolved addresses:
+127.0.0.1
+::1
+```
+
+The exact order and addresses can vary.
+
+This example demonstrates DNS resolution. It does not register services or perform health checks.
+
+---
+
+## 6. Service Registries
+
+A service registry is a system that stores information about running service instances.
+
+It provides an interface for registering services, discovering instances, and checking their availability.
+
+A registry may be implemented as:
+
+- An in-memory registry inside an application.
+- A dedicated distributed service.
+- A DNS-based service catalog.
+- A platform-managed service discovery system.
+
+A registry commonly supports these operations:
+
+| Operation | Purpose |
+|---|---|
+| Register | Add a service instance |
+| Discover | Find instances by service name |
+| Deregister | Remove an instance |
+| Health check | Determine whether an instance is healthy |
+| Heartbeat | Refresh an instance's registration |
+| List | Inspect registered services |
+
+### In-Memory Registry
+
+An in-memory registry stores service information in application memory.
+
+It is useful for learning, testing, and small single-process examples.
+
+However, it has important limitations:
+
+- Data disappears when the process restarts.
+- Other application processes cannot automatically share its state.
+- It does not provide distributed consistency.
+- It needs additional logic for expiration and concurrency.
+
+We will build an in-memory registry later in this lesson.
+
+### Consul
+
+Consul is an external service discovery and networking system.
+
+It provides a service catalog, health checks, service registration, and DNS or HTTP-based discovery interfaces.
+
+A service can register itself with Consul and periodically report its health. Clients can query the catalog to find healthy instances.
+
+Consul is useful when applications need a dedicated service discovery system across multiple machines or environments.
+
+External system: Consul is not part of Go's standard library. It must be installed and operated separately. Applications can communicate with its HTTP API or use a compatible Go client library.
+
+### etcd
+
+etcd is an external distributed key-value store designed to hold reliable configuration and coordination data.
+
+It is commonly used as part of distributed infrastructure. Systems can store service registration information, leases, and other coordination data in etcd.
+
+A service may create a key representing its registration and attach a lease to that key. If the service stops renewing the lease, etcd can expire the key.
+
+This makes leases useful for detecting registrations that are no longer being maintained.
+
+External system: etcd is not part of Go's standard library. You need to run an etcd cluster and use an appropriate client library or its API.
+
+### Consul vs etcd
+
+| Feature | Consul | etcd |
+|---|---|---|
+| Main purpose | Service networking and discovery | Distributed key-value coordination |
+| Service catalog | Built in | Usually implemented by clients or platforms |
+| Health checks | Built in | Typically implemented separately |
+| Leases | Session-based mechanisms | Native leases |
+| DNS discovery | Supported | Not its primary interface |
+| Common use | Service discovery | Configuration and coordination |
+
+Choose a system based on the infrastructure requirements rather than assuming that every application needs a dedicated registry.
+
+---
+
+## 7. Health Checks
+
+A health check determines whether a service instance is ready to receive requests.
+
+A service can be running but still be unhealthy.
+
+For example:
+
+- The HTTP server is running, but the database connection is broken.
+- The application has started, but required configuration is missing.
+- The service is overloaded and cannot process additional requests.
+- A required dependency is unavailable.
+
+A registry should not consider every registered instance healthy automatically.
+
+### Types of Health Checks
+
+#### 1. Liveness check
+
+Determines whether the application process is alive.
+
+If a liveness check fails repeatedly, an orchestrator may restart the process.
+
+#### 2. Readiness check
+
+Determines whether the service is ready to accept requests.
+
+A service may be alive but not ready because it is still initializing.
+
+#### 3. Dependency check
+
+Checks whether important dependencies, such as databases or message brokers, are available.
+
+A dependency failure does not always mean the process should restart. The correct response depends on the service's responsibilities.
+
+### Health Endpoint in Go
+
+A common approach is to expose an HTTP health endpoint.
+
+File: `health.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+)
+
+type HealthResponse struct {
+	Status string `json:"status"`
+}
+
+func healthHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+
+	response := HealthResponse{
+		Status: "healthy",
+	}
+
+	if err := json.NewEncoder(w).Encode(response); err != nil {
+		http.Error(
+			w,
+			"could not encode health response",
+			http.StatusInternalServerError,
+		)
+		return
+	}
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /health", healthHandler)
+
+	http.ListenAndServe(":8080", mux)
+}
+```
+
+Run it:
+
+```bash
+go run health.go
+```
+
+Test the endpoint in another terminal:
+
+```bash
+curl http://localhost:8080/health
+```
+
+Expected output:
+
+```json
+{"status":"healthy"}
+```
+
+This endpoint returns a constant status for demonstration purposes. A production readiness check should verify the conditions that actually determine whether the service can handle requests.
+
+### Health Check Design
+
+A good health-check system should:
+
+- Use a short timeout.
+- Avoid expensive database queries on every check.
+- Distinguish liveness from readiness.
+- Return a non-success HTTP status when the relevant check fails.
+- Avoid exposing passwords, tokens, or internal infrastructure details.
+- Avoid marking an instance unhealthy because of a temporary failure without considering the failure policy.
+
+---
+
+## 8. Heartbeats
+
+A heartbeat is a periodic signal that indicates a service instance is still active.
+
+A registered instance sends heartbeats to the registry at regular intervals.
+
+For example:
+
+```text
+Service Instance                  Registry
+       |                              |
+       |--------- Register ---------->|
+       |                              |
+       |--------- Heartbeat --------->|
+       |                              |
+       |--------- Heartbeat --------->|
+       |                              |
+       |--------- Heartbeat --------->|
+       |                              |
+       X  Service stops               |
+       |                              |
+       |      Heartbeat timeout       |
+       |                              |
+       |       Mark unhealthy         |
+```
+
+The registry tracks when it last received a heartbeat.
+
+If no heartbeat arrives within the allowed time, the registry can mark the instance unhealthy or remove its registration.
+
+### Heartbeat Interval and Timeout
+
+Suppose a service sends a heartbeat every 10 seconds.
+
+The registry may consider the instance expired after 30 seconds without a successful heartbeat.
+
+These values are examples, not universal defaults.
+
+| Setting | Example |
+|---|---|
+| Heartbeat interval | 10 seconds |
+| Expiration timeout | 30 seconds |
+| Maximum missed heartbeats | 3 |
+
+A heartbeat interval that is too short creates unnecessary traffic. An interval that is too long delays failure detection.
+
+The expiration timeout should allow for normal network delays and temporary scheduling pauses.
+
+### Heartbeat in Go
+
+The following example sends a heartbeat periodically to a local HTTP endpoint.
+
+File: `heartbeat.go`
+
+```go
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+func sendHeartbeat(
+	ctx context.Context,
+	client *http.Client,
+	url string,
+) error {
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		url,
+		bytes.NewBufferString(""),
+	)
+	if err != nil {
+		return err
+	}
+
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf(
+			"heartbeat failed: status %d",
+			response.StatusCode,
+		)
+	}
+
+	return nil
+}
+
+func main() {
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+	}
+
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		ctx, cancel := context.WithTimeout(
+			context.Background(),
+			3*time.Second,
+		)
+
+		err := sendHeartbeat(
+			ctx,
+			client,
+			"http://localhost:8080/heartbeat",
+		)
+
+		cancel()
+
+		if err != nil {
+			fmt.Println("Heartbeat error:", err)
+		} else {
+			fmt.Println("Heartbeat sent")
+		}
+
+		<-ticker.C
+	}
+}
+```
+
+The example assumes a heartbeat endpoint is already running at the given address. The complete project later implements heartbeat handling inside its registry.
+
+A production heartbeat loop should also handle shutdown, retry policies, and registry unavailability.
+
+---
+
+## 9. Deregistration
+
+Deregistration removes a service instance from the registry when it is no longer available.
+
+For example, when a service shuts down normally, it should deregister before exiting.
+
+```text
+Service Instance                Registry
+       |                            |
+       |--------- Register -------->|
+       |                            |
+       |       Running              |
+       |                            |
+       |--------- Deregister ------>|
+       |                            |
+       |       Shutdown             |
+```
+
+Without deregistration, a registry may continue returning an address for a service that has already stopped.
+
+### Graceful Shutdown
+
+A Go service can listen for operating-system signals and perform cleanup before exiting.
+
+A typical shutdown sequence is:
+
+1. Stop accepting new work.
+2. Deregister the service instance.
+3. Allow active requests to finish.
+4. Close database connections and other resources.
+5. Exit the process.
+
+The order can depend on the architecture. For example, an application may first become unready, then wait briefly for traffic to drain, and finally deregister.
+
+### Deregistration with Go
+
+File: `shutdown.go`
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+)
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /", func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		fmt.Fprintln(w, "Service is running")
+	})
+
+	server := &http.Server{
+		Addr:    ":8080",
+		Handler: mux,
+	}
+
+	serverErrors := make(chan error, 1)
+
+	go func() {
+		serverErrors <- server.ListenAndServe()
+	}()
+
+	signalContext, stop := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stop()
+
+	select {
+	case err := <-serverErrors:
+		if err != nil && err != http.ErrServerClosed {
+			fmt.Println("Server error:", err)
+		}
+
+	case <-signalContext.Done():
+		fmt.Println("Shutdown signal received")
+	}
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	if err := server.Shutdown(ctx); err != nil {
+		fmt.Println("Graceful shutdown failed:", err)
+		return
+	}
+
+	fmt.Println("Server stopped")
+}
+```
+
+Run it:
+
+```bash
+go run shutdown.go
+```
+
+Press Ctrl+C to stop the service.
+
+Expected output:
+
+```text
+Shutdown signal received
+Server stopped
+```
+
+This example demonstrates graceful HTTP server shutdown. It does not yet call a registry's deregistration method. In the complete example, we will connect deregistration to the service lifecycle.
+
+---
+
+## 10. Service Discovery and Load Balancing
+
+Service discovery answers this question:
+
+"Where are the available instances of this service?"
+
+Load balancing answers a different question:
+
+"Which available instance should receive this request?"
+
+They are related, but they are not the same thing.
+
+For example, a registry may return three healthy instances:
+
+```text
+user-service
+    |
+    +---- 10.0.0.5:8080
+    |
+    +---- 10.0.0.8:8080
+    |
+    +---- 10.0.0.12:8080
+```
+
+A client-side load balancer selects one instance.
+
+### Round Robin
+
+Round robin selects instances in order.
+
+```text
+Request 1 -> Instance A
+Request 2 -> Instance B
+Request 3 -> Instance C
+Request 4 -> Instance A
+```
+
+This is simple and works well when instances have similar capacity and requests have similar processing costs.
+
+### Random Selection
+
+Random selection chooses an instance randomly from the available list.
+
+It is easy to implement but does not guarantee perfectly even distribution over a small number of requests.
+
+### Least Connections
+
+Least-connections selection prefers the instance with the fewest active connections.
+
+It can be useful when requests have different durations, but it requires the client or load balancer to track connection counts accurately.
+
+### Basic Round-Robin Selection in Go
+
+File: `round-robin.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+)
+
+type LoadBalancer struct {
+	mu        sync.Mutex
+	instances []string
+	next      int
+}
+
+func NewLoadBalancer(instances []string) *LoadBalancer {
+	return &LoadBalancer{
+		instances: instances,
+	}
+}
+
+func (lb *LoadBalancer) Next() (string, error) {
+	lb.mu.Lock()
+	defer lb.mu.Unlock()
+
+	if len(lb.instances) == 0 {
+		return "", errors.New("no available instances")
+	}
+
+	instance := lb.instances[lb.next]
+
+	lb.next = (lb.next + 1) % len(lb.instances)
+
+	return instance, nil
+}
+
+func main() {
+	lb := NewLoadBalancer([]string{
+		"10.0.0.5:8080",
+		"10.0.0.8:8080",
+		"10.0.0.12:8080",
+	})
+
+	for i := 0; i < 6; i++ {
+		instance, err := lb.Next()
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+
+		fmt.Println(instance)
+	}
+}
+```
+
+Run it:
+
+```bash
+go run round-robin.go
+```
+
+Expected output:
+
+```text
+10.0.0.5:8080
+10.0.0.8:8080
+10.0.0.12:8080
+10.0.0.5:8080
+10.0.0.8:8080
+10.0.0.12:8080
+```
+
+This load balancer is intentionally simple. A production implementation should also handle instance changes, health status, and failures during requests.
+
+---
+
+## 11. Building an In-Memory Service Registry
+
+Now we will build a small service discovery system using only the Go standard library.
+
+The project will contain:
+
+- An in-memory registry.
+- Service registration.
+- Service discovery.
+- Heartbeat updates.
+- Automatic expiration of stale instances.
+- Deregistration.
+- An HTTP service that registers itself.
+- An HTTP client that discovers and calls the service.
+
+### Project Structure
+
+Create the following directory:
+
+```text
+service-discovery/
+|
++-- go.mod
+|
++-- registry/
+|   |
+|   +-- registry.go
+|
++-- service/
+|   |
+|   +-- main.go
+|
++-- client/
+    |
+    +-- main.go
+```
+
+Initialize the module:
+
+```bash
+mkdir service-discovery
+cd service-discovery
+
+go mod init service-discovery
+
+mkdir registry service client
+```
+
+No external packages are required.
+
+### Step 1: Define a Service Instance
+
+Each instance needs a service name, unique ID, address, and last heartbeat time.
+
+We will also define an expiration duration for the registry.
+
+File: `registry/registry.go`
+
+```go
+package registry
+
+import (
+	"errors"
+	"sync"
+	"time"
+)
+
+type Instance struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Address  string    `json:"address"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+type Registry struct {
+	mu        sync.RWMutex
+	instances map[string]map[string]Instance
+	timeout   time.Duration
+}
+
+func New(timeout time.Duration) *Registry {
+	return &Registry{
+		instances: make(map[string]map[string]Instance),
+		timeout:   timeout,
+	}
+}
+```
+
+The registry uses a nested map.
+
+The first map groups instances by service name. The second map identifies each instance by its unique ID.
+
+For example:
+
+```text
+instances
+   |
+   +-- user-service
+   |      |
+   |      +-- user-01
+   |      +-- user-02
+   |
+   +-- payment-service
+          |
+          +-- payment-01
+```
+
+The `sync.RWMutex` protects shared registry data.
+
+Multiple readers can discover instances at the same time, while registration and other modifications require exclusive access.
+
+### Step 2: Implement Registration
+
+Registration adds a new instance to the registry.
+
+If an instance with the same ID already exists, the registration updates its information and heartbeat timestamp.
+
+Add the following method to `registry/registry.go`:
+
+```go
+func (r *Registry) Register(instance Instance) error {
+	if instance.ID == "" {
+		return errors.New("instance ID is required")
+	}
+
+	if instance.Name == "" {
+		return errors.New("service name is required")
+	}
+
+	if instance.Address == "" {
+		return errors.New("service address is required")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.instances[instance.Name] == nil {
+		r.instances[instance.Name] = make(map[string]Instance)
+	}
+
+	instance.LastSeen = time.Now()
+
+	r.instances[instance.Name][instance.ID] = instance
+
+	return nil
+}
+```
+
+The method validates the registration data before modifying the registry.
+
+It also creates the service's inner map if the service has not been registered before.
+
+### Step 3: Implement Discovery
+
+The discovery method returns instances that have not expired.
+
+It should not return instances whose last heartbeat is older than the configured timeout.
+
+Add this method to `registry/registry.go`:
+
+```go
+func (r *Registry) Discover(name string) []Instance {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	serviceInstances := r.instances[name]
+
+	now := time.Now()
+
+	result := make([]Instance, 0, len(serviceInstances))
+
+	for _, instance := range serviceInstances {
+		if now.Sub(instance.LastSeen) > r.timeout {
+			continue
+		}
+
+		result = append(result, instance)
+	}
+
+	return result
+}
+```
+
+This implementation filters expired instances during discovery.
+
+It does not remove them from the map. A separate cleanup operation will handle removal.
+
+### Step 4: Implement Heartbeats
+
+A heartbeat updates the `LastSeen` timestamp for an existing instance.
+
+Add the following method:
+
+```go
+func (r *Registry) Heartbeat(
+	serviceName string,
+	instanceID string,
+) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	serviceInstances := r.instances[serviceName]
+
+	instance, exists := serviceInstances[instanceID]
+	if !exists {
+		return errors.New("instance not found")
+	}
+
+	instance.LastSeen = time.Now()
+
+	serviceInstances[instanceID] = instance
+
+	return nil
+}
+```
+
+A heartbeat for an unknown instance returns an error.
+
+This prevents an unregistered instance from becoming available merely by sending a heartbeat.
+
+### Step 5: Implement Deregistration
+
+Deregistration removes an instance from the registry.
+
+Add this method:
+
+```go
+func (r *Registry) Deregister(
+	serviceName string,
+	instanceID string,
+) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	serviceInstances := r.instances[serviceName]
+
+	delete(serviceInstances, instanceID)
+
+	if len(serviceInstances) == 0 {
+		delete(r.instances, serviceName)
+	}
+}
+```
+
+If the removed instance was the last instance for that service, the service entry is removed too.
+
+This keeps the registry's data structure clean.
+
+### Step 6: Implement Expiration Cleanup
+
+Discovery filters expired instances, but those instances still occupy memory.
+
+A cleanup method can periodically remove expired registrations.
+
+Add the following method:
+
+```go
+func (r *Registry) Cleanup() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now()
+
+	for serviceName, serviceInstances := range r.instances {
+		for instanceID, instance := range serviceInstances {
+			if now.Sub(instance.LastSeen) > r.timeout {
+				delete(serviceInstances, instanceID)
+			}
+		}
+
+		if len(serviceInstances) == 0 {
+			delete(r.instances, serviceName)
+		}
+	}
+}
+```
+
+The method checks every registered instance and removes those that have exceeded the timeout.
+
+A production registry may use a more efficient expiration mechanism instead of scanning every instance.
+
+### Complete Registry File
+
+The complete file should now look like this:
+
+File: `registry/registry.go`
+
+```go
+package registry
+
+import (
+	"errors"
+	"sync"
+	"time"
+)
+
+type Instance struct {
+	ID       string    `json:"id"`
+	Name     string    `json:"name"`
+	Address  string    `json:"address"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+type Registry struct {
+	mu        sync.RWMutex
+	instances map[string]map[string]Instance
+	timeout   time.Duration
+}
+
+func New(timeout time.Duration) *Registry {
+	return &Registry{
+		instances: make(map[string]map[string]Instance),
+		timeout:   timeout,
+	}
+}
+
+func (r *Registry) Register(instance Instance) error {
+	if instance.ID == "" {
+		return errors.New("instance ID is required")
+	}
+
+	if instance.Name == "" {
+		return errors.New("service name is required")
+	}
+
+	if instance.Address == "" {
+		return errors.New("service address is required")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.instances[instance.Name] == nil {
+		r.instances[instance.Name] = make(map[string]Instance)
+	}
+
+	instance.LastSeen = time.Now()
+
+	r.instances[instance.Name][instance.ID] = instance
+
+	return nil
+}
+
+func (r *Registry) Discover(name string) []Instance {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	serviceInstances := r.instances[name]
+
+	now := time.Now()
+
+	result := make([]Instance, 0, len(serviceInstances))
+
+	for _, instance := range serviceInstances {
+		if now.Sub(instance.LastSeen) > r.timeout {
+			continue
+		}
+
+		result = append(result, instance)
+	}
+
+	return result
+}
+
+func (r *Registry) Heartbeat(
+	serviceName string,
+	instanceID string,
+) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	serviceInstances := r.instances[serviceName]
+
+	instance, exists := serviceInstances[instanceID]
+	if !exists {
+		return errors.New("instance not found")
+	}
+
+	instance.LastSeen = time.Now()
+
+	serviceInstances[instanceID] = instance
+
+	return nil
+}
+
+func (r *Registry) Deregister(
+	serviceName string,
+	instanceID string,
+) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	serviceInstances := r.instances[serviceName]
+
+	delete(serviceInstances, instanceID)
+
+	if len(serviceInstances) == 0 {
+		delete(r.instances, serviceName)
+	}
+}
+
+func (r *Registry) Cleanup() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	now := time.Now()
+
+	for serviceName, serviceInstances := range r.instances {
+		for instanceID, instance := range serviceInstances {
+			if now.Sub(instance.LastSeen) > r.timeout {
+				delete(serviceInstances, instanceID)
+			}
+		}
+
+		if len(serviceInstances) == 0 {
+			delete(r.instances, serviceName)
+		}
+	}
+}
+```
+
+---
+
+## 12. Exposing the Registry Through HTTP
+
+The service and client need to communicate with the registry.
+
+In this example, we will expose registry operations through HTTP endpoints.
+
+The registry server will provide:
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| `POST` | `/register` | Register an instance |
+| `GET` | `/discover?name=user-service` | Find instances |
+| `POST` | `/heartbeat` | Update heartbeat |
+| `DELETE` | `/deregister` | Remove an instance |
+
+The registry will also run a background cleanup loop.
+
+### Registry HTTP Server
+
+File: `registry-server.go`
+
+Create this file in the project root:
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"time"
+
+	"service-discovery/registry"
+)
+
+type Server struct {
+	registry *registry.Registry
+}
+
+func NewServer() *Server {
+	return &Server{
+		registry: registry.New(30 * time.Second),
+	}
+}
+
+func (s *Server) register(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	var instance registry.Instance
+
+	if err := json.NewDecoder(r.Body).Decode(&instance); err != nil {
+		http.Error(
+			w,
+			"invalid request body",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	if err := s.registry.Register(instance); err != nil {
+		http.Error(
+			w,
+			err.Error(),
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *Server) discover(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	name := r.URL.Query().Get("name")
+
+	if name == "" {
+		http.Error(
+			w,
+			"service name is required",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	instances := s.registry.Discover(name)
+
+	w.Header().Set("Content-Type", "application/json")
+
+	if err := json.NewEncoder(w).Encode(instances); err != nil {
+		http.Error(
+			w,
+			"could not encode response",
+			http.StatusInternalServerError,
+		)
+	}
+}
+
+func (s *Server) heartbeat(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	var request struct {
+		ServiceName string `json:"service_name"`
+		InstanceID  string `json:"instance_id"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(
+			w,
+			"invalid request body",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	err := s.registry.Heartbeat(
+		request.ServiceName,
+		request.InstanceID,
+	)
+	if err != nil {
+		http.Error(
+			w,
+			err.Error(),
+			http.StatusNotFound,
+		)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) deregister(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	var request struct {
+		ServiceName string `json:"service_name"`
+		InstanceID  string `json:"instance_id"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(
+			w,
+			"invalid request body",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	s.registry.Deregister(
+		request.ServiceName,
+		request.InstanceID,
+	)
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) routes() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("POST /register", s.register)
+	mux.HandleFunc("GET /discover", s.discover)
+	mux.HandleFunc("POST /heartbeat", s.heartbeat)
+	mux.HandleFunc("DELETE /deregister", s.deregister)
+
+	return mux
+}
+
+func main() {
+	server := NewServer()
+
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+
+		for range ticker.C {
+			server.registry.Cleanup()
+		}
+	}()
+
+	httpServer := &http.Server{
+		Addr:              ":9000",
+		Handler:           server.routes(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	log.Println("Registry listening on :9000")
+
+	if err := httpServer.ListenAndServe(); err != nil &&
+		err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}
+```
+
+The registry runs on port 9000.
+
+The cleanup loop checks expired instances every five seconds. The registry's heartbeat timeout is 30 seconds.
+
+Run the registry:
+
+```bash
+go run registry-server.go
+```
+
+Expected output:
+
+```text
+Registry listening on :9000
+```
+
+Keep this terminal running.
+
+---
+
+## 13. Creating an HTTP Service That Registers Itself
+
+Now we will create a service that registers itself when it starts.
+
+The service will:
+
+- Start an HTTP server.
+- Register its instance with the registry.
+- Send periodic heartbeats.
+- Expose an application endpoint.
+- Deregister itself during graceful shutdown.
+
+The service will use a unique instance ID so that multiple instances can register under the same service name.
+
+### Service Implementation
+
+File: `service/main.go`
+
+```go
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"service-discovery/registry"
+)
+
+const (
+	serviceName  = "user-service"
+	registryURL  = "http://localhost:9000"
+	heartbeatGap = 10 * time.Second
+)
+
+type Registration struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+type Heartbeat struct {
+	ServiceName string `json:"service_name"`
+	InstanceID  string `json:"instance_id"`
+}
+
+type Service struct {
+	id      string
+	address string
+	client  *http.Client
+}
+
+func NewService(id, address string) *Service {
+	return &Service{
+		id:      id,
+		address: address,
+		client: &http.Client{
+			Timeout: 3 * time.Second,
+		},
+	}
+}
+
+func (s *Service) register(ctx context.Context) error {
+	registration := Registration{
+		ID:      s.id,
+		Name:    serviceName,
+		Address: s.address,
+	}
+
+	body, err := json.Marshal(registration)
+	if err != nil {
+		return err
+	}
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		registryURL+"/register",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		return err
+	}
+
+	request.Header.Set("Content-Type", "application/json")
+
+	response, err := s.client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusCreated {
+		return fmt.Errorf(
+			"registration failed: %s",
+			response.Status,
+		)
+	}
+
+	return nil
+}
+
+func (s *Service) heartbeat(ctx context.Context) error {
+	data := Heartbeat{
+		ServiceName: serviceName,
+		InstanceID:  s.id,
+	}
+
+	body, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		registryURL+"/heartbeat",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		return err
+	}
+
+	request.Header.Set("Content-Type", "application/json")
+
+	response, err := s.client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf(
+			"heartbeat failed: %s",
+			response.Status,
+		)
+	}
+
+	return nil
+}
+
+func (s *Service) deregister(ctx context.Context) error {
+	data := Heartbeat{
+		ServiceName: serviceName,
+		InstanceID:  s.id,
+	}
+
+	body, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+
+	request, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodDelete,
+		registryURL+"/deregister",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		return err
+	}
+
+	request.Header.Set("Content-Type", "application/json")
+
+	response, err := s.client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusNoContent {
+		return fmt.Errorf(
+			"deregistration failed: %s",
+			response.Status,
+		)
+	}
+
+	return nil
+}
+
+func (s *Service) startHeartbeats(
+	ctx context.Context,
+) {
+	ticker := time.NewTicker(heartbeatGap)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+
+		case <-ticker.C:
+			requestContext, cancel := context.WithTimeout(
+				ctx,
+				3*time.Second,
+			)
+
+			err := s.heartbeat(requestContext)
+
+			cancel()
+
+			if err != nil {
+				log.Println("Heartbeat error:", err)
+			}
+		}
+	}
+}
+
+func main() {
+	instanceID := os.Getenv("INSTANCE_ID")
+	if instanceID == "" {
+		instanceID = "user-01"
+	}
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8081"
+	}
+
+	address := "http://localhost:" + port
+
+	service := NewService(instanceID, address)
+
+	registrationContext, registrationCancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+
+	if err := service.register(registrationContext); err != nil {
+		registrationCancel()
+		log.Fatal("Could not register service:", err)
+	}
+
+	registrationCancel()
+
+	log.Println("Registered:", instanceID, address)
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /users", func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintln(w, `{"users":["Siam","Alex"]}`)
+	})
+
+	httpServer := &http.Server{
+		Addr:              ":" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	heartbeatContext, stopHeartbeats := context.WithCancel(
+		context.Background(),
+	)
+
+	go service.startHeartbeats(heartbeatContext)
+
+	serverErrors := make(chan error, 1)
+
+	go func() {
+		serverErrors <- httpServer.ListenAndServe()
+	}()
+
+	signalContext, stopSignals := signal.NotifyContext(
+		context.Background(),
+		os.Interrupt,
+		syscall.SIGTERM,
+	)
+	defer stopSignals()
+
+	select {
+	case err := <-serverErrors:
+		if err != nil && err != http.ErrServerClosed {
+			log.Println("HTTP server error:", err)
+		}
+
+	case <-signalContext.Done():
+		log.Println("Shutdown signal received")
+	}
+
+	stopHeartbeats()
+
+	shutdownContext, shutdownCancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer shutdownCancel()
+
+	if err := httpServer.Shutdown(shutdownContext); err != nil {
+		log.Println("HTTP shutdown error:", err)
+	}
+
+	deregisterContext, deregisterCancel := context.WithTimeout(
+		context.Background(),
+		3*time.Second,
+	)
+	defer deregisterCancel()
+
+	if err := service.deregister(deregisterContext); err != nil {
+		log.Println("Deregistration error:", err)
+	} else {
+		log.Println("Deregistered:", instanceID)
+	}
+}
+```
+
+Run the service:
+
+```bash
+go run ./service
+```
+
+Expected output:
+
+```text
+Registered: user-01 http://localhost:8081
+```
+
+The service registers itself with the registry before starting its HTTP server.
+
+For a production application, it is usually better to bind the listening socket successfully before advertising the instance as ready. Otherwise, the registry may briefly return an address that cannot accept connections.
+
+### Test the Service Directly
+
+Open another terminal:
+
+```bash
+curl http://localhost:8081/users
+```
+
+Expected output:
+
+```json
+{"users":["Siam","Alex"]}
+```
+
+The service is now running and sending heartbeats to the registry.
+
+---
+
+## 14. Creating a Client That Discovers the Service
+
+The client does not know the user service's address.
+
+Instead, it requests available instances from the registry and selects one.
+
+For this example, we will use the first discovered instance. A production client could use round robin or another load-balancing strategy.
+
+### Client Implementation
+
+File: `client/main.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	"service-discovery/registry"
+)
+
+const registryURL = "http://localhost:9000"
+
+func discover(
+	client *http.Client,
+	serviceName string,
+) ([]registry.Instance, error) {
+	endpoint := registryURL + "/discover?name=" +
+		url.QueryEscape(serviceName)
+
+	response, err := client.Get(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf(
+			"discovery failed: %s",
+			response.Status,
+		)
+	}
+
+	var instances []registry.Instance
+
+	if err := json.NewDecoder(response.Body).Decode(&instances); err != nil {
+		return nil, err
+	}
+
+	return instances, nil
+}
+
+func main() {
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+	}
+
+	instances, err := discover(client, "user-service")
+	if err != nil {
+		fmt.Println("Discovery error:", err)
+		return
+	}
+
+	if len(instances) == 0 {
+		fmt.Println("No healthy user-service instances found")
+		return
+	}
+
+	instance := instances[0]
+
+	fmt.Println("Discovered:", instance.ID)
+	fmt.Println("Address:", instance.Address)
+
+	request, err := http.NewRequest(
+		http.MethodGet,
+		instance.Address+"/users",
+		nil,
+	)
+	if err != nil {
+		fmt.Println("Request creation failed:", err)
+		return
+	}
+
+	response, err := client.Do(request)
+	if err != nil {
+		fmt.Println("Service request failed:", err)
+		return
+	}
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK {
+		fmt.Println("Service returned:", response.Status)
+		return
+	}
+
+	fmt.Println("Response:")
+
+	if err := json.NewDecoder(response.Body).Decode(
+		&map[string][]string{},
+	); err != nil {
+		fmt.Println("Could not decode response:", err)
+		return
+	}
+}
+```
+
+The final decoding operation above should store the decoded value if the client needs to display the response data. Use the following complete replacement for the response-handling part of `main`:
+
+```go
+	var result map[string][]string
+
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		fmt.Println("Could not decode response:", err)
+		return
+	}
+
+	fmt.Println("Response:", result)
+```
+
+Run the client:
+
+```bash
+go run ./client
+```
+
+Expected output:
+
+```text
+Discovered: user-01
+Address: http://localhost:8081
+Response: map[users:[Siam Alex]]
+```
+
+The registry provided the address dynamically. The client did not need to know the user service's port before discovery.
+
+---
+
+## 15. Running the Complete Example
+
+The complete example uses three separate processes:
+
+1. Registry server on port 9000.
+2. User service on port 8081.
+3. Discovery client, which runs when needed.
+
+Start the registry first:
+
+```bash
+go run registry-server.go
+```
+
+Start the user service in a second terminal:
+
+```bash
+go run ./service
+```
+
+Run the client in a third terminal:
+
+```bash
+go run ./client
+```
+
+Expected output from the client:
+
+```text
+Discovered: user-01
+Address: http://localhost:8081
+Response: map[users:[Siam Alex]]
+```
+
+### Run Multiple Service Instances
+
+The service supports environment variables for its instance ID and port.
+
+Start a second instance in another terminal:
+
+```bash
+INSTANCE_ID=user-02 PORT=8082 go run ./service
+```
+
+Expected output:
+
+```text
+Registered: user-02 http://localhost:8082
+```
+
+Now the registry can return both instances:
+
+```text
+user-service
+    |
+    +---- user-01 -> http://localhost:8081
+    |
+    +---- user-02 -> http://localhost:8082
+```
+
+The client currently selects the first discovered instance. The order of map iteration in Go is not guaranteed, so the selected instance may vary.
+
+To distribute requests more evenly, integrate a round-robin selector and keep track of the available instances.
+
+### Test Deregistration
+
+Stop an instance using Ctrl+C.
+
+The service should:
+
+- Stop its heartbeat loop.
+- Shut down its HTTP server.
+- Send a deregistration request.
+- Remove its registration from the registry.
+
+Expected service output:
+
+```text
+Shutdown signal received
+Deregistered: user-01
+```
+
+The exact output may include additional log messages.
+
+### Test Heartbeat Expiration
+
+To test expiration:
+
+1. Start the registry.
+2. Start a service.
+3. Stop the service forcefully instead of using graceful shutdown.
+4. Wait longer than the registry timeout.
+5. Run the client again.
+
+The registry should no longer return the expired instance.
+
+In this example, the timeout is 30 seconds, so wait slightly longer than that before testing.
+
+The registry cleanup loop runs every five seconds. Therefore, actual removal may occur a little after the timeout.
+
+---
+
+## 16. Improving the Example for Production
+
+The example demonstrates the core ideas, but an in-memory registry is not a production-ready distributed registry.
+
+It has several limitations:
+
+- Registry data is stored in one process.
+- Restarting the registry removes all registrations.
+- The registry has no authentication.
+- It does not replicate state across multiple registry nodes.
+- The client has no automatic retry or load-balancing strategy.
+- Service health is based on heartbeats rather than application readiness.
+- Service addresses use local hostnames and ports.
+
+A production system needs additional safeguards.
+
+### 1. Use a Persistent or Distributed Registry
+
+Use a dedicated discovery system when multiple application processes or machines need shared registry state.
+
+Consul and etcd are examples of external systems that can support this architecture.
+
+### 2. Add Authentication
+
+Registration and heartbeat endpoints should not be publicly accessible without authorization.
+
+Otherwise, an unauthorized client could register fake services or remove legitimate instances.
+
+Use appropriate authentication, network restrictions, and encrypted communication.
+
+### 3. Validate Service Addresses
+
+A registry should validate instance addresses and enforce permitted network ranges where necessary.
+
+It should not blindly trust arbitrary addresses submitted by clients.
+
+### 4. Use Readiness Checks
+
+A heartbeat only proves that the instance can communicate with the registry.
+
+It does not prove that the service can process requests.
+
+Combine heartbeats with readiness checks when application health matters.
+
+### 5. Add Retry and Timeout Policies
+
+Network requests can fail temporarily.
+
+Use bounded retries, context deadlines, and backoff rather than retrying forever.
+
+### 6. Handle Stale Discovery Results
+
+Clients may cache an address that becomes unavailable.
+
+When a request fails, the client should refresh discovery information and select another healthy instance when appropriate.
+
+### 7. Add Observability
+
+Monitor:
+
+- Number of registered instances.
+- Number of healthy and unhealthy instances.
+- Registration failures.
+- Heartbeat failures.
+- Expired registrations.
+- Discovery latency.
+- Requests sent to unavailable instances.
+
+These metrics help operators identify discovery problems before they affect the entire application.
+
+---
+
+## 17. Common Mistakes
+
+### 1. Hardcoding Service IP Addresses
+
+Hardcoded addresses make services difficult to move, scale, and replace.
+
+Use a service name and discovery mechanism so that clients can find current instances dynamically.
+
+### 2. Treating Registration as Proof of Health
+
+A successful registration only means that the registry accepted the instance information.
+
+It does not guarantee that the service is ready to handle requests.
+
+Use readiness checks and health policies in addition to registration.
+
+### 3. Forgetting Deregistration
+
+A service that shuts down normally should remove its registration.
+
+Otherwise, clients may discover an address that no longer accepts requests.
+
+Use graceful shutdown and a bounded deregistration timeout.
+
+### 4. Using Heartbeat Intervals That Are Too Short
+
+Very frequent heartbeats create unnecessary network traffic and registry load.
+
+Choose an interval that balances failure-detection speed with infrastructure cost.
+
+### 5. Using Heartbeat Timeouts That Are Too Short
+
+Temporary network delays or scheduling pauses can cause healthy instances to be marked unavailable.
+
+Allow enough time for expected delays and transient failures.
+
+### 6. Ignoring DNS Caching
+
+Changing a DNS record does not guarantee that every client immediately receives the new address.
+
+Understand TTL behavior and the caching policies of the runtime and network environment.
+
+### 7. Assuming Map Iteration Has a Stable Order
+
+Go map iteration order is unspecified.
+
+Do not depend on the first instance returned by a map being the same every time.
+
+Sort instances or use an explicit load-balancing algorithm when selection order matters.
+
+### 8. Sharing an In-Memory Registry Across Processes
+
+An in-memory registry belongs to one process.
+
+Starting another registry process creates a separate registry with separate data.
+
+Use a shared discovery system when independent processes need a common service catalog.
+
+### 9. Ignoring Network Failures
+
+Registry requests can fail because of network interruptions, server restarts, or timeouts.
+
+Use context deadlines and appropriate retry policies. Do not assume that every registration or heartbeat request succeeds.
+
+### 10. Using Discovery Results Forever
+
+A service address can become invalid after discovery.
+
+Refresh cached results periodically and rediscover instances after connection failures.
+
+---
+
+## 18. Practice Exercises
+
+### Exercise 1: Add Instance Filtering
+
+Update the registry's `Discover` method so it returns only instances whose heartbeat has not expired.
+
+Then write a test that:
+
+- Registers two instances.
+- Waits until one instance expires.
+- Verifies that discovery returns only the active instance.
+
+### Exercise 2: Implement Round-Robin Discovery
+
+Update the client to discover all available instances and distribute requests using round robin.
+
+Requirements:
+
+- Discover instances dynamically.
+- Select a different instance for each request.
+- Handle an empty instance list.
+- Handle a failed request without crashing.
+
+### Exercise 3: Add a Readiness Endpoint
+
+Update the user service with a `/ready` endpoint.
+
+Requirements:
+
+- Return HTTP 200 when the service is ready.
+- Return HTTP 503 when the service is not ready.
+- Add a readiness check to the registry or service registration workflow.
+- Ensure the service is not advertised as ready before its HTTP server is available.
+
+### Solutions
+
+#### Solution 1: Add Instance Filtering
+
+The registry already filters expired instances in `Discover`.
+
+A basic test can verify the expiration behavior:
+
+File: `registry/registry_test.go`
+
+```go
+package registry
+
+import (
+	"testing"
+	"time"
+)
+
+func TestDiscoverRemovesExpiredInstances(t *testing.T) {
+	r := New(50 * time.Millisecond)
+
+	err := r.Register(Instance{
+		ID:      "user-01",
+		Name:    "user-service",
+		Address: "localhost:8081",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(100 * time.Millisecond)
+
+	instances := r.Discover("user-service")
+
+	if len(instances) != 0 {
+		t.Fatalf(
+			"expected 0 instances, got %d",
+			len(instances),
+		)
+	}
+}
+```
+
+Run the test:
+
+```bash
+go test ./registry
+```
+
+Expected output:
+
+```text
+ok   service-discovery/registry
+```
+
+In more advanced tests, prefer controlling time through an injected clock instead of relying on `time.Sleep`.
+
+#### Solution 2: Implement Round-Robin Discovery
+
+Use a selector that receives the discovered instances and chooses the next instance.
+
+File: `client/selector.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"sync"
+
+	"service-discovery/registry"
+)
+
+type Selector struct {
+	mu   sync.Mutex
+	next int
+}
+
+func (s *Selector) Next(
+	instances []registry.Instance,
+) (registry.Instance, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(instances) == 0 {
+		return registry.Instance{}, errors.New(
+			"no available instances",
+		)
+	}
+
+	instance := instances[s.next]
+
+	s.next = (s.next + 1) % len(instances)
+
+	return instance, nil
+}
+```
+
+Use one `Selector` instance across requests.
+
+For a production client, ensure that the selection index is handled safely when the discovered instance list changes.
+
+#### Solution 3: Add a Readiness Endpoint
+
+A readiness handler can use an application state variable.
+
+Example:
+
+```go
+package main
+
+import (
+	"net/http"
+	"sync/atomic"
+)
+
+var ready atomic.Bool
+
+func readinessHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	if !ready.Load() {
+		http.Error(
+			w,
+			"service is not ready",
+			http.StatusServiceUnavailable,
+		)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("ready"))
+}
+```
+
+Register the handler:
+
+```go
+mux.HandleFunc("GET /ready", readinessHandler)
+```
+
+After the application finishes initialization, mark it ready:
+
+```go
+ready.Store(true)
+```
+
+Before shutdown, mark it unready:
+
+```go
+ready.Store(false)
+```
+
+This allows infrastructure or a registry health-check process to distinguish a running service from one that is ready to accept requests.
+
+---
+
+## Summary
+
+- Service discovery allows services to find each other dynamically without hardcoding network addresses.
+- A service registry stores service names, instance IDs, addresses, and health information.
+- Registration adds an instance to the registry, while discovery returns available instances.
+- Client-side discovery lets the client select an instance directly from the registry.
+- Server-side discovery delegates instance selection to a load balancer or gateway.
+- DNS-based discovery uses DNS records to resolve service names into network addresses.
+- Consul is an external service discovery and networking system with a service catalog and health checks.
+- etcd is an external distributed key-value store commonly used for coordination and service registration.
+- Health checks determine whether a service is alive and ready to receive requests.
+- Heartbeats periodically confirm that an instance is still active.
+- Deregistration removes an instance during graceful shutdown.
+- Load balancing selects an instance after discovery identifies the available instances.
+- Go's `net`, `net/http`, `context`, `sync`, and `time` packages provide the standard-library building blocks for implementing basic discovery workflows.
+- An in-memory registry is useful for learning, but production systems need shared state, security, reliable health checks, retries, and observability.

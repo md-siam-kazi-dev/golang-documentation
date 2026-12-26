@@ -1,38 +1,2253 @@
 ---
 title: "Load Balancing"
-description: "Learn about load balancing in Go."
 order: 5
 section: "Go - Distributed Systems"
-slug: "load-balancing"
+description: "Learn how to distribute requests across Go service instances using load-balancing algorithms, health checks, and reverse proxies."
 ---
 
-Load Balancing is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine a busy restaurant with three cashiers. If every customer goes to the first cashier, that cashier becomes overloaded while the other two remain idle. A supervisor can direct each new customer to an available cashier so that the work is distributed more evenly.
 
-## Overview
+Load balancing solves a similar problem in distributed systems. Instead of sending every request to one server, a load balancer distributes requests across multiple service instances. This improves availability, scalability, and resource utilization while reducing the risk of overloading a single server.
 
-Load Balancing fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+---
 
-## Key Concepts
+## 1. What Is Load Balancing?
 
-- Understand the core idea behind load balancing.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+Load balancing is the process of distributing incoming network traffic across multiple servers or service instances.
 
-## Example
+For example, an application may run three instances of the same Go API:
+
+```text
+                    +----------------+
+                    |     Client     |
+                    +--------+-------+
+                             |
+                             v
+                    +----------------+
+                    | Load Balancer  |
+                    +--------+-------+
+                             |
+               +-------------+-------------+
+               |             |             |
+               v             v             v
+          +---------+   +---------+   +---------+
+          | Server 1|   | Server 2|   | Server 3|
+          | :8081   |   | :8082   |   | :8083   |
+          +---------+   +---------+   +---------+
+```
+
+The load balancer receives requests and chooses a backend server to handle each one.
+
+The backend servers usually run the same application and provide the same API. The client communicates with one stable endpoint instead of managing individual server addresses.
+
+### Why Is Load Balancing Needed?
+
+A single server has limited CPU, memory, network capacity, and connection-handling capacity.
+
+As traffic increases, the server may become slow or unavailable. Adding more instances helps distribute the workload.
+
+Load balancing provides several benefits:
+
+- Scalability: Add more backend instances to handle increased traffic.
+- Availability: Stop sending requests to unhealthy instances.
+- Performance: Distribute work instead of overwhelming one server.
+- Fault tolerance: Continue serving requests when one backend fails.
+- Resource utilization: Use available server capacity more efficiently.
+- Maintenance: Remove an instance temporarily while updating or restarting it.
+
+### Horizontal Scaling
+
+Load balancing is commonly used with horizontal scaling.
+
+Horizontal scaling means adding more machines or service instances instead of increasing the resources of one machine.
+
+For example:
+
+```text
+Before scaling:
+
+Client ---> Server A
+
+
+After scaling:
+
+                 +----------+
+Client -------->| Load Bal.|
+                 +----+-----+
+                      |
+             +--------+--------+
+             |        |        |
+             v        v        v
+          Server A Server B Server C
+```
+
+Adding more instances only helps when the load balancer can discover and distribute requests to them.
+
+### Load Balancing and Service Discovery
+
+Service discovery and load balancing solve related but different problems.
+
+Service discovery finds available service instances.
+
+Load balancing selects an instance to receive a request.
+
+A load balancer may use static backend addresses, DNS, a service registry, or an orchestration platform to obtain its backend list.
+
+---
+
+## 2. Layer 4 vs Layer 7 Load Balancing
+
+Load balancers can operate at different layers of the network stack.
+
+The two common types are Layer 4 and Layer 7 load balancers.
+
+### Layer 4 Load Balancing
+
+Layer 4 load balancing operates at the transport layer, commonly using TCP or UDP information.
+
+It makes routing decisions using network information such as source and destination IP addresses and ports. It generally does not need to understand HTTP paths, headers, cookies, or request bodies.
+
+Example:
+
+```text
+Client
+  |
+  | TCP connection to api.example.com:443
+  v
++------------------+
+| Layer 4 Balancer |
++--------+---------+
+         |
+    +----+----+
+    |         |
+    v         v
+ Server A  Server B
+```
+
+A Layer 4 load balancer can forward connections to different backend servers without interpreting the HTTP request.
+
+Advantages:
+
+- Usually has low processing overhead.
+- Works with protocols beyond HTTP.
+- Can handle TCP and UDP traffic.
+- Does not need to inspect application-level content.
+
+Limitations:
+
+- Cannot naturally route requests based on HTTP paths.
+- Cannot make decisions using application-specific headers.
+- Has limited visibility into application-level behavior.
+
+### Layer 7 Load Balancing
+
+Layer 7 load balancing operates at the application layer.
+
+For HTTP traffic, it can inspect request information such as:
+
+- HTTP method.
+- URL path.
+- Hostname.
+- Headers.
+- Cookies.
+- Other application-level metadata.
+
+For example, a Layer 7 load balancer can route requests to different services based on their paths:
+
+```text
+                    +----------------+
+                    | Layer 7 Proxy  |
+                    +--------+-------+
+                             |
+               +-------------+-------------+
+               |                           |
+               v                           v
+        /users/*                      /payments/*
+               |                           |
+               v                           v
+        +-------------+             +-------------+
+        | User Service|             |Payment Svc  |
+        +-------------+             +-------------+
+```
+
+Advantages:
+
+- Supports HTTP-aware routing.
+- Can route by hostname, path, and headers.
+- Can perform HTTP health checks.
+- Can terminate TLS and manage HTTP connections.
+- Can implement application-level routing policies.
+
+Limitations:
+
+- Requires more processing than basic connection forwarding.
+- Needs to understand the application protocol.
+- Can add latency when request processing becomes expensive.
+
+### Layer 4 vs Layer 7 Comparison
+
+| Feature | Layer 4 | Layer 7 |
+|---|---|---|
+| Network layer | Transport | Application |
+| Common protocols | TCP, UDP | HTTP, HTTPS |
+| Understands HTTP paths | No | Yes |
+| Understands cookies | No | Yes |
+| Routing decisions | IP and port | HTTP request information |
+| Processing overhead | Generally lower | Generally higher |
+| Common use | TCP connection distribution | API and web traffic routing |
+
+### Which Should You Use?
+
+Use Layer 4 when you need to distribute TCP or UDP connections without inspecting application content.
+
+Use Layer 7 when you need HTTP-aware routing, API gateways, path-based routing, or application-level health checks.
+
+Go's `net/http/httputil.ReverseProxy` is a useful standard-library building block for creating a basic Layer 7 HTTP reverse proxy.
+
+---
+
+## 3. Client-Side vs Server-Side Load Balancing
+
+Load balancing can happen inside the application client or in a separate network component.
+
+### Client-Side Load Balancing
+
+In client-side load balancing, the client discovers available backend instances and chooses one.
+
+```text
+                 +----------------+
+                 |     Client     |
+                 +--------+-------+
+                          |
+                          | Discover instances
+                          v
+                 +----------------+
+                 | Service Registry|
+                 +----------------+
+                          |
+                          v
+                 +----------------+
+                 | Instance List  |
+                 +----------------+
+                          |
+                    Select backend
+                          |
+                +---------+---------+
+                |         |         |
+                v         v         v
+             Server A Server B Server C
+```
+
+The client is responsible for:
+
+- Discovering available instances.
+- Selecting a backend.
+- Tracking or refreshing instance information.
+- Handling connection failures.
+- Applying a load-balancing algorithm.
+
+Advantages:
+
+- No separate load-balancing proxy is required for every request.
+- Clients can use custom selection strategies.
+- Direct communication may reduce network hops.
+
+Disadvantages:
+
+- Every client needs load-balancing logic.
+- Different applications may implement inconsistent policies.
+- Supporting many programming languages can increase complexity.
+
+### Server-Side Load Balancing
+
+In server-side load balancing, the client sends requests to one stable endpoint.
+
+A separate load balancer or reverse proxy selects the backend.
+
+```text
+             +----------------+
+             |     Client     |
+             +--------+-------+
+                      |
+                      v
+             +----------------+
+             | Load Balancer  |
+             +--------+-------+
+                      |
+            +---------+---------+
+            |         |         |
+            v         v         v
+         Server A Server B Server C
+```
+
+The client does not need to know the backend addresses.
+
+Advantages:
+
+- Centralized routing and load-balancing policies.
+- Clients need less discovery logic.
+- Multiple types of clients can share the same endpoint.
+- Backend infrastructure can change without changing client configuration.
+
+Disadvantages:
+
+- The load balancer becomes an important infrastructure dependency.
+- It requires its own availability and scaling strategy.
+- Requests may travel through an additional network hop.
+
+### Comparison
+
+| Feature | Client-Side | Server-Side |
+|---|---|---|
+| Backend selection | Client | Proxy or load balancer |
+| Client complexity | Higher | Lower |
+| Centralized control | Limited | Easier |
+| Extra network hop | Usually no proxy hop | Usually one proxy hop |
+| Discovery logic | In client | In infrastructure |
+| Common example | Client library | Reverse proxy |
+
+The right approach depends on how your application manages service discovery, networking, and operational complexity.
+
+---
+
+## 4. Round-Robin Load Balancing
+
+Round robin is one of the simplest load-balancing algorithms.
+
+It selects backend servers in sequence. After selecting the last backend, it starts again from the first.
+
+Suppose three servers are available:
+
+```text
+Server A
+Server B
+Server C
+```
+
+Requests are distributed like this:
+
+```text
+Request 1 -> Server A
+Request 2 -> Server B
+Request 3 -> Server C
+Request 4 -> Server A
+Request 5 -> Server B
+Request 6 -> Server C
+```
+
+### How It Works
+
+The load balancer stores an index representing the next backend to select.
+
+Each time a request arrives:
+
+1. Read the current index.
+2. Select the corresponding backend.
+3. Increase the index.
+4. Wrap around when the end of the backend list is reached.
+
+The index is shared state, so concurrent requests need synchronization.
+
+### Go Example
+
+File: `round-robin.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"sync"
+)
+
+type Balancer struct {
+	mu      sync.Mutex
+	servers []string
+	next    int
+}
+
+func NewBalancer(servers []string) *Balancer {
+	return &Balancer{
+		servers: servers,
+	}
+}
+
+func (b *Balancer) Next() (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if len(b.servers) == 0 {
+		return "", errors.New("no available servers")
+	}
+
+	server := b.servers[b.next]
+
+	b.next = (b.next + 1) % len(b.servers)
+
+	return server, nil
+}
 
 func main() {
-	fmt.Println("Hello from Load Balancing")
+	balancer := NewBalancer([]string{
+		"server-a",
+		"server-b",
+		"server-c",
+	})
+
+	for i := 0; i < 6; i++ {
+		server, err := balancer.Next()
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+
+		fmt.Printf("Request %d -> %s\n", i+1, server)
+	}
 }
 ```
 
-## Next Steps
+Run it:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying load balancing to a small project.
+```bash
+go run round-robin.go
+```
+
+Expected output:
+
+```text
+Request 1 -> server-a
+Request 2 -> server-b
+Request 3 -> server-c
+Request 4 -> server-a
+Request 5 -> server-b
+Request 6 -> server-c
+```
+
+### Advantages
+
+- Easy to understand and implement.
+- Distributes requests evenly when backend capacity is similar.
+- Does not require request history.
+- Has low selection overhead.
+
+### Disadvantages
+
+- Does not consider server capacity.
+- Does not consider current server workload.
+- Can distribute expensive and inexpensive requests unevenly.
+- Needs additional health-check logic to avoid unavailable servers.
+
+Round robin is a good starting point when all backend instances have similar capacity.
+
+---
+
+## 5. Weighted Round Robin
+
+Weighted round robin assigns each backend a weight.
+
+A backend with a higher weight receives a larger share of requests.
+
+For example:
+
+| Backend | Weight |
+|---|---|
+| Server A | 3 |
+| Server B | 2 |
+| Server C | 1 |
+
+A simple weighted sequence is:
+
+```text
+Server A
+Server A
+Server A
+Server B
+Server B
+Server C
+```
+
+The sequence repeats, so Server A receives three requests for every two requests sent to Server B and one sent to Server C.
+
+### Why Use Weights?
+
+Not every backend has the same capacity.
+
+One instance may have more CPU, memory, or network bandwidth than another.
+
+Weighted load balancing allows a stronger server to handle a larger share of traffic.
+
+### Go Example
+
+File: `weighted.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+)
+
+type Backend struct {
+	Name   string
+	Weight int
+}
+
+type WeightedBalancer struct {
+	backends []Backend
+	current  int
+	used     int
+}
+
+func NewWeightedBalancer(
+	backends []Backend,
+) *WeightedBalancer {
+	return &WeightedBalancer{
+		backends: backends,
+	}
+}
+
+func (b *WeightedBalancer) Next() (Backend, error) {
+	if len(b.backends) == 0 {
+		return Backend{}, errors.New("no backends")
+	}
+
+	for checked := 0; checked < len(b.backends); checked++ {
+		backend := b.backends[b.current]
+
+		if backend.Weight <= 0 {
+			b.current = (b.current + 1) % len(b.backends)
+			b.used = 0
+			continue
+		}
+
+		b.used++
+
+		if b.used >= backend.Weight {
+			b.used = 0
+			b.current = (b.current + 1) % len(b.backends)
+		}
+
+		return backend, nil
+	}
+
+	return Backend{}, errors.New("no backend has a positive weight")
+}
+
+func main() {
+	balancer := NewWeightedBalancer([]Backend{
+		{Name: "server-a", Weight: 3},
+		{Name: "server-b", Weight: 2},
+		{Name: "server-c", Weight: 1},
+	})
+
+	for i := 0; i < 12; i++ {
+		backend, err := balancer.Next()
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+
+		fmt.Println(backend.Name)
+	}
+}
+```
+
+Run it:
+
+```bash
+go run weighted.go
+```
+
+Expected output:
+
+```text
+server-a
+server-a
+server-a
+server-b
+server-b
+server-c
+server-a
+server-a
+server-a
+server-b
+server-b
+server-c
+```
+
+This is a simple weighted sequence, not a complete production weighted scheduler.
+
+More advanced weighted round-robin algorithms can distribute requests more smoothly.
+
+### Advantages
+
+- Accounts for different backend capacities.
+- Easy to configure.
+- Useful during gradual migrations.
+- Allows traffic distribution to be adjusted without changing application behavior.
+
+### Disadvantages
+
+- Static weights may become inaccurate as workloads change.
+- Does not automatically detect overloaded servers.
+- Requires careful configuration and monitoring.
+
+---
+
+## 6. Least-Connections Load Balancing
+
+Least-connections selects the backend with the smallest number of active connections.
+
+Unlike round robin, it considers current connection counts.
+
+For example:
+
+| Backend | Active Connections |
+|---|---|
+| Server A | 15 |
+| Server B | 4 |
+| Server C | 9 |
+
+The next request is sent to Server B.
+
+```text
+                 Request
+                    |
+                    v
+            Least Connections
+                    |
+             Compare active
+              connections
+                    |
+          +---------+---------+
+          |         |         |
+          v         v         v
+       A: 15      B: 4      C: 9
+                    |
+                    v
+                 Server B
+```
+
+### Why Use It?
+
+Some requests take much longer than others.
+
+For example, one API request may finish in 20 milliseconds while another may take several seconds.
+
+Round robin distributes requests without considering how much work is already happening. Least-connections can make better choices when connection duration varies.
+
+### Go Example
+
+File: `least-connections.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+	"sync"
+)
+
+type Backend struct {
+	Name        string
+	Connections int
+}
+
+type LeastConnections struct {
+	mu       sync.Mutex
+	backends []Backend
+}
+
+func NewLeastConnections(
+	backends []Backend,
+) *LeastConnections {
+	return &LeastConnections{
+		backends: backends,
+	}
+}
+
+func (b *LeastConnections) Next() (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if len(b.backends) == 0 {
+		return 0, errors.New("no available backends")
+	}
+
+	selected := -1
+
+	for i := range b.backends {
+		if selected == -1 ||
+			b.backends[i].Connections <
+				b.backends[selected].Connections {
+			selected = i
+		}
+	}
+
+	b.backends[selected].Connections++
+
+	return selected, nil
+}
+
+func (b *LeastConnections) Release(index int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if index < 0 || index >= len(b.backends) {
+		return
+	}
+
+	if b.backends[index].Connections > 0 {
+		b.backends[index].Connections--
+	}
+}
+
+func main() {
+	balancer := NewLeastConnections([]Backend{
+		{Name: "server-a", Connections: 10},
+		{Name: "server-b", Connections: 3},
+		{Name: "server-c", Connections: 7},
+	})
+
+	index, err := balancer.Next()
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	fmt.Println("Selected:", balancer.backends[index].Name)
+	fmt.Println("Connections:", balancer.backends[index].Connections)
+
+	balancer.Release(index)
+
+	fmt.Println("After release:", balancer.backends[index].Connections)
+}
+```
+
+Run it:
+
+```bash
+go run least-connections.go
+```
+
+Expected output:
+
+```text
+Selected: server-b
+Connections: 4
+After release: 3
+```
+
+This example increments the connection count when selecting a backend and decrements it when the caller finishes.
+
+A real implementation must ensure that every increment has a corresponding decrement, including when requests fail or are canceled.
+
+### Advantages
+
+- Considers active workload.
+- Useful for requests with different processing durations.
+- Can reduce pressure on busy instances.
+
+### Disadvantages
+
+- Requires accurate connection tracking.
+- A connection count does not always represent CPU or memory usage.
+- Tracking state across multiple load-balancer replicas can be difficult.
+- Long-lived connections can influence selection for a long time.
+
+---
+
+## 7. Random Load Balancing
+
+Random load balancing selects a backend randomly from the available list.
+
+For example, if three servers are available, each selection has an equal chance of choosing any one of them.
+
+```text
+Request 1 -> Server B
+Request 2 -> Server A
+Request 3 -> Server C
+Request 4 -> Server C
+Request 5 -> Server A
+```
+
+The distribution may not be perfectly even over a small number of requests, but it tends to become more balanced over a large number of selections.
+
+### Go Example
+
+File: `random.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+	"math/rand"
+)
+
+type RandomBalancer struct {
+	servers []string
+	random  *rand.Rand
+}
+
+func NewRandomBalancer(
+	servers []string,
+) *RandomBalancer {
+	return &RandomBalancer{
+		servers: servers,
+		random: rand.New(
+			rand.NewSource(rand.Int63()),
+		),
+	}
+}
+
+func (b *RandomBalancer) Next() (string, error) {
+	if len(b.servers) == 0 {
+		return "", errors.New("no available servers")
+	}
+
+	index := b.random.Intn(len(b.servers))
+
+	return b.servers[index], nil
+}
+
+func main() {
+	balancer := NewRandomBalancer([]string{
+		"server-a",
+		"server-b",
+		"server-c",
+	})
+
+	for i := 0; i < 6; i++ {
+		server, err := balancer.Next()
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+
+		fmt.Println(server)
+	}
+}
+```
+
+Run it:
+
+```bash
+go run random.go
+```
+
+Example output:
+
+```text
+server-b
+server-a
+server-c
+server-c
+server-b
+server-a
+```
+
+The output will vary on each run.
+
+If the same random generator is accessed concurrently, protect it with synchronization or use an appropriate concurrency-safe design.
+
+### Advantages
+
+- Simple selection logic.
+- Does not require a request counter.
+- Can work well across a large number of requests.
+
+### Disadvantages
+
+- Does not account for backend capacity.
+- Does not consider active connections.
+- Small request samples may be uneven.
+
+---
+
+## 8. Consistent Hashing
+
+Consistent hashing is useful when requests should repeatedly reach the same backend based on a key.
+
+For example, an application may want requests from the same user to reach the same cache server.
+
+A normal hash-based selection might use:
+
+```go
+serverIndex := hash(userID) % len(servers)
+```
+
+This is simple, but adding or removing a backend can change the selected server for many keys.
+
+Consistent hashing reduces how many keys need to move when the backend set changes.
+
+### How It Works
+
+Consistent hashing maps both keys and backend servers onto a logical circular hash space.
+
+Each key is assigned to the next backend encountered when moving around the ring.
+
+```text
+                 Hash Ring
+
+                    Server A
+                       |
+                .------+------.
+             .-'               '-.
+           .'                     '.
+          /                         \
+         |                           |
+         |         User Key           |
+         |             *               |
+         |                             |
+          \                           /
+           '.                     .'
+             '-.               .-'
+                '------+------'
+                       |
+                    Server B
+
+                 Server C
+```
+
+The exact ring positions are determined by hashing the backend identifiers and keys.
+
+When a backend is added, only keys in the affected portion of the ring usually need to move.
+
+### Virtual Nodes
+
+A production consistent-hashing implementation often assigns multiple positions to each backend.
+
+These positions are called virtual nodes.
+
+Virtual nodes help distribute keys more evenly, especially when the number of physical servers is small.
+
+### Common Uses
+
+- Distributed caches.
+- User-to-server affinity.
+- Sharded storage systems.
+- Distributed data placement.
+
+### Important Considerations
+
+Consistent hashing is not a replacement for health checks.
+
+A selected backend may still be unavailable. The system needs a policy for finding another backend when that happens.
+
+It also does not guarantee that a user's request always reaches the same backend if the backend membership changes or the hash configuration changes.
+
+This lesson introduces the concept; the complete reverse proxy later uses round robin because it is easier to understand and suitable for a small example.
+
+---
+
+## 9. Health Checks for Load Balancers
+
+A load balancer should not send requests to a backend that cannot handle them.
+
+A health check allows it to determine whether a backend is available.
+
+Without health checks, a backend can crash while the load balancer continues forwarding requests to its address.
+
+### Types of Health Checks
+
+#### 1. Active health checks
+
+The load balancer periodically sends a request to a backend.
+
+For example:
+
+```text
+Load Balancer
+     |
+     | GET /health
+     v
+Backend A
+     |
+     | HTTP 200
+     v
+Healthy
+```
+
+If the backend stops responding or returns an unhealthy status, the load balancer can temporarily remove it from rotation.
+
+#### 2. Passive health checks
+
+The load balancer observes real requests.
+
+If a backend repeatedly fails to respond, returns connection errors, or exceeds configured failure thresholds, the load balancer can mark it unhealthy.
+
+Active and passive checks can be combined.
+
+### Health Check Endpoint
+
+A backend can expose an endpoint:
+
+```text
+GET /health
+```
+
+A healthy response might look like:
+
+```json
+{
+  "status": "healthy"
+}
+```
+
+The load balancer should use a timeout so that an unresponsive backend does not block health-check processing indefinitely.
+
+### Health Check Settings
+
+| Setting | Meaning |
+|---|---|
+| Interval | Time between checks |
+| Timeout | Maximum time allowed for one check |
+| Failure threshold | Number of failures before marking unhealthy |
+| Success threshold | Number of successes before marking healthy |
+| Path | Endpoint used for the check |
+
+Example configuration:
+
+```text
+Health path: /health
+Interval: 5 seconds
+Timeout: 2 seconds
+Failure threshold: 3
+Success threshold: 2
+```
+
+These are example values. Production settings should account for service behavior, network latency, and the cost of checks.
+
+### Health Checks and Readiness
+
+A running process is not necessarily ready to receive traffic.
+
+For example, a service may start its HTTP server before connecting to its database.
+
+Use readiness checks to decide whether an instance should receive application traffic.
+
+A liveness check answers whether a process should continue running. A readiness check answers whether it should receive requests.
+
+### Avoid Aggressive Health Checks
+
+Health checks themselves consume resources.
+
+If the interval is too short or the endpoint is expensive, the health-check system can increase load during an incident.
+
+Use lightweight endpoints, bounded timeouts, and reasonable failure thresholds.
+
+---
+
+## 10. Sticky Sessions
+
+Sticky sessions, also called session affinity, attempt to send requests from the same client to the same backend instance.
+
+For example:
+
+```text
+Client A ---> Server 1
+Client A ---> Server 1
+Client A ---> Server 1
+
+Client B ---> Server 2
+Client B ---> Server 2
+```
+
+This can be useful when an application stores session state in local memory.
+
+If a user's session is stored only on Server 1, sending the next request to Server 2 may cause the application to lose access to that session.
+
+### Common Sticky Session Methods
+
+#### 1. Cookie-based affinity
+
+The load balancer assigns a cookie identifying the selected backend.
+
+Later requests containing that cookie can be routed to the same backend.
+
+#### 2. IP-based affinity
+
+The load balancer uses the client's IP address to select a backend.
+
+This can be unreliable when many users share one public IP or when a client changes networks.
+
+#### 3. Consistent hashing
+
+The load balancer hashes a stable client identifier, such as a user ID, to select a backend.
+
+This can provide affinity while reducing remapping when the backend list changes.
+
+### Advantages
+
+- Useful for applications with local session state.
+- Can reduce repeated session initialization.
+- May improve cache locality.
+
+### Disadvantages
+
+- Can create uneven traffic distribution.
+- Backend failures can break existing sessions.
+- Scaling can move users to different instances.
+- IP-based affinity can group unrelated users together.
+
+### Prefer Shared Session Storage
+
+For many distributed applications, storing session data in a shared system is a better design.
+
+For example:
+
+```text
+                  +----------------+
+                  | Load Balancer  |
+                  +--------+-------+
+                           |
+             +-------------+-------------+
+             |             |             |
+             v             v             v
+          Server A      Server B      Server C
+             |             |             |
+             +-------------+-------------+
+                           |
+                           v
+                  +----------------+
+                  | Shared Session |
+                  |     Storage    |
+                  +----------------+
+```
+
+Now any backend can retrieve the same session data.
+
+This makes it easier to distribute requests without depending on sticky sessions.
+
+---
+
+## 11. Reverse Proxy in Go
+
+A reverse proxy receives a request from a client and forwards it to another server.
+
+The client communicates with the proxy rather than directly with the backend.
+
+```text
+Client
+  |
+  | HTTP Request
+  v
++----------------+
+| Reverse Proxy  |
++--------+-------+
+         |
+         | Forward request
+         v
++----------------+
+| Backend Server |
++--------+-------+
+         |
+         | Response
+         v
++----------------+
+| Reverse Proxy  |
++--------+-------+
+         |
+         v
+      Client
+```
+
+A reverse proxy can provide:
+
+- Request forwarding.
+- Load balancing.
+- Backend health checks.
+- TLS termination.
+- Request logging.
+- Routing and access control.
+- Connection management.
+
+### Go's ReverseProxy
+
+The Go standard library provides `httputil.ReverseProxy` in the `net/http/httputil` package.
+
+It forwards incoming HTTP requests to another server and returns the backend response to the original client.
+
+A common constructor is:
+
+```go
+httputil.NewSingleHostReverseProxy(target)
+```
+
+The target is a backend URL.
+
+For more control over request rewriting and proxy behavior, Go also provides the `httputil.ReverseProxy` type with a `Rewrite` callback.
+
+### Basic Reverse Proxy Example
+
+File: `proxy.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+)
+
+func main() {
+	target, err := url.Parse("http://localhost:8081")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	proxy := httputil.NewSingleHostReverseProxy(target)
+
+	http.Handle("/", proxy)
+
+	log.Println("Proxy listening on :8080")
+
+	log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+Run the backend service on port 8081, then run the proxy:
+
+```bash
+go run proxy.go
+```
+
+Send a request:
+
+```bash
+curl http://localhost:8080
+```
+
+The proxy forwards the request to the backend on port 8081.
+
+This example uses only one backend. The next section builds a load balancer across three backend servers.
+
+---
+
+## 12. Building a Reverse-Proxy Load Balancer
+
+Now we will build a small HTTP load balancer using Go's standard library.
+
+It will distribute requests across three backend servers using round robin.
+
+The load balancer will also:
+
+- Perform active HTTP health checks.
+- Exclude unhealthy backends from selection.
+- Forward requests using `httputil.ReverseProxy`.
+- Return an error when no healthy backend is available.
+- Handle concurrent requests safely.
+
+### Project Structure
+
+```text
+load-balancer/
+|
++-- go.mod
+|
++-- backend/
+|   |
+|   +-- main.go
+|
++-- balancer/
+|   |
+|   +-- main.go
+```
+
+Initialize the project:
+
+```bash
+mkdir load-balancer
+cd load-balancer
+
+go mod init load-balancer
+
+mkdir backend balancer
+```
+
+We will run three copies of the same backend program using different ports and names.
+
+### Step 1: Create the Backend Service
+
+Each backend will expose two endpoints:
+
+- `/` returns the backend name.
+- `/health` returns its health status.
+
+The backend name helps us see which server handled a request.
+
+File: `backend/main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"time"
+)
+
+func main() {
+	name := os.Getenv("BACKEND_NAME")
+	if name == "" {
+		name = "backend"
+	}
+
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8081"
+	}
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /", func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		w.Header().Set("Content-Type", "text/plain")
+
+		fmt.Fprintf(
+			w,
+			"Handled by %s\n",
+			name,
+		)
+	})
+
+	mux.HandleFunc("GET /health", func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		w.Header().Set("Content-Type", "text/plain")
+
+		w.WriteHeader(http.StatusOK)
+
+		fmt.Fprintln(w, "healthy")
+	})
+
+	server := &http.Server{
+		Addr:              ":" + port,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	log.Printf("%s listening on :%s", name, port)
+
+	log.Fatal(server.ListenAndServe())
+}
+```
+
+Run three backend instances in separate terminals.
+
+Terminal 1:
+
+```bash
+BACKEND_NAME=backend-1 PORT=8081 go run ./backend
+```
+
+Expected output:
+
+```text
+backend-1 listening on :8081
+```
+
+Terminal 2:
+
+```bash
+BACKEND_NAME=backend-2 PORT=8082 go run ./backend
+```
+
+Expected output:
+
+```text
+backend-2 listening on :8082
+```
+
+Terminal 3:
+
+```bash
+BACKEND_NAME=backend-3 PORT=8083 go run ./backend
+```
+
+Expected output:
+
+```text
+backend-3 listening on :8083
+```
+
+All three instances now provide the same API but return different backend names.
+
+### Step 2: Define the Backend Structure
+
+The load balancer needs to store each backend's URL, reverse proxy, and health status.
+
+We will protect shared state using a mutex.
+
+File: `balancer/main.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"log"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type Backend struct {
+	URL   *url.URL
+	Proxy *httputil.ReverseProxy
+	Alive atomic.Bool
+}
+
+type LoadBalancer struct {
+	mu       sync.RWMutex
+	backends []*Backend
+	next     uint64
+	client   *http.Client
+}
+
+func NewLoadBalancer(addresses []string) (*LoadBalancer, error) {
+	lb := &LoadBalancer{
+		client: &http.Client{
+			Timeout: 2 * time.Second,
+		},
+	}
+
+	for _, address := range addresses {
+		target, err := url.Parse(address)
+		if err != nil {
+			return nil, err
+		}
+
+		backend := &Backend{
+			URL: target,
+			Proxy: httputil.NewSingleHostReverseProxy(
+				target,
+			),
+		}
+
+		backend.Alive.Store(true)
+
+		lb.backends = append(lb.backends, backend)
+	}
+
+	if len(lb.backends) == 0 {
+		return nil, errors.New("no backends configured")
+	}
+
+	return lb, nil
+}
+```
+
+Each backend starts with an alive status of true.
+
+The health-check process will update that status based on HTTP responses.
+
+### Step 3: Implement Round-Robin Selection
+
+The load balancer needs to select the next healthy backend.
+
+We will use an atomic counter to safely distribute requests across concurrent handlers.
+
+Add this method to `balancer/main.go`:
+
+```go
+func (lb *LoadBalancer) Next() (*Backend, error) {
+	lb.mu.RLock()
+	defer lb.mu.RUnlock()
+
+	total := len(lb.backends)
+	if total == 0 {
+		return nil, errors.New("no backends configured")
+	}
+
+	start := atomic.AddUint64(&lb.next, 1) - 1
+
+	for i := 0; i < total; i++ {
+		index := int((start + uint64(i)) % uint64(total))
+
+		backend := lb.backends[index]
+
+		if backend.Alive.Load() {
+			return backend, nil
+		}
+	}
+
+	return nil, errors.New("no healthy backends available")
+}
+```
+
+The method starts from the next round-robin position and checks each backend until it finds a healthy one.
+
+If all backends are unhealthy, it returns an error.
+
+### Step 4: Forward Requests
+
+Now we need an HTTP handler that selects a backend and forwards the incoming request.
+
+Add this method:
+
+```go
+func (lb *LoadBalancer) ServeHTTP(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	backend, err := lb.Next()
+	if err != nil {
+		http.Error(
+			w,
+			"no healthy backend available",
+			http.StatusServiceUnavailable,
+		)
+		return
+	}
+
+	log.Printf(
+		"Forwarding %s %s to %s",
+		r.Method,
+		r.URL.Path,
+		backend.URL,
+	)
+
+	backend.Proxy.ServeHTTP(w, r)
+}
+```
+
+The handler does not manually copy headers or response bodies.
+
+`httputil.ReverseProxy` handles the forwarding process.
+
+### Step 5: Implement Health Checks
+
+The load balancer should periodically check whether each backend is healthy.
+
+We will send a GET request to the backend's `/health` endpoint.
+
+A backend is considered healthy only if the health-check request succeeds and returns HTTP 200.
+
+Add this method:
+
+```go
+func (lb *LoadBalancer) CheckHealth() {
+	lb.mu.RLock()
+	backends := append([]*Backend(nil), lb.backends...)
+	lb.mu.RUnlock()
+
+	for _, backend := range backends {
+		healthURL := backend.URL.ResolveReference(
+			&url.URL{Path: "/health"},
+		)
+
+		response, err := lb.client.Get(healthURL.String())
+
+		healthy := err == nil
+
+		if response != nil {
+			healthy = healthy &&
+				response.StatusCode == http.StatusOK
+
+			response.Body.Close()
+		}
+
+		backend.Alive.Store(healthy)
+
+		if healthy {
+			log.Printf("Backend healthy: %s", backend.URL)
+		} else {
+			log.Printf("Backend unhealthy: %s", backend.URL)
+		}
+	}
+}
+```
+
+The health-check client has a two-second timeout, so an unresponsive backend cannot block checks indefinitely.
+
+The method copies the backend slice while holding a read lock. It then releases the lock before performing network requests.
+
+This avoids holding the registry lock while waiting for slow health-check responses.
+
+### Step 6: Run Periodic Health Checks
+
+Health checks should run repeatedly instead of only once at startup.
+
+Add this method:
+
+```go
+func (lb *LoadBalancer) StartHealthChecks(
+	interval time.Duration,
+) {
+	ticker := time.NewTicker(interval)
+
+	go func() {
+		defer ticker.Stop()
+
+		lb.CheckHealth()
+
+		for range ticker.C {
+			lb.CheckHealth()
+		}
+	}()
+}
+```
+
+This performs an initial check and then checks every configured interval.
+
+For this small example, the goroutine runs for the lifetime of the process.
+
+A production implementation should accept a context so that the health-check goroutine can stop during graceful shutdown.
+
+### Step 7: Start the Load Balancer
+
+The final step is to configure the three backend addresses and start the HTTP server.
+
+Add the following main function to `balancer/main.go`:
+
+```go
+func main() {
+	addresses := []string{
+		"http://localhost:8081",
+		"http://localhost:8082",
+		"http://localhost:8083",
+	}
+
+	lb, err := NewLoadBalancer(addresses)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	lb.StartHealthChecks(5 * time.Second)
+
+	server := &http.Server{
+		Addr:              ":8080",
+		Handler:           lb,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	log.Println("Load balancer listening on :8080")
+
+	log.Fatal(server.ListenAndServe())
+}
+```
+
+The load balancer listens on port 8080 and forwards requests to the three backend servers.
+
+### Complete Load Balancer File
+
+Your `balancer/main.go` should contain the complete implementation below.
+
+File: `balancer/main.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"log"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type Backend struct {
+	URL   *url.URL
+	Proxy *httputil.ReverseProxy
+	Alive atomic.Bool
+}
+
+type LoadBalancer struct {
+	mu       sync.RWMutex
+	backends []*Backend
+	next     uint64
+	client   *http.Client
+}
+
+func NewLoadBalancer(
+	addresses []string,
+) (*LoadBalancer, error) {
+	lb := &LoadBalancer{
+		client: &http.Client{
+			Timeout: 2 * time.Second,
+		},
+	}
+
+	for _, address := range addresses {
+		target, err := url.Parse(address)
+		if err != nil {
+			return nil, err
+		}
+
+		backend := &Backend{
+			URL: target,
+			Proxy: httputil.NewSingleHostReverseProxy(
+				target,
+			),
+		}
+
+		backend.Alive.Store(true)
+
+		lb.backends = append(lb.backends, backend)
+	}
+
+	if len(lb.backends) == 0 {
+		return nil, errors.New("no backends configured")
+	}
+
+	return lb, nil
+}
+
+func (lb *LoadBalancer) Next() (*Backend, error) {
+	lb.mu.RLock()
+	defer lb.mu.RUnlock()
+
+	total := len(lb.backends)
+	if total == 0 {
+		return nil, errors.New("no backends configured")
+	}
+
+	start := atomic.AddUint64(&lb.next, 1) - 1
+
+	for i := 0; i < total; i++ {
+		index := int((start + uint64(i)) % uint64(total))
+
+		backend := lb.backends[index]
+
+		if backend.Alive.Load() {
+			return backend, nil
+		}
+	}
+
+	return nil, errors.New("no healthy backends available")
+}
+
+func (lb *LoadBalancer) ServeHTTP(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	backend, err := lb.Next()
+	if err != nil {
+		http.Error(
+			w,
+			"no healthy backend available",
+			http.StatusServiceUnavailable,
+		)
+		return
+	}
+
+	log.Printf(
+		"Forwarding %s %s to %s",
+		r.Method,
+		r.URL.Path,
+		backend.URL,
+	)
+
+	backend.Proxy.ServeHTTP(w, r)
+}
+
+func (lb *LoadBalancer) CheckHealth() {
+	lb.mu.RLock()
+	backends := append([]*Backend(nil), lb.backends...)
+	lb.mu.RUnlock()
+
+	for _, backend := range backends {
+		healthURL := backend.URL.ResolveReference(
+			&url.URL{Path: "/health"},
+		)
+
+		response, err := lb.client.Get(healthURL.String())
+
+		healthy := err == nil
+
+		if response != nil {
+			healthy = healthy &&
+				response.StatusCode == http.StatusOK
+
+			response.Body.Close()
+		}
+
+		backend.Alive.Store(healthy)
+
+		if healthy {
+			log.Printf("Backend healthy: %s", backend.URL)
+		} else {
+			log.Printf("Backend unhealthy: %s", backend.URL)
+		}
+	}
+}
+
+func (lb *LoadBalancer) StartHealthChecks(
+	interval time.Duration,
+) {
+	ticker := time.NewTicker(interval)
+
+	go func() {
+		defer ticker.Stop()
+
+		lb.CheckHealth()
+
+		for range ticker.C {
+			lb.CheckHealth()
+		}
+	}()
+}
+
+func main() {
+	addresses := []string{
+		"http://localhost:8081",
+		"http://localhost:8082",
+		"http://localhost:8083",
+	}
+
+	lb, err := NewLoadBalancer(addresses)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	lb.StartHealthChecks(5 * time.Second)
+
+	server := &http.Server{
+		Addr:              ":8080",
+		Handler:           lb,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	log.Println("Load balancer listening on :8080")
+
+	log.Fatal(server.ListenAndServe())
+}
+```
+
+Run the load balancer:
+
+```bash
+go run ./balancer
+```
+
+Expected output:
+
+```text
+Load balancer listening on :8080
+Backend healthy: http://localhost:8081
+Backend healthy: http://localhost:8082
+Backend healthy: http://localhost:8083
+```
+
+The health-check messages may appear in a different order.
+
+---
+
+## 13. Testing the Load Balancer
+
+All three backend servers and the load balancer should now be running.
+
+The load balancer is available at:
+
+```text
+http://localhost:8080
+```
+
+Send several requests:
+
+```bash
+for i in {1..9}; do
+    curl -s http://localhost:8080
+done
+```
+
+Expected output:
+
+```text
+Handled by backend-1
+Handled by backend-2
+Handled by backend-3
+Handled by backend-1
+Handled by backend-2
+Handled by backend-3
+Handled by backend-1
+Handled by backend-2
+Handled by backend-3
+```
+
+The exact starting backend can depend on the health-check and request timing, but healthy backends should be selected in round-robin order.
+
+### Test Health Checks
+
+Stop one backend using Ctrl+C.
+
+For example, stop the process running on port 8082.
+
+The load balancer should eventually report:
+
+```text
+Backend unhealthy: http://localhost:8082
+```
+
+After the next health check, send several requests:
+
+```bash
+for i in {1..6}; do
+    curl -s http://localhost:8080
+done
+```
+
+Expected output:
+
+```text
+Handled by backend-1
+Handled by backend-3
+Handled by backend-1
+Handled by backend-3
+Handled by backend-1
+Handled by backend-3
+```
+
+The unhealthy backend should no longer receive newly selected requests.
+
+### Test When All Backends Are Unhealthy
+
+Stop all three backend processes.
+
+Wait for the next health check and send a request:
+
+```bash
+curl -i http://localhost:8080
+```
+
+Expected response:
+
+```text
+HTTP/1.1 503 Service Unavailable
+
+no healthy backend available
+```
+
+The HTTP status may include additional headers depending on the server.
+
+### Test Recovery
+
+Start the stopped backend again.
+
+For example:
+
+```bash
+BACKEND_NAME=backend-2 PORT=8082 go run ./backend
+```
+
+After a successful health check, the load balancer should mark it healthy and include it in future selections.
+
+This demonstrates an important property of load balancing: backend availability can change while the load balancer continues running.
+
+---
+
+## 14. Improving the Reverse Proxy for Production
+
+The example is useful for learning, but it is not a complete production load balancer.
+
+Several important improvements are needed before using this design in a real system.
+
+### 1. Use a Context-Aware Health-Check Loop
+
+The example health-check goroutine runs until the process exits.
+
+A production implementation should use a context to stop background work during graceful shutdown.
+
+### 2. Avoid Marking Every Backend Healthy at Startup
+
+The constructor initially marks all backends as healthy.
+
+This is convenient for the example, but production traffic should be sent only after an initial successful readiness check.
+
+Initialize backends as unhealthy and allow the health-check process to activate them.
+
+### 3. Add Failure Thresholds
+
+A single failed health check may be caused by temporary network problems.
+
+Instead of immediately marking a backend unhealthy, use a configurable failure threshold.
+
+Similarly, require one or more successful checks before restoring a backend.
+
+### 4. Add Proxy Timeouts
+
+A backend may accept a connection but never return a response.
+
+Use suitable transport settings and request deadlines so that proxy requests do not wait indefinitely.
+
+The standard HTTP transport provides connection, TLS handshake, and response-header timeout settings.
+
+### 5. Handle Backend Failures During Requests
+
+A backend can fail immediately after passing a health check.
+
+The proxy should handle connection failures and return a controlled error to the client.
+
+Depending on the application, it may also retry a request against another backend.
+
+Be careful with retries: retrying a non-idempotent request can perform the same operation more than once.
+
+### 6. Add Graceful Shutdown
+
+The load balancer should stop accepting new connections, allow active requests to finish, and stop health-check goroutines.
+
+Use `http.Server.Shutdown` with a bounded context.
+
+### 7. Add Observability
+
+Useful metrics include:
+
+- Requests received.
+- Requests per backend.
+- Backend response latency.
+- Backend connection failures.
+- Health-check failures.
+- Healthy backend count.
+- Requests rejected because no backend is available.
+
+Logs and metrics help identify overloaded instances and failed health checks.
+
+### 8. Use Dynamic Backend Discovery
+
+The example uses a fixed backend list.
+
+A larger application can use service discovery to update the backend list automatically when instances are added or removed.
+
+### 9. Protect the Load Balancer
+
+A production load balancer should use appropriate network restrictions, TLS, access controls, and request limits.
+
+It should not expose internal backend addresses or administrative endpoints unnecessarily.
+
+---
+
+## 15. Common Mistakes
+
+### 1. Sending Traffic to Unhealthy Backends
+
+A backend can stop working while its address remains configured.
+
+Use active or passive health checks and remove unhealthy instances from selection.
+
+### 2. Assuming Round Robin Always Distributes Work Evenly
+
+Round robin distributes requests in sequence, not based on the amount of work each request requires.
+
+For workloads with different request durations or backend capacities, consider weighted or least-connections strategies.
+
+### 3. Forgetting Concurrency Safety
+
+A load balancer may process many requests at the same time.
+
+Shared counters, backend lists, and health state must be protected using mutexes or atomic operations.
+
+### 4. Using Aggressive Health Checks
+
+Very frequent health checks can generate unnecessary traffic and may overload an already struggling service.
+
+Choose reasonable intervals, timeouts, and failure thresholds.
+
+### 5. Ignoring Backend Timeouts
+
+A backend may accept a request but never complete it.
+
+Configure timeouts and cancellation behavior so that clients and proxy workers do not wait indefinitely.
+
+### 6. Retrying Every Failed Request
+
+Automatically retrying every HTTP request can create duplicate operations.
+
+A failed POST request may have already created a payment or order before the connection failed.
+
+Retry only when the operation is safe to repeat or when the application uses idempotency protection.
+
+### 7. Relying on Sticky Sessions to Store Important State
+
+Sticky sessions can break when an instance becomes unavailable or when the client moves to another backend.
+
+Use shared session storage when multiple instances need access to the same session data.
+
+### 8. Forgetting the Load Balancer Can Fail Too
+
+A single load-balancer process can become a single point of failure.
+
+Production infrastructure should provide redundant load-balancer instances and an appropriate failover mechanism.
+
+### 9. Using Static Backend Addresses Forever
+
+A static list becomes difficult to maintain when instances scale or move.
+
+Use service discovery or dynamic configuration when backend membership changes frequently.
+
+### 10. Ignoring Unequal Backend Capacity
+
+Sending the same number of requests to every backend may overload smaller instances.
+
+Use weights or another capacity-aware selection strategy when server resources differ.
+
+---
+
+## 16. Practice Exercises
+
+### Exercise 1: Add Weighted Round Robin
+
+Extend the reverse proxy so each backend has a weight.
+
+Requirements:
+
+- Assign a weight to each backend.
+- Higher-weight backends should receive more requests.
+- Unhealthy backends must be excluded.
+- Reject configurations where every backend has a zero or negative weight.
+
+### Exercise 2: Add Failure Thresholds
+
+Improve the health-check system.
+
+Requirements:
+
+- Mark a backend unhealthy after three consecutive failed checks.
+- Mark it healthy after two consecutive successful checks.
+- Keep health-check operations safe under concurrent requests.
+- Do not change backend state based on only one temporary failure.
+
+### Exercise 3: Add Graceful Shutdown
+
+Update the load balancer to shut down safely.
+
+Requirements:
+
+- Listen for SIGINT and SIGTERM.
+- Stop the health-check loop.
+- Stop accepting new HTTP requests.
+- Allow active requests to finish within a timeout.
+- Log a message after shutdown completes.
+
+### Solutions
+
+#### Solution 1: Add Weighted Round Robin
+
+A simple weighted scheduler can expand each backend into multiple selection slots.
+
+For example, weights of three, two, and one produce this sequence:
+
+```text
+backend-a
+backend-a
+backend-a
+backend-b
+backend-b
+backend-c
+```
+
+In production, avoid repeatedly rebuilding the expanded list when backend configuration changes. A weighted round-robin scheduler can instead track current selection state.
+
+The health-check filter must be applied before choosing a backend so that an unhealthy backend receives no traffic.
+
+#### Solution 2: Add Failure Thresholds
+
+Add health-check state to the backend:
+
+```go
+type BackendHealth struct {
+	Failures  int
+	Successes int
+	Alive     bool
+}
+```
+
+Update the state after each check:
+
+```go
+func updateHealth(
+	state *BackendHealth,
+	checkSucceeded bool,
+) {
+	if checkSucceeded {
+		state.Failures = 0
+		state.Successes++
+
+		if state.Successes >= 2 {
+			state.Alive = true
+		}
+
+		return
+	}
+
+	state.Successes = 0
+	state.Failures++
+
+	if state.Failures >= 3 {
+		state.Alive = false
+	}
+}
+```
+
+This logic assumes the caller protects the state with a mutex.
+
+The backend becomes unhealthy after three consecutive failures and healthy after two consecutive successes.
+
+#### Solution 3: Add Graceful Shutdown
+
+Use `signal.NotifyContext` and `http.Server.Shutdown`.
+
+A simplified shutdown structure looks like this:
+
+```go
+signalContext, stop := signal.NotifyContext(
+	context.Background(),
+	os.Interrupt,
+	syscall.SIGTERM,
+)
+defer stop()
+
+go func() {
+	<-signalContext.Done()
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		10*time.Second,
+	)
+	defer cancel()
+
+	if err := server.Shutdown(ctx); err != nil {
+		log.Println("Shutdown error:", err)
+	}
+}()
+```
+
+The complete implementation should also give the health-check goroutine a cancellation context and wait for it to exit before terminating.
+
+---
+
+## Summary
+
+- Load balancing distributes incoming requests across multiple backend servers.
+- It improves scalability, availability, performance, and resource utilization.
+- Layer 4 load balancing works with transport-level information such as IP addresses and ports.
+- Layer 7 load balancing understands application-level information such as HTTP paths, methods, and headers.
+- Client-side load balancing lets the client discover and select a backend.
+- Server-side load balancing uses a separate proxy or load balancer to select a backend.
+- Round robin selects backends in sequence.
+- Weighted round robin distributes requests according to backend weights.
+- Least-connections prefers the backend with fewer active connections.
+- Random selection chooses an available backend randomly.
+- Consistent hashing helps keep related keys assigned to the same backend when the backend set changes.
+- Health checks prevent traffic from being sent to unavailable instances.
+- Sticky sessions provide session affinity, but shared session storage often makes distributed applications easier to scale.
+- Go's `net/http/httputil.ReverseProxy` provides a standard-library foundation for HTTP reverse proxies.
+- A production load balancer also needs timeouts, graceful shutdown, failure handling, observability, security, and redundant infrastructure.

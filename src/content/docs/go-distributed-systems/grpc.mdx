@@ -1,38 +1,2310 @@
 ---
 title: "gRPC"
-description: "Learn about grpc in Go."
 order: 3
 section: "Go - Distributed Systems"
-slug: "grpc"
+description: "Learn how to build high-performance distributed services with Go and gRPC using Protocol Buffers, streaming, deadlines, interceptors, and status codes."
 ---
 
-gRPC is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are building a banking application with several independent services. The Account Service manages accounts, the Payment Service processes transactions, and the Notification Service sends transaction updates.
 
-## Overview
+These services need to communicate reliably and efficiently. HTTP with JSON can handle this communication, but you may want stronger data contracts, generated client code, efficient serialization, and support for streaming.
 
-gRPC fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+This is where gRPC becomes useful.
 
-## Key Concepts
+gRPC is a modern Remote Procedure Call framework that allows applications to call methods on remote services. Instead of manually writing HTTP requests and JSON structures, you define your service contract in a `.proto` file and generate the Go server and client code automatically.
 
-- Understand the core idea behind grpc.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+In this lesson, you will learn how gRPC works, how Protocol Buffers define service contracts, how to generate Go code, and how to build a complete gRPC server and client.
 
-## Example
+---
+
+## 1. What Is gRPC?
+
+gRPC is an open-source Remote Procedure Call framework originally developed by Google.
+
+It allows applications running in different processes or machines to communicate through remote method calls.
+
+A client calls a method exposed by a remote server. The framework handles serialization, network communication, and response handling.
+
+For example, a client can call:
+
+```go
+response, err := client.GetUser(
+	ctx,
+	&pb.GetUserRequest{
+		Id: 101,
+	},
+)
+```
+
+Although this looks like a normal Go method call, the method executes on a remote gRPC server.
+
+### 1.1 How gRPC Works
+
+gRPC commonly uses three important technologies:
+
+- Protocol Buffers: Defines service contracts and message structures.
+- HTTP/2: Provides the underlying transport.
+- Generated code: Creates strongly typed client and server interfaces.
+
+The communication flow looks like this:
+
+```text
+Go Client
+|
+|
+Generated Client
+|
+v
+Protocol Buffers
+Encoding
+|
+v
+HTTP/2
+|
+v
+gRPC Server
+|
+v
+Generated Handler
+|
+v
+Application Logic
+|
+v
+Protocol Buffers
+Response
+|
+v
+HTTP/2
+|
+v
+Go Client
+```
+
+The client and server do not need to manually implement serialization or HTTP request handling.
+
+Generated code provides the communication interfaces.
+
+### 1.2 Why Use gRPC?
+
+gRPC provides several useful capabilities:
+
+- Strongly typed service contracts.
+- Efficient binary serialization.
+- Automatic client and server code generation.
+- Unary and streaming communication.
+- Deadline propagation.
+- Cancellation support.
+- Interceptors for middleware-like behavior.
+- Standardized error status codes.
+- Support for multiple programming languages.
+
+These features make gRPC particularly useful for internal service-to-service communication.
+
+### 1.3 Where Is gRPC Used?
+
+Common use cases include:
+
+- Microservices communication.
+- Internal backend APIs.
+- Real-time data streaming.
+- Distributed processing.
+- Communication between different programming languages.
+- High-throughput service communication.
+
+For example, a Go Order Service can communicate with a Java Payment Service using the same Protocol Buffers contract.
+
+---
+
+## 2. Protocol Buffers
+
+Protocol Buffers, commonly called Protobuf, is a language-neutral serialization format developed by Google.
+
+It allows you to define structured data independently of a programming language.
+
+Instead of manually defining separate request and response structures in every service, you define them once in a `.proto` file.
+
+Go code can then be generated from that definition.
+
+### 2.1 What Is a .proto File?
+
+A `.proto` file describes:
+
+- Message structures.
+- Field names.
+- Field numbers.
+- Data types.
+- Service definitions.
+- RPC methods.
+
+Example:
+
+File: `proto/user.proto`
+
+```protobuf
+syntax = "proto3";
+
+package user;
+
+option go_package = "grpc-demo/proto";
+
+message User {
+	int32 id = 1;
+	string name = 2;
+	string email = 3;
+}
+
+message GetUserRequest {
+	int32 id = 1;
+}
+
+message GetUserResponse {
+	User user = 1;
+}
+
+service UserService {
+	rpc GetUser(GetUserRequest)
+		returns (GetUserResponse);
+}
+```
+
+This file defines a User message, request message, response message, and UserService.
+
+The service contains a GetUser method.
+
+### 2.2 Understanding the Syntax
+
+The first line specifies the Protocol Buffers version:
+
+```protobuf
+syntax = "proto3";
+```
+
+`proto3` is the modern Protocol Buffers syntax commonly used with gRPC.
+
+The package identifies the logical namespace:
+
+```protobuf
+package user;
+```
+
+The Go package option defines where generated Go code belongs.
+
+```protobuf
+option go_package = "grpc-demo/proto";
+```
+
+This import path must match your Go module and generated package location.
+
+### 2.3 Message Fields
+
+Consider:
+
+```protobuf
+message User {
+	int32 id = 1;
+	string name = 2;
+	string email = 3;
+}
+```
+
+Each field has three important parts:
+
+```text
+Data Type Field Name Field Number
+int32 id 1
+string name 2
+string email 3
+```
+
+Field numbers identify fields in the serialized binary representation.
+
+They are not ordinary array indexes.
+
+They must be unique within a message and should remain stable after a field is introduced.
+
+### 2.4 Common Protobuf Data Types
+
+| Protobuf type | Meaning |
+|---|---|
+| `string` | Text |
+| `bool` | Boolean |
+| `int32` | 32-bit integer |
+| `int64` | 64-bit integer |
+| `uint32` | Unsigned 32-bit integer |
+| `uint64` | Unsigned 64-bit integer |
+| `float` | 32-bit floating-point |
+| `double` | 64-bit floating-point |
+| `bytes` | Binary data |
+
+Protobuf also supports nested messages, enums, repeated fields, maps, and other advanced types.
+
+### 2.5 Repeated Fields
+
+Use `repeated` when a field contains multiple values.
+
+```protobuf
+message User {
+	int32 id = 1;
+	string name = 2;
+	repeated string skills = 3;
+}
+```
+
+The skills field represents a collection of strings.
+
+The generated Go field uses a slice.
+
+### 2.6 Nested Messages
+
+Messages can contain other messages.
+
+```protobuf
+message Address {
+	string city = 1;
+	string country = 2;
+}
+
+message User {
+	int32 id = 1;
+	string name = 2;
+	Address address = 3;
+}
+```
+
+This helps organize related data into reusable structures.
+
+### 2.7 Field Number Rules
+
+Field numbers are part of your serialized data contract.
+
+Follow these rules:
+
+- Never reuse a field number that was previously assigned.
+- Avoid changing field numbers after deployment.
+- Reserve removed field numbers when appropriate.
+- Use field numbers from 1 through 15 for frequently used fields when possible.
+- Never use the reserved range 19000 through 19999.
+
+When removing a field, you can reserve its number and name:
+
+```protobuf
+message User {
+	reserved 2;
+	reserved "old_name";
+
+	int32 id = 1;
+	string email = 3;
+}
+```
+
+This helps prevent accidental compatibility problems.
+
+---
+
+## 3. Installing gRPC and Protocol Buffers
+
+Unlike `net/rpc`, gRPC is not included in Go's standard library.
+
+You must install external Go packages and the Protocol Buffers compiler.
+
+### 3.1 External Go Packages
+
+The main packages are:
+
+| Package | Purpose |
+|---|---|
+| `google.golang.org/grpc` | gRPC client and server |
+| `google.golang.org/protobuf` | Protocol Buffers runtime and generated messages |
+
+Install them inside your Go project:
+
+```bash
+go get google.golang.org/grpc
+go get google.golang.org/protobuf
+```
+
+These are external dependencies.
+
+Go manages their versions through `go.mod` and `go.sum`.
+
+### 3.2 Install protoc
+
+`protoc` is the Protocol Buffers compiler.
+
+It reads `.proto` files and generates language-specific source code.
+
+On Ubuntu, you can install the compiler using:
+
+```bash
+sudo apt update
+sudo apt install protobuf-compiler
+```
+
+Verify the installation:
+
+```bash
+protoc --version
+```
+
+Expected output:
+
+```text
+libprotoc 3.x.x
+```
+
+The exact version depends on the Ubuntu package repository.
+
+### 3.3 Install Go Code Generation Plugins
+
+The compiler needs plugins to generate Go code.
+
+Install the Go message generator:
+
+```bash
+go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+```
+
+Install the gRPC generator:
+
+```bash
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@latest
+```
+
+These commands install executable tools.
+
+They are different from the runtime packages installed using `go get`.
+
+### 3.4 Configure PATH
+
+Go normally installs executable tools inside the Go binary directory.
+
+Add that directory to your PATH:
+
+```bash
+export PATH="$PATH:$(go env GOPATH)/bin"
+```
+
+To make the configuration permanent on Ubuntu with Bash:
+
+```bash
+echo 'export PATH="$PATH:$(go env GOPATH)/bin"' >> ~/.bashrc
+
+source ~/.bashrc
+```
+
+Verify both generators:
+
+```bash
+protoc-gen-go --version
+protoc-gen-go-grpc --version
+```
+
+If both commands return version information, the generators are available.
+
+---
+
+## 4. Generating Go Code
+
+One of the most important gRPC concepts is code generation.
+
+You write the service contract in a `.proto` file, and the compiler generates Go structures and service interfaces.
+
+You do not manually write these generated interfaces.
+
+### 4.1 Project Structure
+
+Create a new project:
+
+```text
+grpc-demo/
+|
+|-- go.mod
+|
+|-- proto/
+| |
+| |-- user.proto
+|
+|-- server/
+| |
+| |-- main.go
+|
+|-- client/
+|
+|-- main.go
+```
+
+Initialize the project:
+
+```bash
+mkdir grpc-demo
+cd grpc-demo
+
+go mod init grpc-demo
+
+mkdir proto server client
+```
+
+Install the external packages:
+
+```bash
+go get google.golang.org/grpc
+go get google.golang.org/protobuf
+```
+
+### 4.2 Write the Protocol Definition
+
+File: `proto/user.proto`
+
+```protobuf
+syntax = "proto3";
+
+package user;
+
+option go_package = "grpc-demo/proto";
+
+message User {
+	int32 id = 1;
+	string name = 2;
+	string email = 3;
+}
+
+message GetUserRequest {
+	int32 id = 1;
+}
+
+message GetUserResponse {
+	User user = 1;
+}
+
+service UserService {
+	rpc GetUser(GetUserRequest)
+		returns (GetUserResponse);
+}
+```
+
+### 4.3 Generate Go Files
+
+Run this command from the project root:
+
+```bash
+protoc \
+	--go_out=. \
+	--go_opt=paths=source_relative \
+	--go-grpc_out=. \
+	--go-grpc_opt=paths=source_relative \
+	proto/user.proto
+```
+
+The compiler generates two files:
+
+```text
+proto/
+|
+|-- user.proto
+|-- user.pb.go
+|-- user_grpc.pb.go
+```
+
+These files contain generated Go code.
+
+`user.pb.go` contains message structures and serialization support.
+
+`user_grpc.pb.go` contains client and server interfaces for the service.
+
+### 4.4 Understanding the Generated Code
+
+The generated message file provides Go structures corresponding to your Protobuf messages.
+
+Conceptually, the User message becomes:
+
+```go
+type User struct {
+	Id int32
+	Name string
+	Email string
+}
+```
+
+The actual generated structure contains additional internal fields and methods required by the Protobuf runtime.
+
+The gRPC generated file provides a client interface similar to:
+
+```go
+type UserServiceClient interface {
+	GetUser(
+		ctx context.Context,
+		in *GetUserRequest,
+		opts ...grpc.CallOption,
+	) (*GetUserResponse, error)
+}
+```
+
+It also provides a server interface that your application must implement.
+
+The generated files should generally not be edited manually.
+
+When the `.proto` definition changes, regenerate the files.
+
+### 4.5 Generated Code Is Part of Your Project
+
+Generated Go files are normally committed to version control alongside the source code.
+
+This allows other developers and deployment systems to build your application without manually generating the files every time.
+
+However, the compiler and plugins are still needed whenever you change the `.proto` definitions.
+
+---
+
+## 5. Implementing a gRPC Server
+
+Now implement the UserService defined in your `.proto` file.
+
+The server must satisfy the generated UserService server interface.
+
+### 5.1 Server Code
+
+File: `server/main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+	"context"
+	"log"
+	"net"
+
+	"google.golang.org/grpc"
+
+	pb "grpc-demo/proto"
+)
+
+type UserServer struct {
+	pb.UnimplementedUserServiceServer
+}
+
+func (s *UserServer) GetUser(
+	ctx context.Context,
+	req *pb.GetUserRequest,
+) (*pb.GetUserResponse, error) {
+
+	users := map[int32]*pb.User{
+		101: {
+			Id: 101,
+			Name: "Siam",
+			Email: "siam@example.com",
+		},
+		102: {
+			Id: 102,
+			Name: "Rahim",
+			Email: "rahim@example.com",
+		},
+	}
+
+	user, exists := users[req.GetId()]
+
+	if !exists {
+		return nil, status.Error(
+			codes.NotFound,
+			"user not found",
+		)
+	}
+
+	return &pb.GetUserResponse{
+		User: user,
+	}, nil
+}
 
 func main() {
-	fmt.Println("Hello from gRPC")
+	listener, err := net.Listen(
+		"tcp",
+		":50051",
+	)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	grpcServer := grpc.NewServer()
+
+	pb.RegisterUserServiceServer(
+		grpcServer,
+		&UserServer{},
+	)
+
+	log.Println(
+		"gRPC server running on :50051",
+	)
+
+	if err := grpcServer.Serve(listener); err != nil {
+		log.Fatal(err)
+	}
 }
 ```
 
-## Next Steps
+Add the missing status imports:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying grpc to a small project.
+```go
+import (
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+```
+
+These packages are part of the external `google.golang.org/grpc` module.
+
+### 5.2 Understanding the Server
+
+The UserServer implements the generated service interface.
+
+```go
+type UserServer struct {
+	pb.UnimplementedUserServiceServer
+}
+```
+
+Embedding `UnimplementedUserServiceServer` provides forward-compatible default implementations for service methods.
+
+It is the recommended approach for most generated gRPC server interfaces.
+
+### 5.3 Implementing GetUser
+
+The method signature is determined by the `.proto` definition.
+
+```go
+func (s *UserServer) GetUser(
+	ctx context.Context,
+	req *pb.GetUserRequest,
+) (*pb.GetUserResponse, error)
+```
+
+Notice that gRPC server methods receive a context.
+
+This context carries cancellation and deadline information.
+
+The method retrieves the requested user and returns a response.
+
+If the user does not exist, it returns a structured gRPC status error.
+
+### 5.4 Creating the gRPC Server
+
+```go
+grpcServer := grpc.NewServer()
+```
+
+This creates a new gRPC server.
+
+Register the service:
+
+```go
+pb.RegisterUserServiceServer(
+	grpcServer,
+	&UserServer{},
+)
+```
+
+The generated registration function connects your implementation to the gRPC server.
+
+Finally, start serving requests:
+
+```go
+grpcServer.Serve(listener)
+```
+
+The server listens for incoming gRPC connections.
+
+---
+
+## 6. Implementing a gRPC Client
+
+The client uses generated code to communicate with the server.
+
+You do not manually construct HTTP/2 requests or serialize Protobuf messages.
+
+The generated client handles those responsibilities.
+
+### 6.1 Client Code
+
+File: `client/main.go`
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	pb "grpc-demo/proto"
+)
+
+func main() {
+	conn, err := grpc.NewClient(
+		"localhost:50051",
+		grpc.WithTransportCredentials(
+			insecure.NewCredentials(),
+		),
+	)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	defer conn.Close()
+
+	client := pb.NewUserServiceClient(conn)
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		3*time.Second,
+	)
+
+	defer cancel()
+
+	response, err := client.GetUser(
+		ctx,
+		&pb.GetUserRequest{
+			Id: 101,
+		},
+	)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	user := response.GetUser()
+
+	fmt.Println("ID:", user.GetId())
+	fmt.Println("Name:", user.GetName())
+	fmt.Println("Email:", user.GetEmail())
+}
+```
+
+### 6.2 Understanding grpc.NewClient
+
+The client creates a gRPC connection:
+
+```go
+conn, err := grpc.NewClient(
+	"localhost:50051",
+	grpc.WithTransportCredentials(
+		insecure.NewCredentials(),
+	),
+)
+```
+
+`grpc.NewClient` creates a client connection.
+
+It does not necessarily establish the network connection immediately.
+
+Connection establishment and reconnection are managed as RPC operations require them.
+
+The `insecure.NewCredentials` option disables transport security.
+
+This is suitable only for a local development example.
+
+Production services should use TLS or another appropriate secure transport configuration.
+
+### 6.3 Creating the Generated Client
+
+```go
+client := pb.NewUserServiceClient(conn)
+```
+
+The generated constructor returns an implementation of the UserService client interface.
+
+You can now call remote methods as if they were ordinary Go methods.
+
+### 6.4 Calling GetUser
+
+```go
+response, err := client.GetUser(
+	ctx,
+	&pb.GetUserRequest{
+		Id: 101,
+	},
+)
+```
+
+The request contains the user ID.
+
+The generated client serializes the request and sends it to the remote server.
+
+The server executes GetUser and returns a response.
+
+### 6.5 Run the Complete Application
+
+Generate the code if you have not already done so:
+
+```bash
+protoc \
+	--go_out=. \
+	--go_opt=paths=source_relative \
+	--go-grpc_out=. \
+	--go-grpc_opt=paths=source_relative \
+	proto/user.proto
+```
+
+Run the server:
+
+```bash
+go run ./server
+```
+
+Expected server output:
+
+```text
+gRPC server running on :50051
+```
+
+Open another terminal and run the client:
+
+```bash
+go run ./client
+```
+
+Expected client output:
+
+```text
+ID: 101
+Name: Siam
+Email: siam@example.com
+```
+
+You now have two independent Go applications communicating through gRPC.
+
+### 6.6 Test a Missing User
+
+Change the client request:
+
+```go
+Id: 999,
+```
+
+Run the client again.
+
+Expected error:
+
+```text
+rpc error: code = NotFound desc = user not found
+```
+
+This demonstrates how gRPC communicates structured application errors.
+
+---
+
+## 7. Four Types of gRPC Communication
+
+One of gRPC's most important advantages is its support for different communication patterns.
+
+There are four main RPC types:
+
+1. Unary RPC.
+2. Server-streaming RPC.
+3. Client-streaming RPC.
+4. Bidirectional-streaming RPC.
+
+Each type solves a different communication problem.
+
+### 7.1 Unary RPC
+
+Unary RPC is the simplest communication pattern.
+
+One request produces one response.
+
+```protobuf
+rpc GetUser(GetUserRequest)
+	returns (GetUserResponse);
+```
+
+Communication:
+
+```text
+Client
+|
+| One Request
+v
+Server
+|
+| One Response
+v
+Client
+```
+
+Common use cases:
+
+- Getting a user profile.
+- Retrieving product information.
+- Checking account balances.
+- Creating an order.
+- Validating an operation.
+
+The complete UserService example uses unary RPC.
+
+### 7.2 Server-Streaming RPC
+
+Server-streaming RPC allows the client to send one request and receive multiple responses.
+
+The server sends a sequence of messages through the same RPC.
+
+Example:
+
+```protobuf
+rpc ListUsers(GetUsersRequest)
+	returns (stream User);
+```
+
+Communication:
+
+```text
+Client
+|
+| One Request
+v
+Server
+|
+| User 1
+v
+Client
+|
+| User 2
+v
+Client
+|
+| User 3
+v
+Client
+```
+
+Common use cases:
+
+- Live stock updates.
+- Notifications.
+- Large result sets.
+- Monitoring information.
+- Real-time event feeds.
+
+The client reads messages until the stream finishes or returns an error.
+
+#### Server-Streaming Definition
+
+Add this to a service:
+
+```protobuf
+message GetUsersRequest {}
+
+service UserService {
+	rpc ListUsers(GetUsersRequest)
+		returns (stream User);
+}
+```
+
+Regenerate the Go code after modifying the `.proto` file.
+
+#### Server-Streaming Implementation
+
+Add this method to the server:
+
+```go
+func (s *UserServer) ListUsers(
+	req *pb.GetUsersRequest,
+	stream grpc.ServerStreamingServer[pb.User],
+) error {
+
+	users := []*pb.User{
+		{
+			Id: 101,
+			Name: "Siam",
+			Email: "siam@example.com",
+		},
+		{
+			Id: 102,
+			Name: "Rahim",
+			Email: "rahim@example.com",
+		},
+		{
+			Id: 103,
+			Name: "Karim",
+			Email: "karim@example.com",
+		},
+	}
+
+	for _, user := range users {
+		if err := stream.Send(user); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+```
+
+The server sends each user separately.
+
+If the client disconnects or the stream fails, `Send` can return an error.
+
+#### Server-Streaming Client
+
+```go
+stream, err := client.ListUsers(
+	ctx,
+	&pb.GetUsersRequest{},
+)
+
+if err != nil {
+	log.Fatal(err)
+}
+
+for {
+	user, err := stream.Recv()
+
+	if err == io.EOF {
+		break
+	}
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println(user.GetName())
+}
+```
+
+The client keeps reading until the server finishes sending messages.
+
+Import `io` for the EOF check.
+
+### 7.3 Client-Streaming RPC
+
+Client-streaming RPC allows the client to send multiple messages and receive one final response.
+
+Example:
+
+```protobuf
+rpc UploadUsers(stream User)
+	returns (UploadUsersResponse);
+```
+
+Communication:
+
+```text
+Client
+|
+| User 1
+v
+Server
+|
+| User 2
+v
+Server
+|
+| User 3
+v
+Server
+|
+| Final Response
+v
+Client
+```
+
+Common use cases:
+
+- Uploading files in chunks.
+- Sending batches of measurements.
+- Uploading multiple records.
+- Collecting telemetry.
+
+#### Client-Streaming Definition
+
+```protobuf
+message UploadUsersResponse {
+	int32 count = 1;
+}
+
+service UserService {
+	rpc UploadUsers(stream User)
+		returns (UploadUsersResponse);
+}
+```
+
+#### Client-Streaming Server
+
+```go
+func (s *UserServer) UploadUsers(
+	stream grpc.ClientStreamingServer[
+		pb.User,
+		pb.UploadUsersResponse,
+	],
+) error {
+
+	count := int32(0)
+
+	for {
+		user, err := stream.Recv()
+
+		if err == io.EOF {
+			return stream.SendAndClose(
+				&pb.UploadUsersResponse{
+					Count: count,
+				},
+			)
+		}
+
+		if err != nil {
+			return err
+		}
+
+		log.Println(
+			"Received:",
+			user.GetName(),
+		)
+
+		count++
+	}
+}
+```
+
+The server continuously receives messages.
+
+When the client finishes sending, `Recv` returns `io.EOF`.
+
+The server then sends one final response using `SendAndClose`.
+
+#### Client-Streaming Client
+
+```go
+stream, err := client.UploadUsers(ctx)
+
+if err != nil {
+	log.Fatal(err)
+}
+
+users := []*pb.User{
+	{
+		Id: 101,
+		Name: "Siam",
+	},
+	{
+		Id: 102,
+		Name: "Rahim",
+	},
+	{
+		Id: 103,
+		Name: "Karim",
+	},
+}
+
+for _, user := range users {
+	if err := stream.Send(user); err != nil {
+		log.Fatal(err)
+	}
+}
+
+response, err := stream.CloseAndRecv()
+
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println(
+	"Uploaded:",
+	response.GetCount(),
+)
+```
+
+Expected output:
+
+```text
+Uploaded: 3
+```
+
+### 7.4 Bidirectional-Streaming RPC
+
+Bidirectional streaming allows both the client and server to send multiple messages independently over the same RPC.
+
+Example:
+
+```protobuf
+rpc Chat(stream ChatMessage)
+	returns (stream ChatMessage);
+```
+
+Communication:
+
+```text
+Client Server
+| |
+|------ Message 1 ------->|
+|<----- Response 1 -------|
+|------ Message 2 ------->|
+|<----- Response 2 -------|
+|------ Message 3 ------->|
+|<----- Response 3 -------|
+| |
+```
+
+Both sides can send and receive messages.
+
+Common use cases:
+
+- Chat applications.
+- Collaborative editing.
+- Real-time multiplayer systems.
+- Live monitoring.
+- Interactive data processing.
+
+#### Bidirectional-Streaming Definition
+
+```protobuf
+message ChatMessage {
+	string sender = 1;
+	string text = 2;
+}
+
+service ChatService {
+	rpc Chat(stream ChatMessage)
+		returns (stream ChatMessage);
+}
+```
+
+#### Bidirectional-Streaming Server
+
+```go
+func (s *ChatServer) Chat(
+	stream grpc.BidiStreamingServer[
+		pb.ChatMessage,
+		pb.ChatMessage,
+	],
+) error {
+
+	for {
+		message, err := stream.Recv()
+
+		if err == io.EOF {
+			return nil
+		}
+
+		if err != nil {
+			return err
+		}
+
+		response := &pb.ChatMessage{
+			Sender: "Server",
+			Text: "Received: " + message.GetText(),
+		}
+
+		if err := stream.Send(response); err != nil {
+			return err
+		}
+	}
+}
+```
+
+The server receives a message and sends a response.
+
+In a real chat application, you may separate receiving and sending into different goroutines to support independent communication.
+
+#### Bidirectional-Streaming Client
+
+```go
+stream, err := client.Chat(ctx)
+
+if err != nil {
+	log.Fatal(err)
+}
+
+err = stream.Send(
+	&pb.ChatMessage{
+		Sender: "Siam",
+		Text: "Hello server",
+	},
+)
+
+if err != nil {
+	log.Fatal(err)
+}
+
+response, err := stream.Recv()
+
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println(response.GetText())
+
+if err := stream.CloseSend(); err != nil {
+	log.Fatal(err)
+}
+```
+
+Expected output:
+
+```text
+Received: Hello server
+```
+
+This simple client sends a message, receives a response, and closes its sending side.
+
+### 7.5 Comparing the Four Types
+
+| Type | Client sends | Server sends |
+|---|---|---|
+| Unary | One message | One message |
+| Server streaming | One message | Multiple messages |
+| Client streaming | Multiple messages | One message |
+| Bidirectional | Multiple messages | Multiple messages |
+
+Choose the communication pattern according to the data flow.
+
+Do not use streaming when a simple unary request is sufficient.
+
+---
+
+## 8. Deadlines and Cancellation
+
+Distributed systems must not allow requests to wait indefinitely.
+
+A server might become slow, a network connection might fail, or a dependency might stop responding.
+
+gRPC uses Go's `context.Context` to support deadlines and cancellation.
+
+### 8.1 What Is a Deadline?
+
+A deadline specifies the maximum time allowed for an RPC operation.
+
+For example, a client may allow three seconds for a user lookup.
+
+```go
+ctx, cancel := context.WithTimeout(
+	context.Background(),
+	3*time.Second,
+)
+
+defer cancel()
+```
+
+Pass the context to the RPC call:
+
+```go
+response, err := client.GetUser(
+	ctx,
+	&pb.GetUserRequest{
+		Id: 101,
+	},
+)
+```
+
+If the operation does not complete before the deadline, the client receives a deadline-exceeded error.
+
+### 8.2 Why Deadlines Matter
+
+Imagine this request chain:
+
+```text
+API Gateway
+|
+v
+Order Service
+|
+v
+Payment Service
+|
+v
+Bank Service
+```
+
+If every service waits indefinitely, one slow dependency can consume resources throughout the system.
+
+Deadlines limit how long operations can continue.
+
+A downstream service should receive only the remaining time budget of the original request.
+
+gRPC propagates deadlines through supported RPC calls when the server passes its incoming context to downstream operations.
+
+### 8.3 Checking Deadline Errors
+
+Use gRPC status codes:
+
+```go
+if err != nil {
+	if status.Code(err) == codes.DeadlineExceeded {
+		log.Println("Request timed out")
+		return
+	}
+
+	log.Println("RPC error:", err)
+}
+```
+
+Import:
+
+```go
+import (
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+```
+
+### 8.4 Cancellation
+
+A context can also be canceled manually.
+
+```go
+ctx, cancel := context.WithCancel(
+	context.Background(),
+)
+
+cancel()
+```
+
+The cancellation signal is propagated to the RPC operation.
+
+On the server, check:
+
+```go
+if err := ctx.Err(); err != nil {
+	return nil, err
+}
+```
+
+Long-running server operations should periodically check their context so they can stop unnecessary work.
+
+### 8.5 Deadline vs Timeout
+
+A timeout describes a duration.
+
+A deadline represents a specific time by which an operation must finish.
+
+Go's `context.WithTimeout` creates a context with a deadline automatically.
+
+Use deadlines consistently across service boundaries to avoid unnecessary resource consumption.
+
+---
+
+## 9. Interceptors
+
+Interceptors are middleware-like functions that execute around gRPC calls.
+
+They allow you to implement cross-cutting functionality without repeating the same code in every service method.
+
+Common use cases include:
+
+- Logging.
+- Authentication.
+- Authorization.
+- Metrics.
+- Tracing.
+- Request validation.
+- Error reporting.
+
+There are two main interceptor types:
+
+- Unary interceptors.
+- Stream interceptors.
+
+### 9.1 Unary Server Interceptor
+
+A unary interceptor runs around a single-request, single-response RPC.
+
+Its function signature is:
+
+```go
+func(
+	ctx context.Context,
+	req any,
+	info *grpc.UnaryServerInfo,
+	handler grpc.UnaryHandler,
+) (any, error)
+```
+
+Example:
+
+File: `server/interceptor.go`
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"time"
+
+	"google.golang.org/grpc"
+)
+
+func LoggingInterceptor(
+	ctx context.Context,
+	req any,
+	info *grpc.UnaryServerInfo,
+	handler grpc.UnaryHandler,
+) (any, error) {
+
+	start := time.Now()
+
+	log.Println(
+		"Starting RPC:",
+		info.FullMethod,
+	)
+
+	response, err := handler(ctx, req)
+
+	log.Println(
+		"Finished RPC:",
+		info.FullMethod,
+		"Duration:",
+		time.Since(start),
+		"Error:",
+		err,
+	)
+
+	return response, err
+}
+```
+
+The interceptor executes before and after the actual handler.
+
+The `handler` function invokes the service method.
+
+### 9.2 Register the Interceptor
+
+Update the server initialization:
+
+```go
+grpcServer := grpc.NewServer(
+	grpc.UnaryInterceptor(
+		LoggingInterceptor,
+	),
+)
+```
+
+Now every unary RPC passes through the interceptor.
+
+Example log:
+
+```text
+Starting RPC: /user.UserService/GetUser
+Finished RPC: /user.UserService/GetUser Duration: 1.2ms Error: <nil>
+```
+
+The exact duration depends on execution time.
+
+### 9.3 Unary Client Interceptor
+
+Client interceptors can observe or modify outgoing RPC calls.
+
+Example:
+
+```go
+func ClientLoggingInterceptor(
+	ctx context.Context,
+	method string,
+	req any,
+	reply any,
+	conn *grpc.ClientConn,
+	invoker grpc.UnaryInvoker,
+	opts ...grpc.CallOption,
+) error {
+
+	start := time.Now()
+
+	log.Println("Calling:", method)
+
+	err := invoker(
+		ctx,
+		method,
+		req,
+		reply,
+		conn,
+		opts...,
+	)
+
+	log.Println(
+		"Completed:",
+		method,
+		"Duration:",
+		time.Since(start),
+		"Error:",
+		err,
+	)
+
+	return err
+}
+```
+
+Register it when creating the client:
+
+```go
+conn, err := grpc.NewClient(
+	"localhost:50051",
+	grpc.WithTransportCredentials(
+		insecure.NewCredentials(),
+	),
+	grpc.WithUnaryInterceptor(
+		ClientLoggingInterceptor,
+	),
+)
+```
+
+### 9.4 Stream Interceptors
+
+Streaming RPCs use different interceptor signatures.
+
+A stream interceptor can observe stream creation and wrap the stream to inspect messages.
+
+Server-side stream interceptor:
+
+```go
+func StreamLoggingInterceptor(
+	srv any,
+	stream grpc.ServerStream,
+	info *grpc.StreamServerInfo,
+	handler grpc.StreamHandler,
+) error {
+
+	log.Println(
+		"Starting stream:",
+		info.FullMethod,
+	)
+
+	start := time.Now()
+
+	err := handler(srv, stream)
+
+	log.Println(
+		"Stream finished:",
+		info.FullMethod,
+		"Duration:",
+		time.Since(start),
+		"Error:",
+		err,
+	)
+
+	return err
+}
+```
+
+Register it using:
+
+```go
+grpc.NewServer(
+	grpc.StreamInterceptor(
+		StreamLoggingInterceptor,
+	),
+)
+```
+
+### 9.5 Interceptor Chaining
+
+An application may need multiple interceptors.
+
+For example:
+
+```text
+Incoming RPC
+|
+v
+Authentication
+|
+v
+Logging
+|
+v
+Metrics
+|
+v
+Service Handler
+```
+
+Use `grpc.ChainUnaryInterceptor` or `grpc.ChainStreamInterceptor` to compose multiple interceptors.
+
+Keep interceptors focused on cross-cutting concerns rather than putting business logic inside them.
+
+---
+
+## 10. gRPC Status Codes
+
+gRPC uses standardized status codes to communicate the result of an RPC operation.
+
+These codes help clients understand why a request failed.
+
+Go provides the `codes` and `status` packages.
+
+### 10.1 Common Status Codes
+
+| Code | Meaning | Typical situation |
+|---|---|---|
+| `OK` | Success | Request completed |
+| `CANCELLED` | Operation canceled | Client canceled request |
+| `INVALID_ARGUMENT` | Invalid input | Invalid user ID |
+| `DEADLINE_EXCEEDED` | Deadline expired | Request took too long |
+| `NOT_FOUND` | Resource missing | User does not exist |
+| `ALREADY_EXISTS` | Resource already exists | Duplicate account |
+| `PERMISSION_DENIED` | Permission denied | User lacks access |
+| `UNAUTHENTICATED` | Authentication required | Missing credentials |
+| `RESOURCE_EXHAUSTED` | Resource limit exceeded | Rate limit exceeded |
+| `FAILED_PRECONDITION` | Required condition not met | Invalid application state |
+| `UNAVAILABLE` | Service unavailable | Temporary dependency failure |
+| `INTERNAL` | Internal server error | Unexpected server failure |
+| `UNIMPLEMENTED` | Operation unsupported | Missing method implementation |
+
+### 10.2 Returning a Status Error
+
+Example:
+
+```go
+func (s *UserServer) GetUser(
+	ctx context.Context,
+	req *pb.GetUserRequest,
+) (*pb.GetUserResponse, error) {
+
+	if req.GetId() <= 0 {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			"user ID must be positive",
+		)
+	}
+
+	return nil, status.Error(
+		codes.NotFound,
+		"user not found",
+	)
+}
+```
+
+The client receives a structured status error.
+
+### 10.3 Checking Status Codes on the Client
+
+```go
+response, err := client.GetUser(
+	ctx,
+	&pb.GetUserRequest{
+		Id: 999,
+	},
+)
+
+if err != nil {
+	st, ok := status.FromError(err)
+
+	if ok {
+		switch st.Code() {
+		case codes.NotFound:
+			log.Println("User does not exist")
+
+		case codes.InvalidArgument:
+			log.Println("Invalid request")
+
+		case codes.Unavailable:
+			log.Println("Service unavailable")
+
+		default:
+			log.Println(
+				"RPC failed:",
+				st.Message(),
+			)
+		}
+	}
+
+	return
+}
+
+fmt.Println(response.GetUser())
+```
+
+The client should handle errors according to their meaning.
+
+For example, retrying a NotFound response does not normally help.
+
+### 10.4 Status Codes vs HTTP Status Codes
+
+gRPC status codes are not identical to HTTP status codes.
+
+gRPC normally uses HTTP/2 as its transport and carries application-level status information in the gRPC response trailers.
+
+Do not assume that every HTTP transport status directly represents the application-level gRPC result.
+
+---
+
+## 11. gRPC vs REST
+
+Both gRPC and REST allow applications to communicate over networks.
+
+However, they use different communication models.
+
+### 11.1 REST
+
+REST is an architectural style that commonly uses HTTP methods and resource-oriented URLs.
+
+Example:
+
+```http
+GET /users/101 HTTP/1.1
+Host: api.example.com
+```
+
+The response is commonly JSON:
+
+```json
+{
+	"id": 101,
+	"name": "Siam",
+	"email": "siam@example.com"
+}
+```
+
+REST is widely supported by browsers, mobile applications, and third-party clients.
+
+### 11.2 gRPC
+
+gRPC defines services and methods using Protocol Buffers.
+
+Example:
+
+```protobuf
+rpc GetUser(GetUserRequest)
+	returns (GetUserResponse);
+```
+
+The client calls the generated method.
+
+Communication normally uses HTTP/2 and binary Protobuf messages.
+
+### 11.3 Comparison
+
+| Feature | REST | gRPC |
+|---|---|---|
+| Communication model | Resource-oriented | Method-oriented |
+| Transport | Commonly HTTP/1.1 or HTTP/2 | HTTP/2 |
+| Serialization | Commonly JSON | Protobuf by default |
+| Contract | Often OpenAPI | `.proto` |
+| Code generation | Optional | Core workflow |
+| Streaming | Requires additional mechanisms | Built-in RPC streaming |
+| Browser support | Excellent | Requires gRPC-Web or a suitable gateway |
+| Human readability | Usually easy | Binary by default |
+| Cross-language support | Broad | Broad |
+| Typical use | Public APIs | Internal service communication |
+
+### 11.4 When Should You Use REST?
+
+REST is often suitable for:
+
+- Public APIs.
+- Browser applications.
+- Mobile applications.
+- Third-party integrations.
+- Resource-oriented systems.
+- Simple CRUD operations.
+
+### 11.5 When Should You Use gRPC?
+
+gRPC is often suitable for:
+
+- Internal microservices.
+- High-throughput communication.
+- Strongly defined service contracts.
+- Cross-language backend communication.
+- Streaming applications.
+- Low-overhead service-to-service calls.
+
+### 11.6 Can You Use Both?
+
+Yes.
+
+A production application can expose REST APIs to external clients while using gRPC internally.
+
+For example:
+
+```text
+Browser
+|
+v
+REST API
+|
+v
+API Gateway
+|
+v
+gRPC Communication
+|
++------+------+
+| |
+v v
+User Service Order Service
+| |
++------+------+
+|
+Database
+```
+
+This architecture provides convenient HTTP interfaces for external consumers and strongly typed RPC communication between internal services.
+
+---
+
+## 12. Common Mistakes
+
+### Mistake 1: Forgetting to Generate Go Code
+
+Writing a `.proto` file does not automatically create Go structures or service interfaces.
+
+**Correct approach:** Run `protoc` with both Go generation plugins whenever your service contract changes.
+
+### Mistake 2: Incorrect go_package
+
+If the `go_package` option does not match your Go module structure, generated imports can become incorrect.
+
+**Correct approach:** Use the correct Go import path in the `.proto` file and keep your project structure consistent.
+
+### Mistake 3: Changing Protobuf Field Numbers
+
+Field numbers are part of the serialized data format.
+
+Reusing or changing them can break compatibility between deployed services.
+
+**Correct approach:** Keep existing field numbers stable and reserve removed fields.
+
+### Mistake 4: Using Insecure Credentials in Production
+
+This example uses:
+
+```go
+grpc.WithTransportCredentials(
+	insecure.NewCredentials(),
+)
+```
+
+It disables transport security.
+
+**Correct approach:** Configure TLS credentials for production communication.
+
+### Mistake 5: Not Setting Deadlines
+
+Without appropriate deadlines, clients may wait too long for remote operations.
+
+**Correct approach:** Use `context.WithTimeout` or `context.WithDeadline` for RPC calls.
+
+### Mistake 6: Ignoring gRPC Status Codes
+
+Treating every RPC error identically makes it difficult to decide whether to retry, reject, or report an error.
+
+**Correct approach:** Inspect status codes using `status.Code` or `status.FromError`.
+
+### Mistake 7: Putting Business Logic Inside Interceptors
+
+Interceptors are designed for cross-cutting functionality.
+
+Putting application business rules inside them makes the system harder to understand and maintain.
+
+**Correct approach:** Keep business logic inside service implementations and use interceptors for logging, authentication, metrics, and similar concerns.
+
+### Mistake 8: Confusing Streaming Types
+
+Client-streaming and server-streaming have different message directions.
+
+**Correct approach:** Understand who sends multiple messages and who receives multiple messages before defining the `.proto` method.
+
+### Mistake 9: Editing Generated Files Manually
+
+Generated files are derived from `.proto` definitions.
+
+Manual changes can disappear when code is regenerated.
+
+**Correct approach:** Update the `.proto` file and regenerate the Go code.
+
+### Mistake 10: Assuming gRPC Is Automatically Faster
+
+Binary serialization and HTTP/2 can improve efficiency, but performance depends on payload sizes, network conditions, connection reuse, server processing, and implementation.
+
+**Correct approach:** Benchmark actual workloads before making performance decisions.
+
+---
+
+## 13. Practice Exercises
+
+Complete these exercises using your gRPC UserService project.
+
+### Exercise 1: Add a CreateUser Method
+
+Extend UserService with a method that creates a user.
+
+Requirements:
+
+- Create a `CreateUserRequest` message.
+- Include name and email fields.
+- Create a `CreateUserResponse` message.
+- Return the newly created user.
+- Reject an empty name.
+- Reject an invalid email.
+- Return `INVALID_ARGUMENT` for invalid input.
+
+Expected response:
+
+```text
+User created successfully
+ID: 103
+Name: Siam
+```
+
+### Exercise 2: Implement Server Streaming
+
+Add a server-streaming method called `ListUsers`.
+
+Requirements:
+
+- Send multiple users from the server.
+- Use `stream User` in the `.proto` definition.
+- Regenerate the Go code.
+- Implement the server method.
+- Receive messages using the client stream.
+- Stop reading when `io.EOF` is returned.
+
+Expected output:
+
+```text
+User: Siam
+User: Rahim
+User: Karim
+```
+
+### Exercise 3: Add a Logging Interceptor and Deadline
+
+Improve your existing gRPC application.
+
+Requirements:
+
+- Implement a unary server interceptor.
+- Log the full RPC method name.
+- Log request duration.
+- Configure a three-second client deadline.
+- Return an appropriate error if the deadline expires.
+- Verify that the interceptor runs for every unary request.
+
+Expected log:
+
+```text
+Starting RPC: /user.UserService/GetUser
+Finished RPC: /user.UserService/GetUser
+```
+
+### Solutions
+
+#### Solution 1: Add a CreateUser Method
+
+Update `proto/user.proto`:
+
+```protobuf
+message CreateUserRequest {
+	string name = 1;
+	string email = 2;
+}
+
+message CreateUserResponse {
+	User user = 1;
+}
+
+service UserService {
+	rpc GetUser(GetUserRequest)
+		returns (GetUserResponse);
+
+	rpc CreateUser(CreateUserRequest)
+		returns (CreateUserResponse);
+}
+```
+
+Regenerate:
+
+```bash
+protoc \
+	--go_out=. \
+	--go_opt=paths=source_relative \
+	--go-grpc_out=. \
+	--go-grpc_opt=paths=source_relative \
+	proto/user.proto
+```
+
+Implement the server method:
+
+```go
+func (s *UserServer) CreateUser(
+	ctx context.Context,
+	req *pb.CreateUserRequest,
+) (*pb.CreateUserResponse, error) {
+
+	if strings.TrimSpace(req.GetName()) == "" {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			"name is required",
+		)
+	}
+
+	if !strings.Contains(req.GetEmail(), "@") {
+		return nil, status.Error(
+			codes.InvalidArgument,
+			"invalid email",
+		)
+	}
+
+	user := &pb.User{
+		Id: 103,
+		Name: req.GetName(),
+		Email: req.GetEmail(),
+	}
+
+	return &pb.CreateUserResponse{
+		User: user,
+	}, nil
+}
+```
+
+Import `strings`.
+
+This is a simple validation example, not a complete email validation strategy or persistent user repository.
+
+#### Solution 2: Implement Server Streaming
+
+Add this method to the `.proto` service:
+
+```protobuf
+message GetUsersRequest {}
+
+rpc ListUsers(GetUsersRequest)
+	returns (stream User);
+```
+
+Regenerate the Go files.
+
+Implement the method:
+
+```go
+func (s *UserServer) ListUsers(
+	req *pb.GetUsersRequest,
+	stream grpc.ServerStreamingServer[pb.User],
+) error {
+
+	users := []*pb.User{
+		{
+			Id: 101,
+			Name: "Siam",
+		},
+		{
+			Id: 102,
+			Name: "Rahim",
+		},
+		{
+			Id: 103,
+			Name: "Karim",
+		},
+	}
+
+	for _, user := range users {
+		if err := stream.Send(user); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+```
+
+Client:
+
+```go
+stream, err := client.ListUsers(
+	ctx,
+	&pb.GetUsersRequest{},
+)
+
+if err != nil {
+	log.Fatal(err)
+}
+
+for {
+	user, err := stream.Recv()
+
+	if err == io.EOF {
+		break
+	}
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("User:", user.GetName())
+}
+```
+
+The client receives each message until the server closes the stream.
+
+#### Solution 3: Add a Logging Interceptor and Deadline
+
+Register the interceptor:
+
+```go
+grpcServer := grpc.NewServer(
+	grpc.UnaryInterceptor(
+		LoggingInterceptor,
+	),
+)
+```
+
+Create the client context:
+
+```go
+ctx, cancel := context.WithTimeout(
+	context.Background(),
+	3*time.Second,
+)
+
+defer cancel()
+```
+
+Call the service:
+
+```go
+response, err := client.GetUser(
+	ctx,
+	&pb.GetUserRequest{
+		Id: 101,
+	},
+)
+
+if err != nil {
+	if status.Code(err) == codes.DeadlineExceeded {
+		log.Println("RPC deadline exceeded")
+		return
+	}
+
+	log.Println("RPC error:", err)
+	return
+}
+
+fmt.Println(response.GetUser())
+```
+
+The interceptor records the method and execution duration.
+
+The context ensures the client does not wait indefinitely for the request.
+
+---
+
+## Summary
+
+- gRPC is a modern Remote Procedure Call framework for communication between distributed applications.
+- gRPC commonly uses HTTP/2 for transport and Protocol Buffers for serialization.
+- Protocol Buffers define structured messages and service contracts using `.proto` files.
+- The `protoc` compiler generates Go message structures and gRPC client and server interfaces.
+- `google.golang.org/grpc` and `google.golang.org/protobuf` are external Go packages that must be installed.
+- Unary RPC sends one request and receives one response.
+- Server-streaming RPC sends one request and receives multiple responses.
+- Client-streaming RPC sends multiple requests and receives one response.
+- Bidirectional-streaming RPC allows both sides to send multiple messages.
+- Go contexts provide deadlines and cancellation for RPC operations.
+- Interceptors provide reusable middleware for logging, authentication, metrics, tracing, and other cross-cutting functionality.
+- gRPC status codes communicate structured errors such as NotFound, InvalidArgument, Unavailable, and DeadlineExceeded.
+- REST is resource-oriented, while gRPC is method-oriented and provides built-in streaming and generated service contracts.
+- gRPC is particularly useful for internal microservices, strongly typed communication, and streaming applications.
+- Always configure deadlines, secure production connections with TLS, preserve Protobuf field numbers, and regenerate code after changing service definitions.
+- Use REST, gRPC, or both according to your application's requirements rather than choosing a communication protocol based only on popularity.

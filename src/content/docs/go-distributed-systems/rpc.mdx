@@ -1,36 +1,1908 @@
 ---
 title: "RPC"
-description: "Learn about rpc in Go."
 order: 2
 section: "Go - Distributed Systems"
-slug: "rpc"
+description: "Learn how Remote Procedure Calls work in Go using net/rpc, gob encoding, JSON-RPC, and synchronous and asynchronous communication."
 ---
 
-## Overview
+Imagine you are working in a restaurant. You tell the waiter what you want, and the waiter communicates with the kitchen. You do not need to know how the kitchen prepares the food. You simply make a request and receive a result.
 
-RPC fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Remote Procedure Call, commonly called RPC, follows a similar idea.
 
-## Key Concepts
+One Go application calls a function that actually executes inside another Go application running on a different process or machine. The caller writes code that looks like a normal method call, but Go handles the network communication behind the scenes.
 
-- Understand the core idea behind rpc.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+RPC is useful when independent services need to communicate through clearly defined operations. In this lesson, you will learn Go's `net/rpc` package, gob encoding, JSON-RPC, synchronous and asynchronous calls, and how to build a complete RPC server and client.
 
-## Example
+---
+
+## 1. What Is RPC?
+
+RPC stands for Remote Procedure Call.
+
+It is a communication technique that allows one program to execute a procedure or method on another program over a network.
+
+In ordinary Go code, you might call a method directly:
+
+```go
+result, err := calculator.Add(10, 20)
+```
+
+The method executes inside the same application.
+
+With RPC, the same idea can be used across separate processes:
+
+```go
+err := client.Call(
+	"Calculator.Add",
+	args,
+	&reply,
+)
+```
+
+The actual `Add` method executes on a remote server.
+
+The RPC system handles the communication between the client and server.
+
+### 1.1 How RPC Works
+
+An RPC interaction generally involves these steps:
+
+1. The client calls a remote method.
+2. The RPC client identifies the method and its arguments.
+3. The arguments are serialized into a transferable format.
+4. The request travels through the network.
+5. The server receives and decodes the request.
+6. The server executes the requested method.
+7. The result is serialized.
+8. The response travels back to the client.
+9. The client decodes the result and returns it to the caller.
+
+Architecture:
+
+```text
+RPC Client
+|
+|
+Remote Method Call
+|
+v
+Serialization
+|
+v
+Network
+|
+v
+RPC Server
+|
+v
+Deserialize
+|
+v
+Execute Method
+|
+v
+Serialize Result
+|
+v
+Network
+|
+v
+RPC Client
+|
+v
+Return Result
+```
+
+The caller does not directly execute the server's method.
+
+It sends a request describing which method should execute and what arguments should be passed.
+
+### 1.2 RPC Components
+
+An RPC system commonly contains four important components.
+
+| Component | Responsibility |
+|---|---|
+| Client | Requests remote operations |
+| Server | Exposes remote methods |
+| Serialization | Converts data into transferable bytes |
+| Transport | Transfers requests and responses |
+
+In Go, `net/rpc` provides much of this functionality.
+
+You still need to establish a network connection and register suitable server methods.
+
+### 1.3 RPC vs Local Function Calls
+
+A remote method call may look like a local function call, but the two operations have different failure characteristics.
+
+A local method usually executes inside the current process.
+
+An RPC call depends on network connectivity, server availability, serialization, and remote execution.
+
+For example, a remote call can fail because:
+
+- The server is unavailable.
+- The connection is interrupted.
+- The request times out.
+- The method returns an error.
+- The response cannot be decoded.
+
+Never assume that an RPC call is as reliable as an ordinary local function call.
+
+---
+
+## 2. Go's net/rpc Package
+
+Go provides the `net/rpc` package in its standard library.
+
+It implements RPC communication using a client-server model.
+
+The package supports multiple transport implementations, including TCP and HTTP-based RPC.
+
+By default, `net/rpc` uses gob encoding.
+
+### 2.1 Importing net/rpc
+
+```go
+import "net/rpc"
+```
+
+You can register a service, start an RPC server, and create clients using this package.
+
+A typical RPC server follows this pattern:
+
+```go
+rpc.Register(service)
+rpc.HandleHTTP()
+http.ListenAndServe(":8080", nil)
+```
+
+A client can connect and invoke methods using:
+
+```go
+client, err := rpc.Dial("tcp", "localhost:8080")
+```
+
+Then it can call a registered remote method.
+
+### 2.2 RPC Service Requirements
+
+Not every Go method can be exposed through `net/rpc`.
+
+The package has specific method requirements.
+
+A suitable exported method must:
+
+1. Belong to an exported receiver type.
+2. Have two arguments.
+3. Use exported or built-in argument and reply types.
+4. Receive the second argument as a pointer.
+5. Return exactly one value of type `error`.
+
+The first argument is passed by value.
+
+The second argument is a pointer so the server can write the result into it.
+
+The method signature looks like this:
+
+```go
+func (receiver *Service) Method(
+	args Args,
+	reply *Reply,
+) error
+```
+
+### 2.3 Example of a Valid RPC Method
+
+```go
+type Args struct {
+	A int
+	B int
+}
+
+type Reply struct {
+	Result int
+}
+
+type Calculator struct{}
+
+func (c *Calculator) Add(
+	args Args,
+	reply *Reply,
+) error {
+	reply.Result = args.A + args.B
+	return nil
+}
+```
+
+This method satisfies the requirements.
+
+The client sends an `Args` value, and the server writes the result into `Reply`.
+
+### 2.4 Why Must Methods Be Exported?
+
+Go uses capitalization to determine whether an identifier is exported.
+
+An exported method starts with an uppercase letter.
+
+For example:
+
+```go
+func (c *Calculator) Add(
+	args Args,
+	reply *Reply,
+) error {
+	return nil
+}
+```
+
+The `Add` method is exported.
+
+This method is not exported:
+
+```go
+func (c *Calculator) add(
+	args Args,
+	reply *Reply,
+) error {
+	return nil
+}
+```
+
+The RPC package cannot register an unexported method as a remote procedure.
+
+The receiver type must also be exported.
+
+### 2.5 Why Must the Reply Be a Pointer?
+
+The server needs to modify the reply value.
+
+If you pass the reply as a normal value, the method receives a copy.
+
+Using a pointer allows the method to update the original reply object used by the RPC framework.
+
+Correct:
+
+```go
+func (c *Calculator) Add(
+	args Args,
+	reply *Reply,
+) error {
+	reply.Result = args.A + args.B
+	return nil
+}
+```
+
+Incorrect:
+
+```go
+func (c *Calculator) Add(
+	args Args,
+	reply Reply,
+) error {
+	reply.Result = args.A + args.B
+	return nil
+}
+```
+
+The second signature does not satisfy the RPC method requirements.
+
+---
+
+## 3. Gob Encoding
+
+Serialization converts structured data into a format that can be transferred over a network.
+
+Go's `net/rpc` uses gob encoding by default.
+
+The gob package is a Go-specific binary serialization format.
+
+It converts Go values into a binary representation and reconstructs them on the receiving side.
+
+### 3.1 What Is Gob?
+
+Gob stands for Go binary.
+
+It is designed to encode and decode Go data structures efficiently.
+
+For example, consider this structure:
+
+```go
+type Product struct {
+	ID int
+	Name string
+	Price float64
+}
+```
+
+Gob can encode a Product value into binary data.
+
+The receiving application can decode the data back into a compatible Go structure.
+
+### 3.2 Encoding with gob
+
+Go provides the `encoding/gob` package.
+
+```go
+import (
+	"bytes"
+	"encoding/gob"
+	"fmt"
+)
+```
+
+A simple encoding example:
 
 ```go
 package main
 
-import "fmt"
+import (
+	"bytes"
+	"encoding/gob"
+	"fmt"
+)
+
+type Product struct {
+	ID int
+	Name string
+	Price float64
+}
 
 func main() {
-	fmt.Println("Hello from RPC")
+	product := Product{
+		ID: 101,
+		Name: "Keyboard",
+		Price: 75.50,
+	}
+
+	var buffer bytes.Buffer
+
+	encoder := gob.NewEncoder(&buffer)
+
+	err := encoder.Encode(product)
+
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println("Encoded successfully")
+	fmt.Println("Encoded bytes:", buffer.Len())
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying rpc to a small project.
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Encoded successfully
+Encoded bytes: <binary-size>
+```
+
+The exact number of bytes depends on the encoded data and gob representation.
+
+### 3.3 Decoding with gob
+
+The receiver uses a decoder to reconstruct the original value.
+
+```go
+package main
+
+import (
+	"bytes"
+	"encoding/gob"
+	"fmt"
+)
+
+type Product struct {
+	ID int
+	Name string
+	Price float64
+}
+
+func main() {
+	original := Product{
+		ID: 101,
+		Name: "Keyboard",
+		Price: 75.50,
+	}
+
+	var buffer bytes.Buffer
+
+	encoder := gob.NewEncoder(&buffer)
+
+	if err := encoder.Encode(original); err != nil {
+		panic(err)
+	}
+
+	var decoded Product
+
+	decoder := gob.NewDecoder(&buffer)
+
+	if err := decoder.Decode(&decoded); err != nil {
+		panic(err)
+	}
+
+	fmt.Printf("%+v\n", decoded)
+}
+```
+
+Expected output:
+
+```text
+{ID:101 Name:Keyboard Price:75.5}
+```
+
+### 3.4 Important Gob Rules
+
+Gob is designed primarily for communication between Go programs.
+
+Some important rules:
+
+- Struct fields must be exported to be encoded.
+- Both sides need compatible data structures.
+- Gob handles type information as part of its encoding.
+- Gob is not a human-readable format.
+- Gob is not intended as a general-purpose cross-language API format.
+
+For example:
+
+```go
+type User struct {
+	ID int
+	Username string
+	password string
+}
+```
+
+The `password` field is unexported.
+
+Gob does not encode it.
+
+If you need to transfer a field, use an exported field and carefully control which data is exposed.
+
+Never include sensitive information unnecessarily in an RPC request or response.
+
+### 3.5 Gob vs JSON
+
+| Feature | Gob | JSON |
+|---|---|---|
+| Format | Binary | Text |
+| Human-readable | No | Yes |
+| Go integration | Excellent | Excellent |
+| Cross-language support | Limited | Broad |
+| Typical use | Go-to-Go communication | Public APIs and interoperability |
+| Standard library | Yes | Yes |
+
+Use gob when both sides are Go applications and its characteristics fit your requirements.
+
+Use JSON when readability and compatibility with different programming languages matter.
+
+---
+
+## 4. Building an RPC Server
+
+Now build a small calculator service.
+
+The server will expose two methods:
+
+- Add: adds two numbers.
+- Multiply: multiplies two numbers.
+
+The client will invoke these methods remotely.
+
+### 4.1 Project Structure
+
+Create a new project:
+
+```text
+rpc-demo/
+|
+|-- go.mod
+|
+|-- server/
+| |
+| |-- main.go
+|
+|-- client/
+|
+|-- main.go
+```
+
+Initialize it:
+
+```bash
+mkdir rpc-demo
+cd rpc-demo
+
+go mod init rpc-demo
+
+mkdir server client
+```
+
+No external dependencies are required.
+
+### 4.2 RPC Server Code
+
+File: `server/main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net"
+	"net/rpc"
+)
+
+type Args struct {
+	A int
+	B int
+}
+
+type Reply struct {
+	Result int
+}
+
+type Calculator struct{}
+
+func (c *Calculator) Add(
+	args Args,
+	reply *Reply,
+) error {
+	reply.Result = args.A + args.B
+	return nil
+}
+
+func (c *Calculator) Multiply(
+	args Args,
+	reply *Reply,
+) error {
+	reply.Result = args.A * args.B
+	return nil
+}
+
+func main() {
+	calculator := new(Calculator)
+
+	server := rpc.NewServer()
+
+	err := server.Register(calculator)
+
+	if err != nil {
+		log.Fatal("Registration failed:", err)
+	}
+
+	listener, err := net.Listen(
+		"tcp",
+		":8080",
+	)
+
+	if err != nil {
+		log.Fatal("Listen failed:", err)
+	}
+
+	log.Println("RPC server running on :8080")
+
+	for {
+		conn, err := listener.Accept()
+
+		if err != nil {
+			log.Println("Accept error:", err)
+			continue
+		}
+
+		go server.ServeConn(conn)
+	}
+}
+```
+
+### 4.3 Understanding the Server
+
+First, define the request and response structures.
+
+```go
+type Args struct {
+	A int
+	B int
+}
+
+type Reply struct {
+	Result int
+}
+```
+
+`Args` contains the values sent by the client.
+
+`Reply` contains the result returned by the server.
+
+Next, define the service type.
+
+```go
+type Calculator struct{}
+```
+
+The Calculator type acts as the receiver for the remote methods.
+
+Register the service:
+
+```go
+server := rpc.NewServer()
+
+err := server.Register(calculator)
+```
+
+Registration makes suitable exported methods available through the RPC server.
+
+Next, create a TCP listener:
+
+```go
+listener, err := net.Listen(
+	"tcp",
+	":8080",
+)
+```
+
+The server listens for incoming connections on port 8080.
+
+Finally, accept connections:
+
+```go
+for {
+	conn, err := listener.Accept()
+
+	if err != nil {
+		log.Println("Accept error:", err)
+		continue
+	}
+
+	go server.ServeConn(conn)
+}
+```
+
+Each accepted connection is handled in a separate goroutine.
+
+`ServeConn` reads RPC requests, executes registered methods, and sends responses using gob encoding.
+
+### 4.4 Run the Server
+
+From the project root:
+
+```bash
+go run ./server
+```
+
+Expected output:
+
+```text
+RPC server running on :8080
+```
+
+Keep the server running.
+
+---
+
+## 5. Building an RPC Client
+
+The client connects to the RPC server and calls its methods.
+
+Go provides `rpc.Dial` to establish an RPC connection.
+
+The client can invoke a remote method using `Call`.
+
+### 5.1 RPC Client Code
+
+File: `client/main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/rpc"
+)
+
+type Args struct {
+	A int
+	B int
+}
+
+type Reply struct {
+	Result int
+}
+
+func main() {
+	client, err := rpc.Dial(
+		"tcp",
+		"localhost:8080",
+	)
+
+	if err != nil {
+		log.Fatal("Connection failed:", err)
+	}
+
+	defer client.Close()
+
+	args := Args{
+		A: 10,
+		B: 20,
+	}
+
+	var addReply Reply
+
+	err = client.Call(
+		"Calculator.Add",
+		args,
+		&addReply,
+	)
+
+	if err != nil {
+		log.Fatal("Add failed:", err)
+	}
+
+	fmt.Println(
+		"Addition:",
+		addReply.Result,
+	)
+
+	var multiplyReply Reply
+
+	err = client.Call(
+		"Calculator.Multiply",
+		args,
+		&multiplyReply,
+	)
+
+	if err != nil {
+		log.Fatal("Multiply failed:", err)
+	}
+
+	fmt.Println(
+		"Multiplication:",
+		multiplyReply.Result,
+	)
+}
+```
+
+### 5.2 Understanding rpc.Dial
+
+The client establishes a TCP connection:
+
+```go
+client, err := rpc.Dial(
+	"tcp",
+	"localhost:8080",
+)
+```
+
+The first argument identifies the network type.
+
+The second argument identifies the server address.
+
+If the server is unavailable, the connection attempt returns an error.
+
+Always handle connection errors.
+
+### 5.3 Understanding client.Call
+
+This is the most important client operation:
+
+```go
+err = client.Call(
+	"Calculator.Add",
+	args,
+	&addReply,
+)
+```
+
+It has three important arguments:
+
+1. Remote method name.
+2. Request arguments.
+3. Pointer to the reply value.
+
+The remote method name contains the registered service name and exported method name.
+
+In this example:
+
+```text
+Calculator.Add
+```
+
+The RPC package sends the request and waits for the response.
+
+The result is written into `addReply`.
+
+### 5.4 Run the Client
+
+Keep the server running.
+
+Open another terminal from the project root:
+
+```bash
+go run ./client
+```
+
+Expected output:
+
+```text
+Addition: 30
+Multiplication: 200
+```
+
+The calculation happens on the RPC server, not inside the client.
+
+The client only sends arguments and receives results.
+
+### 5.5 Complete Request Flow
+
+```text
+Client
+|
+| rpc.Dial
+v
+TCP Connection
+|
+| Calculator.Add
+v
+RPC Server
+|
+| Decode Gob Request
+v
+Calculator.Add Method
+|
+| Calculate 10 + 20
+v
+Reply
+|
+| Encode Gob Response
+v
+Client
+|
+| Decode Response
+v
+Print 30
+```
+
+This is a basic synchronous RPC communication flow.
+
+---
+
+## 6. Synchronous RPC Calls
+
+A synchronous RPC call waits until the remote operation completes.
+
+Go's `client.Call` provides this behavior.
+
+Example:
+
+```go
+var reply Reply
+
+err := client.Call(
+	"Calculator.Add",
+	Args{
+		A: 10,
+		B: 20,
+	},
+	&reply,
+)
+
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println(reply.Result)
+```
+
+Execution does not continue past `client.Call` until the call completes or returns an error.
+
+### 6.1 When to Use Synchronous Calls
+
+Synchronous RPC is useful when the caller needs the result before continuing.
+
+Examples:
+
+- Retrieving product information.
+- Checking an account balance.
+- Calculating a price.
+- Requesting configuration.
+- Validating an operation.
+
+The main disadvantage is that the calling goroutine waits while the remote operation is in progress.
+
+For a simple application, this may be perfectly acceptable.
+
+However, long-running operations may require asynchronous execution or background processing.
+
+---
+
+## 7. Asynchronous RPC Calls
+
+Go's `net/rpc` package also supports asynchronous client calls.
+
+Use `client.Go` instead of `client.Call`.
+
+The `Go` method starts the RPC operation and returns a `*rpc.Call`.
+
+You can receive the result through a channel when the operation completes.
+
+### 7.1 Basic Asynchronous Call
+
+```go
+call := client.Go(
+	"Calculator.Add",
+	Args{
+		A: 10,
+		B: 20,
+	},
+	&reply,
+	make(chan *rpc.Call, 1),
+)
+```
+
+The RPC request runs asynchronously.
+
+The returned call object contains information about the operation.
+
+You can wait for completion using its Done channel.
+
+### 7.2 Complete Asynchronous Example
+
+File: `client/main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/rpc"
+)
+
+type Args struct {
+	A int
+	B int
+}
+
+type Reply struct {
+	Result int
+}
+
+func main() {
+	client, err := rpc.Dial(
+		"tcp",
+		"localhost:8080",
+	)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	defer client.Close()
+
+	var addReply Reply
+
+	call := client.Go(
+		"Calculator.Add",
+		Args{
+			A: 10,
+			B: 20,
+		},
+		&addReply,
+		make(chan *rpc.Call, 1),
+	)
+
+	fmt.Println("Request sent")
+
+	completed := <-call.Done
+
+	if completed.Error != nil {
+		log.Fatal(
+			"RPC failed:",
+			completed.Error,
+		)
+	}
+
+	fmt.Println(
+		"Addition:",
+		addReply.Result,
+	)
+}
+```
+
+Run:
+
+```bash
+go run ./client
+```
+
+Expected output:
+
+```text
+Request sent
+Addition: 30
+```
+
+### 7.3 Understanding the Done Channel
+
+The `Done` channel signals that the RPC operation has finished.
+
+```go
+completed := <-call.Done
+```
+
+This waits for the result.
+
+After completion, check:
+
+```go
+if completed.Error != nil {
+	log.Fatal(completed.Error)
+}
+```
+
+The reply value can then be used safely.
+
+### 7.4 Multiple Asynchronous Calls
+
+Asynchronous calls are useful when independent operations can execute concurrently.
+
+For example, a client may request addition and multiplication without waiting for the first operation to finish.
+
+```go
+var addReply Reply
+var multiplyReply Reply
+
+addCall := client.Go(
+	"Calculator.Add",
+	Args{A: 10, B: 20},
+	&addReply,
+	make(chan *rpc.Call, 1),
+)
+
+multiplyCall := client.Go(
+	"Calculator.Multiply",
+	Args{A: 10, B: 20},
+	&multiplyReply,
+	make(chan *rpc.Call, 1),
+)
+
+<-addCall.Done
+<-multiplyCall.Done
+
+if addCall.Error != nil {
+	log.Fatal(addCall.Error)
+}
+
+if multiplyCall.Error != nil {
+	log.Fatal(multiplyCall.Error)
+}
+
+fmt.Println("Addition:", addReply.Result)
+fmt.Println("Multiplication:", multiplyReply.Result)
+```
+
+Expected output:
+
+```text
+Addition: 30
+Multiplication: 200
+```
+
+The client can start multiple requests before waiting for their results.
+
+The server may process these requests concurrently.
+
+### 7.5 Important Asynchronous Call Rules
+
+When using `client.Go`:
+
+- Use a buffered completion channel or provide a channel that can receive the completion notification.
+- Do not read the reply before the call completes.
+- Check the returned call's error.
+- Do not reuse a reply variable while its previous call is still running.
+- Close the client when communication is finished.
+
+Asynchronous execution does not automatically make every RPC operation faster.
+
+It is most useful when there are independent operations that can overlap.
+
+---
+
+## 8. JSON-RPC with net/rpc/jsonrpc
+
+The default `net/rpc` implementation uses gob encoding.
+
+However, Go also provides `net/rpc/jsonrpc`.
+
+This package implements JSON-RPC 1.0 over a stream connection.
+
+It allows RPC communication using JSON rather than gob.
+
+This can be useful when you want JSON-based communication while keeping the RPC method-call model.
+
+### 8.1 Importing JSON-RPC
+
+```go
+import "net/rpc/jsonrpc"
+```
+
+Instead of using the default gob-based client:
+
+```go
+client := rpc.NewClient(conn)
+```
+
+Use:
+
+```go
+client := jsonrpc.NewClient(conn)
+```
+
+The server also needs to use the JSON-RPC codec.
+
+### 8.2 JSON-RPC Server
+
+File: `server/main.go`
+
+```go
+package main
+
+import (
+	"log"
+	"net"
+	"net/rpc"
+	"net/rpc/jsonrpc"
+)
+
+type Args struct {
+	A int
+	B int
+}
+
+type Reply struct {
+	Result int
+}
+
+type Calculator struct{}
+
+func (c *Calculator) Add(
+	args Args,
+	reply *Reply,
+) error {
+	reply.Result = args.A + args.B
+	return nil
+}
+
+func main() {
+	server := rpc.NewServer()
+
+	err := server.Register(
+		new(Calculator),
+	)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	listener, err := net.Listen(
+		"tcp",
+		":8080",
+	)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	log.Println(
+		"JSON-RPC server running on :8080",
+	)
+
+	for {
+		conn, err := listener.Accept()
+
+		if err != nil {
+			log.Println(err)
+			continue
+		}
+
+		go server.ServeCodec(
+			jsonrpc.NewServerCodec(conn),
+		)
+	}
+}
+```
+
+### 8.3 Understanding the Server Codec
+
+This line is important:
+
+```go
+go server.ServeCodec(
+	jsonrpc.NewServerCodec(conn),
+)
+```
+
+The server uses a JSON-RPC codec instead of the default gob-based connection handler.
+
+The codec handles JSON-RPC request and response encoding.
+
+The service registration and method requirements remain the same.
+
+### 8.4 JSON-RPC Client
+
+File: `client/main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"log"
+	"net"
+	"net/rpc"
+	"net/rpc/jsonrpc"
+)
+
+type Args struct {
+	A int
+	B int
+}
+
+type Reply struct {
+	Result int
+}
+
+func main() {
+	conn, err := net.Dial(
+		"tcp",
+		"localhost:8080",
+	)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	defer conn.Close()
+
+	client := rpc.NewClientWithCodec(
+		jsonrpc.NewClientCodec(conn),
+	)
+
+	defer client.Close()
+
+	var reply Reply
+
+	err = client.Call(
+		"Calculator.Add",
+		Args{
+			A: 10,
+			B: 20,
+		},
+		&reply,
+	)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println(
+		"Addition:",
+		reply.Result,
+	)
+}
+```
+
+### 8.5 Run JSON-RPC
+
+First, start the server:
+
+```bash
+go run ./server
+```
+
+Expected server output:
+
+```text
+JSON-RPC server running on :8080
+```
+
+Then run the client:
+
+```bash
+go run ./client
+```
+
+Expected client output:
+
+```text
+Addition: 30
+```
+
+The client and server communicate using JSON-RPC rather than gob.
+
+### 8.6 Gob RPC vs JSON-RPC
+
+| Feature | Gob RPC | JSON-RPC |
+|---|---|---|
+| Encoding | Gob binary | JSON |
+| Readability | Not human-readable | Human-readable |
+| Go integration | Native | Native |
+| Cross-language interoperability | Limited | Better |
+| Protocol | Go net/rpc | JSON-RPC 1.0 |
+| Package | net/rpc | net/rpc/jsonrpc |
+
+JSON-RPC is still an RPC protocol.
+
+It does not automatically become a REST API simply because it uses JSON.
+
+---
+
+## 9. RPC vs REST
+
+RPC and REST are different approaches to designing communication between services.
+
+RPC focuses on invoking operations.
+
+REST focuses on interacting with resources through a standardized HTTP interface.
+
+### 9.1 RPC Approach
+
+An RPC API exposes methods.
+
+For example:
+
+```text
+Calculator.Add
+Calculator.Multiply
+User.GetProfile
+Payment.Process
+```
+
+The client calls a specific remote operation.
+
+### 9.2 REST Approach
+
+A REST API exposes resources.
+
+For example:
+
+```http
+GET /users/101
+POST /payments
+GET /products/101
+DELETE /orders/501
+```
+
+HTTP methods describe the intended operation on a resource.
+
+### 9.3 Comparison
+
+| Feature | RPC | REST |
+|---|---|---|
+| Main idea | Remote method invocation | Resource manipulation |
+| Interface | Procedures or methods | Resources and HTTP methods |
+| Communication | Multiple transports | Usually HTTP |
+| Data format | Gob, JSON, Protobuf, etc. | Commonly JSON |
+| API style | Operation-oriented | Resource-oriented |
+| Browser support | Depends on protocol | Broad HTTP support |
+| Common use | Internal service communication | Public and web APIs |
+
+### 9.4 When Should You Use RPC?
+
+RPC is useful when services need to call well-defined operations.
+
+Examples:
+
+- Internal backend communication.
+- Distributed calculations.
+- Service-to-service commands.
+- Strongly defined method interfaces.
+- Low-overhead communication between compatible systems.
+
+### 9.5 When Should You Use REST?
+
+REST is often a good choice when designing APIs for:
+
+- Web applications.
+- Mobile applications.
+- Public developer integrations.
+- Browser-based clients.
+- Resource-oriented systems.
+
+REST benefits from widespread HTTP support and standard tooling.
+
+### 9.6 What About gRPC?
+
+gRPC is a modern RPC framework developed around HTTP/2 and commonly uses Protocol Buffers for serialization.
+
+It provides features such as:
+
+- Generated client and server code.
+- Strongly defined service contracts.
+- Unary RPC.
+- Server streaming.
+- Client streaming.
+- Bidirectional streaming.
+- Deadlines and cancellation.
+- Interceptors.
+
+Unlike `net/rpc`, gRPC is designed for modern cross-language distributed systems.
+
+However, gRPC is an external dependency and is not included in Go's standard library.
+
+For now, understand the difference:
+
+- `net/rpc`: simple, standard-library RPC for Go applications.
+- JSON-RPC: RPC using JSON messages.
+- REST: resource-oriented communication over HTTP.
+- gRPC: modern RPC framework with structured contracts and streaming.
+
+---
+
+## 10. Limitations of net/rpc
+
+Go's `net/rpc` is useful for learning RPC fundamentals and building simple Go-to-Go communication.
+
+However, it has important limitations.
+
+### 10.1 Go-Centric Design
+
+The default implementation uses gob encoding.
+
+Gob is designed for Go applications rather than broad cross-language interoperability.
+
+A Python or Java application cannot directly use Go's gob-based RPC protocol without implementing compatible encoding and protocol handling.
+
+### 10.2 Limited Protocol Features
+
+`net/rpc` does not provide the advanced communication features commonly needed in modern distributed systems.
+
+For example, it does not provide built-in:
+
+- Streaming RPC.
+- Service discovery.
+- Authentication.
+- Authorization.
+- Load balancing.
+- Circuit breakers.
+- Advanced deadline management.
+- Automatic retries.
+
+You need to implement or integrate these capabilities separately.
+
+### 10.3 No Built-in Context Support in RPC Methods
+
+The traditional `net/rpc` method signature does not provide a `context.Context` argument.
+
+Its required method signature is:
+
+```go
+func (s *Service) Method(
+	args Args,
+	reply *Reply,
+) error
+```
+
+This makes request cancellation and deadline propagation more difficult than in frameworks designed around contexts.
+
+You can still manage connection lifetimes and implement transport-level controls, but the package does not provide modern context-aware RPC handlers out of the box.
+
+### 10.4 Limited Error Semantics
+
+The server method returns an `error`.
+
+However, the standard RPC response does not provide a rich, structured application error model comparable to modern RPC frameworks.
+
+You may need to define explicit response structures for application-level error codes and details.
+
+### 10.5 No Automatic Service Discovery
+
+The client typically connects to a known address.
+
+For example:
+
+```go
+rpc.Dial(
+	"tcp",
+	"localhost:8080",
+)
+```
+
+In a production environment, service instances may change addresses.
+
+You need a service discovery mechanism or another infrastructure solution.
+
+### 10.6 Limited Ecosystem for Modern Production Systems
+
+Modern distributed applications often require standardized authentication, observability, streaming, generated contracts, and load balancing.
+
+`net/rpc` does not provide an integrated solution for these requirements.
+
+For modern production systems, gRPC or a carefully designed HTTP API may be more appropriate.
+
+### 10.7 When Is net/rpc Still Useful?
+
+It is useful for:
+
+- Learning RPC concepts.
+- Small Go-only applications.
+- Simple internal communication.
+- Understanding serialization and transport.
+- Building educational distributed-system examples.
+- Maintaining existing applications that already use it.
+
+The important skill is understanding RPC fundamentals, not choosing one package for every production application.
+
+---
+
+## 11. Common Mistakes
+
+### Mistake 1: Using Unexported Methods
+
+This method cannot be exposed through the RPC service:
+
+```go
+func (c *Calculator) add(
+	args Args,
+	reply *Reply,
+) error {
+	return nil
+}
+```
+
+The method name starts with a lowercase letter.
+
+**Correct approach:** Export the method by using an uppercase first letter.
+
+```go
+func (c *Calculator) Add(
+	args Args,
+	reply *Reply,
+) error {
+	return nil
+}
+```
+
+### Mistake 2: Using a Non-Pointer Reply
+
+This method does not satisfy the RPC requirements:
+
+```go
+func (c *Calculator) Add(
+	args Args,
+	reply Reply,
+) error {
+	return nil
+}
+```
+
+The server needs a pointer to the reply value.
+
+**Correct approach:** Use `*Reply`.
+
+### Mistake 3: Forgetting to Register the Service
+
+Creating an RPC server does not automatically expose your methods.
+
+Without registration, the server does not know which service methods are available.
+
+**Correct approach:** Register the service before accepting requests.
+
+```go
+server.Register(new(Calculator))
+```
+
+### Mistake 4: Ignoring Connection Errors
+
+A client may fail to connect because the server is unavailable.
+
+**Incorrect approach:**
+
+```go
+client, _ := rpc.Dial(
+	"tcp",
+	"localhost:8080",
+)
+```
+
+**Correct approach:**
+
+```go
+client, err := rpc.Dial(
+	"tcp",
+	"localhost:8080",
+)
+
+if err != nil {
+	log.Fatal(err)
+}
+```
+
+### Mistake 5: Forgetting to Close the Client
+
+An RPC client maintains a network connection.
+
+Leaving connections open unnecessarily can consume resources.
+
+**Correct approach:**
+
+```go
+defer client.Close()
+```
+
+### Mistake 6: Using Incompatible Data Structures
+
+The client and server need compatible request and reply types.
+
+If the structures do not match, serialization or decoding may fail.
+
+**Correct approach:** Maintain clear, compatible RPC data contracts.
+
+### Mistake 7: Assuming JSON-RPC Is REST
+
+Both can use JSON, but they represent different communication models.
+
+**Correct approach:** Remember that RPC invokes operations, while REST organizes interactions around resources.
+
+### Mistake 8: Reading an Asynchronous Reply Too Early
+
+With `client.Go`, the operation may still be running.
+
+Reading the reply before completion can produce incorrect results or data races.
+
+**Correct approach:** Wait for the completion notification before accessing the reply.
+
+### Mistake 9: Ignoring Gob Exported Fields
+
+Gob does not encode unexported struct fields.
+
+**Correct approach:** Use exported fields for data that must be serialized.
+
+### Mistake 10: Using net/rpc for Every Production Service
+
+`net/rpc` is relatively simple but lacks many modern distributed-system features.
+
+**Correct approach:** Evaluate gRPC or HTTP-based APIs when you need cross-language communication, streaming, authentication integration, or modern service infrastructure.
+
+---
+
+## 12. Practice Exercises
+
+Build on the calculator RPC project.
+
+### Exercise 1: Add a Division Method
+
+Extend the Calculator service with a Division method.
+
+Requirements:
+
+- Accept two integers.
+- Return the quotient.
+- Handle division by zero.
+- Return an error when the divisor is zero.
+- Call the method from the client.
+
+Expected behavior:
+
+```text
+Division: 5
+```
+
+For division by zero:
+
+```text
+Division failed: division by zero
+```
+
+### Exercise 2: Add an Asynchronous RPC Call
+
+Modify the client to call Add and Multiply asynchronously.
+
+Requirements:
+
+- Use `client.Go`.
+- Start both operations before waiting.
+- Wait for both completion notifications.
+- Check both errors.
+- Print both results.
+
+Expected output:
+
+```text
+Addition: 30
+Multiplication: 200
+```
+
+### Exercise 3: Convert the Calculator to JSON-RPC
+
+Modify your existing TCP RPC application to use `net/rpc/jsonrpc`.
+
+Requirements:
+
+- Use `jsonrpc.NewServerCodec` on the server.
+- Use `jsonrpc.NewClientCodec` on the client.
+- Keep the same Calculator methods.
+- Use the same request and reply structures.
+- Verify that Add works through JSON-RPC.
+
+Expected output:
+
+```text
+Addition: 30
+```
+
+### Solutions
+
+#### Solution 1: Add a Division Method
+
+Add this method to the Calculator service:
+
+```go
+func (c *Calculator) Divide(
+	args Args,
+	reply *Reply,
+) error {
+	if args.B == 0 {
+		return fmt.Errorf(
+			"division by zero",
+		)
+	}
+
+	reply.Result = args.A / args.B
+
+	return nil
+}
+```
+
+Import the `fmt` package.
+
+Call it from the client:
+
+```go
+var reply Reply
+
+err := client.Call(
+	"Calculator.Divide",
+	Args{
+		A: 100,
+		B: 20,
+	},
+	&reply,
+)
+
+if err != nil {
+	fmt.Println("Division failed:", err)
+} else {
+	fmt.Println("Division:", reply.Result)
+}
+```
+
+Expected output:
+
+```text
+Division: 5
+```
+
+#### Solution 2: Add an Asynchronous RPC Call
+
+Use separate reply values and completion channels.
+
+```go
+var addReply Reply
+var multiplyReply Reply
+
+addCall := client.Go(
+	"Calculator.Add",
+	Args{A: 10, B: 20},
+	&addReply,
+	make(chan *rpc.Call, 1),
+)
+
+multiplyCall := client.Go(
+	"Calculator.Multiply",
+	Args{A: 10, B: 20},
+	&multiplyReply,
+	make(chan *rpc.Call, 1),
+)
+
+<-addCall.Done
+<-multiplyCall.Done
+
+if addCall.Error != nil {
+	log.Fatal(addCall.Error)
+}
+
+if multiplyCall.Error != nil {
+	log.Fatal(multiplyCall.Error)
+}
+
+fmt.Println("Addition:", addReply.Result)
+fmt.Println("Multiplication:", multiplyReply.Result)
+```
+
+Both operations are started before the client waits for completion.
+
+#### Solution 3: Convert the Calculator to JSON-RPC
+
+On the server, replace the connection handler:
+
+```go
+go server.ServeConn(conn)
+```
+
+With:
+
+```go
+go server.ServeCodec(
+	jsonrpc.NewServerCodec(conn),
+)
+```
+
+Import:
+
+```go
+import "net/rpc/jsonrpc"
+```
+
+On the client, establish the connection using `net.Dial`:
+
+```go
+conn, err := net.Dial(
+	"tcp",
+	"localhost:8080",
+)
+
+if err != nil {
+	log.Fatal(err)
+}
+
+defer conn.Close()
+```
+
+Create the JSON-RPC client:
+
+```go
+client := rpc.NewClientWithCodec(
+	jsonrpc.NewClientCodec(conn),
+)
+
+defer client.Close()
+```
+
+The existing `client.Call` code can remain unchanged.
+
+Restart the server and run the client.
+
+Expected output:
+
+```text
+Addition: 30
+```
+
+---
+
+## Summary
+
+- RPC stands for Remote Procedure Call and allows one application to execute methods on another application over a network.
+- RPC hides much of the network communication behind a method-call interface, but remote calls can fail independently of local function calls.
+- Go provides the `net/rpc` package for implementing basic client-server RPC communication.
+- RPC service types and methods must be exported to be registered.
+- Suitable RPC methods accept two arguments, use a pointer for the reply, and return exactly one `error`.
+- Gob is Go's default binary serialization format for `net/rpc`.
+- Gob requires exported struct fields for serialization and is primarily designed for Go-to-Go communication.
+- The `net/rpc/jsonrpc` package provides JSON-RPC 1.0 communication using JSON encoding.
+- `client.Call` performs synchronous RPC communication and waits for completion.
+- `client.Go` performs asynchronous RPC communication and provides a completion channel.
+- RPC is operation-oriented, while REST is resource-oriented and commonly uses HTTP methods.
+- gRPC is a modern RPC framework that supports streaming, generated service contracts, and advanced communication features.
+- The standard `net/rpc` package has limitations involving context propagation, streaming, service discovery, authentication, and modern distributed-system features.
+- Always handle connection errors, close clients, validate RPC arguments, and wait for asynchronous calls to complete.
+- Choose RPC, REST, or gRPC according to your application's communication requirements rather than using one approach everywhere.

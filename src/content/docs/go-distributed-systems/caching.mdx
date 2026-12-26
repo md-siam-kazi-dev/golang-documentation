@@ -1,23 +1,2375 @@
 ---
 title: "Caching"
-description: "Learn about caching in Go."
 order: 6
 section: "Go - Distributed Systems"
-slug: "caching"
+description: "Learn how to improve Go application performance with caching strategies, expiration, eviction, and concurrency-safe in-memory caches."
 ---
 
-## Overview
+Imagine running a small library where people frequently ask for the same book. If you had to walk to a distant warehouse every time someone requested a popular book, service would be slow. Instead, you could keep frequently requested books on a nearby shelf and retrieve them quickly.
 
-Caching fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Caching works the same way. An application stores copies of frequently used data in a faster location so it does not need to repeatedly access a slower database, API, disk, or computation.
 
-## Key Concepts
+In Go applications, caching can reduce response times, database load, network traffic, and infrastructure costs. However, cached data can become outdated, consume memory, or create concurrency problems when many requests arrive together.
 
-- Understand the core idea behind caching.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+---
 
-## Example
+## 1. Why Caching Matters
+
+Caching stores data temporarily so future requests can reuse it.
+
+Without caching, every request may perform an expensive operation. For example, an API endpoint might query PostgreSQL, call an external service, or calculate a complex report every time a user opens a page.
+
+With caching, the application can reuse a previously computed result.
+
+### 1.1 A Simple Comparison
+
+Consider an application that retrieves a product from a database.
+
+Without caching:
+
+1. A user requests product 101.
+2. The application queries the database.
+3. The database retrieves the product.
+4. The application returns the result.
+5. Another user requests product 101.
+6. The application repeats the database query.
+
+With caching:
+
+1. A user requests product 101.
+2. The application checks the cache.
+3. The cache does not contain the product.
+4. The application queries the database.
+5. The application stores the result in the cache.
+6. Another user requests product 101.
+7. The application returns the cached result.
+
+The second request avoids the database operation.
+
+### 1.2 What Can Be Cached?
+
+Common examples include:
+
+- Frequently accessed database records.
+- User profile information.
+- Product catalog data.
+- Configuration values.
+- API responses.
+- Expensive calculations.
+- Frequently requested reports.
+- Static content and metadata.
+
+Not every value should be cached. Data that changes frequently or must always be current may require a different strategy.
+
+### 1.3 Benefits of Caching
+
+- Lower latency: Memory access is generally faster than database or network access.
+- Reduced database load: Reusing results decreases repeated queries.
+- Lower infrastructure costs: Fewer database queries and external API calls can reduce resource usage.
+- Better scalability: A service can handle more requests when expensive operations are avoided.
+- Improved resilience: A cache may temporarily provide previously stored data when an upstream service is unavailable, if the application explicitly supports stale-data fallback.
+
+### 1.4 Cache Limitations
+
+Caching introduces additional responsibilities.
+
+- Cached values can become outdated.
+- Cache memory is limited.
+- Multiple application instances may have different cached values.
+- Cache invalidation can be difficult.
+- Concurrent requests can create duplicate expensive operations.
+- A cache outage can increase database traffic.
+
+Caching is a performance technique, not a replacement for a reliable source of truth.
+
+### 1.5 Cache Hit and Cache Miss
+
+A cache lookup has two common outcomes.
+
+- Cache hit: The requested key exists and the cached value is valid.
+- Cache miss: The key does not exist, or its cached value has expired.
+
+For example:
+
+```text
+GET /products/101
+
+Cache: product:101 exists
+Result: Cache hit
+
+GET /products/202
+
+Cache: product:202 does not exist
+Result: Cache miss
+```
+
+The application usually retrieves missing data from its original source and then stores it in the cache.
+
+### 1.6 Cache Hit Ratio
+
+The cache hit ratio measures how often requests are served by the cache.
+
+For example, if an application performs 1,000 cache lookups and 800 are hits, its hit ratio is 80%.
+
+A higher hit ratio can indicate effective caching, but it does not automatically mean the application is faster. A cache can have a high hit ratio while still serving outdated or unnecessarily large values.
+
+Track hit ratio together with latency, memory usage, eviction count, and upstream request volume.
+
+---
+
+## 2. Common Caching Patterns
+
+Caching patterns describe how an application reads and writes data between a cache and its primary storage.
+
+Four important patterns are cache-aside, read-through, write-through, and write-behind.
+
+### 2.1 Cache-Aside
+
+Cache-aside is one of the most common application caching patterns.
+
+The application manages the cache directly. It checks the cache before accessing the primary data source.
+
+The read process is:
+
+1. Check whether the requested value exists in the cache.
+2. If it exists, return the cached value.
+3. If it does not exist, retrieve the value from the database.
+4. Store the retrieved value in the cache.
+5. Return the value to the caller.
+
+The write process commonly updates the database first and then invalidates the corresponding cache entry.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+type Product struct {
+	ID    int
+	Name  string
+	Price int
+}
+
+type ProductStore struct {
+	mu       sync.RWMutex
+	database map[int]Product
+	cache    map[int]Product
+}
+
+func NewProductStore() *ProductStore {
+	return &ProductStore{
+		database: map[int]Product{
+			1: {ID: 1, Name: "Keyboard", Price: 50},
+		},
+		cache: make(map[int]Product),
+	}
+}
+
+func (s *ProductStore) Get(id int) (Product, bool) {
+	s.mu.RLock()
+	product, ok := s.cache[id]
+	s.mu.RUnlock()
+
+	if ok {
+		fmt.Println("cache hit")
+		return product, true
+	}
+
+	fmt.Println("cache miss")
+
+	s.mu.RLock()
+	product, ok = s.database[id]
+	s.mu.RUnlock()
+
+	if !ok {
+		return Product{}, false
+	}
+
+	s.mu.Lock()
+	s.cache[id] = product
+	s.mu.Unlock()
+
+	return product, true
+}
+
+func (s *ProductStore) Update(product Product) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.database[product.ID] = product
+	delete(s.cache, product.ID)
+}
+
+func main() {
+	store := NewProductStore()
+
+	first, _ := store.Get(1)
+	fmt.Println(first)
+
+	second, _ := store.Get(1)
+	fmt.Println(second)
+
+	store.Update(Product{
+		ID:    1,
+		Name:  "Mechanical Keyboard",
+		Price: 90,
+	})
+
+	third, _ := store.Get(1)
+	fmt.Println(third)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+cache miss
+{1 Keyboard 50}
+cache hit
+{1 Keyboard 50}
+cache miss
+{1 Mechanical Keyboard 90}
+```
+
+This example uses one mutex for both maps to keep the demonstration simple. A production implementation should also consider duplicate concurrent loads, expiration, and memory limits.
+
+Advantages:
+
+- Simple to implement.
+- The application controls when values enter the cache.
+- Unused data does not need to be cached.
+- Works well with many database-backed applications.
+
+Disadvantages:
+
+- The first request is slower because it must load the data.
+- Application code must manage cache population and invalidation.
+- Concurrent misses can trigger duplicate database queries.
+
+### 2.2 Read-Through
+
+In read-through caching, the cache itself is responsible for retrieving missing data from the underlying storage.
+
+The application asks the cache for a value. If the value is missing, the cache loads it from the configured data source, stores it, and returns it.
+
+```text
+Application
+    |
+    v
+Read-through cache
+    |
+    |-- Cache hit --> Return value
+    |
+    |-- Cache miss --> Load from database
+                           |
+                           v
+                       Store in cache
+                           |
+                           v
+                       Return value
+```
+
+The application does not need to implement the complete cache-miss loading process for every request.
+
+Read-through is useful when the caching layer provides a loader abstraction or manages storage integration.
+
+Go's standard library does not provide a general-purpose read-through cache. You can build this behavior yourself or use an external caching library or service.
+
+### 2.3 Write-Through
+
+In write-through caching, every successful write updates both the cache and the primary data source as part of the write operation.
+
+```text
+Application
+    |
+    v
+Write-through cache
+    |
+    |-- Update database
+    |
+    |-- Update cache
+    |
+    v
+Return result
+```
+
+The goal is to keep the cache synchronized with the primary storage after writes.
+
+A simplified implementation might look like this:
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"errors"
+	"fmt"
+)
+
+type User struct {
+	ID   int
+	Name string
+}
+
+type UserCache struct {
+	database map[int]User
+	cache    map[int]User
+}
+
+func NewUserCache() *UserCache {
+	return &UserCache{
+		database: make(map[int]User),
+		cache:    make(map[int]User),
+	}
+}
+
+func (c *UserCache) Save(user User) error {
+	if user.ID <= 0 {
+		return errors.New("invalid user ID")
+	}
+
+	// Simulate a successful database write.
+	c.database[user.ID] = user
+
+	// Update the cache after the database write.
+	c.cache[user.ID] = user
+
+	return nil
+}
+
+func (c *UserCache) Get(id int) (User, bool) {
+	user, ok := c.cache[id]
+	return user, ok
+}
+
+func main() {
+	cache := NewUserCache()
+
+	err := cache.Save(User{
+		ID:   1,
+		Name: "Siam",
+	})
+	if err != nil {
+		fmt.Println("save failed:", err)
+		return
+	}
+
+	user, ok := cache.Get(1)
+	if !ok {
+		fmt.Println("user not found")
+		return
+	}
+
+	fmt.Println(user)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+{1 Siam}
+```
+
+This example uses maps to represent storage. A real implementation must handle database failures, cache failures, and consistency between the two systems.
+
+Advantages:
+
+- Cache entries are updated during writes.
+- Frequently read values are available immediately after successful writes.
+- It can reduce stale-cache windows.
+
+Disadvantages:
+
+- Writes require additional work.
+- Cache failures need an explicit recovery policy.
+- Updating a database and a separate cache is not automatically an atomic transaction.
+
+### 2.4 Write-Behind
+
+Write-behind, also called write-back caching, updates the cache first and delays writing the change to the primary storage.
+
+```text
+Application
+    |
+    v
+Cache
+    |
+    |-- Store updated value immediately
+    |
+    v
+Background worker
+    |
+    |-- Write to database later
+    |
+    v
+Primary storage
+```
+
+This approach can make writes faster because the application does not wait for every database operation to finish.
+
+For example, a high-volume analytics system may collect counters in memory and periodically persist aggregated values.
+
+However, write-behind introduces a durability risk. If the application crashes before pending changes are persisted, data may be lost.
+
+A reliable implementation needs durable queues or logs, retries, monitoring, and a clear recovery process.
+
+### 2.5 Comparing the Patterns
+
+| Pattern | Read behavior | Write behavior | Main trade-off |
+|---|---|---|---|
+| Cache-aside | Application checks cache | Application updates source and invalidates cache | Simple but requires application logic |
+| Read-through | Cache loads missing values | Depends on implementation | Simplifies reads |
+| Write-through | Cache serves reads | Cache and source are updated | More consistent reads, slower writes |
+| Write-behind | Cache serves reads | Source is updated later | Faster writes, durability complexity |
+
+Choose a pattern based on data consistency requirements, request volume, and failure tolerance.
+
+---
+
+## 3. Time to Live (TTL)
+
+Time to Live, commonly called TTL, defines how long a cached value remains valid.
+
+For example, a product catalog entry might have a TTL of five minutes. After five minutes, the cache treats that entry as expired and the application loads a fresh value.
+
+TTL helps prevent cached data from remaining valid forever.
+
+### 3.1 Why TTL Matters
+
+Imagine an application caches a user's profile.
+
+At 10:00 AM, the cache stores:
+
+```text
+user:1 = { name: "Siam" }
+```
+
+At 10:02 AM, the user changes their name.
+
+If the cache has no expiration or invalidation strategy, other requests may continue seeing the old value.
+
+With a short TTL, the old entry eventually expires and the next request can retrieve the updated data.
+
+TTL is useful when exact cache invalidation is difficult or when some temporary staleness is acceptable.
+
+### 3.2 TTL and Expiration
+
+A cache entry can store its expiration time alongside its value.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+type Entry struct {
+	Value     string
+	ExpiresAt time.Time
+}
+
+func main() {
+	entry := Entry{
+		Value:     "Hello, Go",
+		ExpiresAt: time.Now().Add(2 * time.Second),
+	}
+
+	if time.Now().Before(entry.ExpiresAt) {
+		fmt.Println("cache hit:", entry.Value)
+	} else {
+		fmt.Println("cache expired")
+	}
+
+	time.Sleep(3 * time.Second)
+
+	if time.Now().Before(entry.ExpiresAt) {
+		fmt.Println("cache hit:", entry.Value)
+	} else {
+		fmt.Println("cache expired")
+	}
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+cache hit: Hello, Go
+cache expired
+```
+
+The example uses `time.Time` to track expiration. Go's `time` package also preserves monotonic clock information for values created from the current process, making elapsed-time comparisons more robust against wall-clock adjustments.
+
+### 3.3 Lazy Expiration
+
+Lazy expiration checks whether an entry has expired whenever the application reads it.
+
+```go
+func getValue(entry Entry) (string, bool) {
+	if time.Now().After(entry.ExpiresAt) {
+		return "", false
+	}
+
+	return entry.Value, true
+}
+```
+
+An expired entry is treated as a miss.
+
+The entry may remain in memory until it is accessed or removed by another cleanup process. Therefore, lazy expiration alone may not control memory growth.
+
+### 3.4 Active Expiration
+
+Active expiration periodically scans entries and removes expired values.
+
+```go
+func cleanup(entries map[string]Entry) {
+	now := time.Now()
+
+	for key, entry := range entries {
+		if now.After(entry.ExpiresAt) {
+			delete(entries, key)
+		}
+	}
+}
+```
+
+A background goroutine can call this function periodically.
+
+If other goroutines access the same map, protect it with a mutex or another concurrency-safe design. Never concurrently read and write a normal Go map without synchronization.
+
+### 3.5 Choosing a TTL
+
+TTL depends on how quickly data changes and how much staleness is acceptable.
+
+| Data | Example TTL |
+|---|---|
+| Frequently changing account balance | Avoid caching or use a very short TTL |
+| Product catalog | 1–5 minutes |
+| Public configuration | 5–30 minutes |
+| Weather response | 5–15 minutes |
+| Static reference data | Hours or longer |
+
+These are illustrative starting points, not universal rules.
+
+A shorter TTL usually improves freshness but increases cache misses and upstream requests. A longer TTL can improve performance but may serve outdated values for longer.
+
+### 3.6 TTL Jitter
+
+If thousands of entries receive exactly the same TTL, they may expire together and generate a sudden burst of database requests.
+
+TTL jitter adds a small random variation to expiration times.
+
+For example:
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"math/rand"
+	"time"
+)
+
+func ttlWithJitter(base time.Duration) time.Duration {
+	percentage := rand.Intn(21) - 10
+	return base + base*time.Duration(percentage)/100
+}
+
+func main() {
+	base := 5 * time.Minute
+
+	for i := 0; i < 3; i++ {
+		fmt.Println(ttlWithJitter(base))
+	}
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+4m35s
+5m10s
+4m55s
+```
+
+The exact output varies because the duration is randomized.
+
+For production systems, use a suitable random source and ensure the jitter range matches the application's expiration policy.
+
+---
+
+## 4. Cache Eviction Policies
+
+A cache has limited memory. When it reaches its capacity, it needs a strategy for deciding which entries to remove.
+
+This process is called eviction.
+
+Eviction is different from expiration. Expiration removes entries because their TTL has passed. Eviction removes entries because the cache needs space or because a policy decides they are no longer useful.
+
+Two common policies are LRU and LFU.
+
+### 4.1 Least Recently Used (LRU)
+
+LRU means Least Recently Used.
+
+It removes the entry that has not been accessed for the longest time.
+
+Suppose a cache has a capacity of three entries:
+
+```text
+Cache:
+A -> used recently
+B -> used a long time ago
+C -> used recently
+```
+
+When a new entry arrives, B is removed.
+
+LRU assumes recently accessed data is more likely to be requested again.
+
+Common use cases include:
+
+- Recently viewed product details.
+- Frequently accessed application configuration.
+- Local response caches.
+- Recently used metadata.
+
+### 4.2 LRU Implementation Idea
+
+A common LRU design combines:
+
+- A map for fast key lookup.
+- A doubly linked list for tracking access order.
+
+The map provides approximately constant-time lookup. The linked list moves recently accessed entries to the front and keeps the least recently used entry at the back.
+
+Go provides the `container/list` package for doubly linked lists.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+type Entry struct {
+	Key   string
+	Value string
+}
+
+type LRU struct {
+	capacity int
+	items    map[string]*list.Element
+	order    *list.List
+}
+
+func NewLRU(capacity int) *LRU {
+	if capacity <= 0 {
+		panic("capacity must be positive")
+	}
+
+	return &LRU{
+		capacity: capacity,
+		items:    make(map[string]*list.Element),
+		order:    list.New(),
+	}
+}
+
+func (l *LRU) Get(key string) (string, bool) {
+	element, ok := l.items[key]
+	if !ok {
+		return "", false
+	}
+
+	l.order.MoveToFront(element)
+
+	entry := element.Value.(*Entry)
+	return entry.Value, true
+}
+
+func (l *LRU) Set(key, value string) {
+	if element, ok := l.items[key]; ok {
+		element.Value.(*Entry).Value = value
+		l.order.MoveToFront(element)
+		return
+	}
+
+	entry := &Entry{
+		Key:   key,
+		Value: value,
+	}
+
+	element := l.order.PushFront(entry)
+	l.items[key] = element
+
+	if l.order.Len() > l.capacity {
+		oldest := l.order.Back()
+		oldEntry := oldest.Value.(*Entry)
+
+		delete(l.items, oldEntry.Key)
+		l.order.Remove(oldest)
+	}
+}
+
+func main() {
+	cache := NewLRU(2)
+
+	cache.Set("a", "Apple")
+	cache.Set("b", "Banana")
+
+	cache.Get("a")
+
+	cache.Set("c", "Cherry")
+
+	_, exists := cache.Get("b")
+	fmt.Println("b exists:", exists)
+
+	value, exists := cache.Get("a")
+	fmt.Println("a:", value, exists)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+b exists: false
+a: Apple true
+```
+
+The cache initially contains a and b. Accessing a makes it the most recently used entry. Adding c evicts b.
+
+This implementation is not safe for concurrent use. A production cache should protect the map and list with a mutex or provide another synchronization mechanism.
+
+### 4.3 Least Frequently Used (LFU)
+
+LFU means Least Frequently Used.
+
+It removes the entry with the lowest access frequency.
+
+Suppose the cache contains:
+
+```text
+A -> 10 accesses
+B -> 2 accesses
+C -> 7 accesses
+```
+
+When the cache needs space, B is the likely eviction candidate.
+
+LFU assumes frequently requested data will continue to be useful.
+
+Common use cases include:
+
+- Stable reference data.
+- Popular product information.
+- Frequently requested API metadata.
+- Workloads with predictable access patterns.
+
+### 4.4 LRU vs LFU
+
+| Feature | LRU | LFU |
+|---|---|---|
+| Eviction decision | Least recently accessed | Least frequently accessed |
+| Tracks | Access order | Access count |
+| Best for | Recently used data | Frequently used data |
+| Main limitation | Can forget frequently used older entries | Old high-frequency entries may stay too long |
+
+LFU implementations may need aging or decay so historical popularity does not dominate future decisions.
+
+For example, a product that was popular last month but is rarely requested today should eventually lose its high frequency score.
+
+### 4.5 Other Eviction Policies
+
+Other useful policies include:
+
+- FIFO: Removes the oldest inserted entry.
+- Random: Removes a randomly selected entry.
+- TTL-based: Removes entries that have expired.
+- Size-based: Removes entries until memory usage is within a limit.
+
+The best policy depends on the access pattern and memory constraints.
+
+---
+
+## 5. In-Memory Caching in Go
+
+An in-memory cache stores values inside the application's process.
+
+It is usually faster than accessing a remote cache because it avoids network communication.
+
+Go provides several standard-library tools that can help implement in-memory caching.
+
+### 5.1 Using a Map and Mutex
+
+A normal Go map is not safe for concurrent read and write operations.
+
+If multiple goroutines access a shared map, use synchronization such as `sync.Mutex` or `sync.RWMutex`.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+type Cache struct {
+	mu    sync.RWMutex
+	items map[string]string
+}
+
+func NewCache() *Cache {
+	return &Cache{
+		items: make(map[string]string),
+	}
+}
+
+func (c *Cache) Set(key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.items[key] = value
+}
+
+func (c *Cache) Get(key string) (string, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	value, ok := c.items[key]
+	return value, ok
+}
+
+func main() {
+	cache := NewCache()
+
+	cache.Set("language", "Go")
+
+	value, ok := cache.Get("language")
+	fmt.Println(value, ok)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Go true
+```
+
+`sync.RWMutex` allows multiple readers to access the map simultaneously. A writer must obtain an exclusive lock.
+
+### 5.2 Understanding sync.Mutex
+
+`sync.Mutex` provides exclusive access.
+
+Only one goroutine can hold the lock at a time.
+
+```go
+var mu sync.Mutex
+
+mu.Lock()
+
+// Access shared data.
+
+mu.Unlock()
+```
+
+Always release a lock after completing the protected operation.
+
+Using `defer` is often a convenient way to ensure the lock is released when a function returns.
+
+```go
+func update() {
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Modify shared state.
+}
+```
+
+Do not hold locks while performing slow network requests or database queries unless the synchronization design explicitly requires it.
+
+### 5.3 Understanding sync.RWMutex
+
+`sync.RWMutex` supports two kinds of access:
+
+- Read lock: Multiple readers can hold `RLock` simultaneously.
+- Write lock: Only one writer can hold `Lock`, and it excludes all readers.
+
+Use it when reads are frequent and writes are relatively uncommon.
+
+However, `RWMutex` is not automatically faster than `Mutex`. Benchmark the actual workload before choosing one.
+
+### 5.4 Using sync.Map
+
+Go also provides `sync.Map`, a concurrency-safe map designed for certain access patterns.
+
+It can be useful when:
+
+- Entries are written once and read many times.
+- Different goroutines mostly access separate keys.
+- The application does not need complex operations across multiple entries.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+)
+
+func main() {
+	var cache sync.Map
+
+	cache.Store("language", "Go")
+	cache.Store("version", "1.22")
+
+	value, ok := cache.Load("language")
+	if ok {
+		fmt.Println(value)
+	}
+
+	cache.Delete("version")
+
+	_, exists := cache.Load("version")
+	fmt.Println("version exists:", exists)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Go
+version exists: false
+```
+
+Important `sync.Map` methods include:
+
+| Method | Purpose |
+|---|---|
+| `Store` | Add or update a value |
+| `Load` | Retrieve a value |
+| `LoadOrStore` | Load an existing value or store a new one |
+| `LoadAndDelete` | Retrieve and delete an entry |
+| `Delete` | Remove an entry |
+| `Range` | Iterate over entries |
+
+`sync.Map` does not provide automatic TTL, LRU eviction, or a maximum memory limit. You must implement those features separately if required.
+
+### 5.5 Choosing Between Map and sync.Map
+
+| Feature | Map with Mutex | sync.Map |
+|---|---|---|
+| Type safety | Strong with typed maps | Values use `any` |
+| Complex operations | Easier to coordinate | More difficult |
+| TTL support | Implement manually | Implement manually |
+| Eviction support | Implement manually | Implement manually |
+| Concurrent access | Protected by mutex | Built in |
+
+For many application caches, a typed map with `sync.RWMutex` is easier to understand and maintain.
+
+---
+
+## 6. Preventing Cache Stampedes
+
+A cache stampede occurs when many requests attempt to load the same missing or expired value at approximately the same time.
+
+Imagine a popular product has just expired from the cache.
+
+A large number of users request that product together. Every request sees a cache miss and independently queries the database.
+
+```text
+Request 1 ---- Cache miss ---- Database query
+Request 2 ---- Cache miss ---- Database query
+Request 3 ---- Cache miss ---- Database query
+Request 4 ---- Cache miss ---- Database query
+Request 5 ---- Cache miss ---- Database query
+```
+
+Instead of reducing database traffic, the cache creates a sudden burst of duplicate work.
+
+This can overload the database or an external service.
+
+### 6.1 Why Cache Stampedes Happen
+
+Common causes include:
+
+- Popular entries expiring simultaneously.
+- Many concurrent requests for the same key.
+- A cache being cleared or restarted.
+- A database response taking a long time.
+- A sudden increase in traffic.
+
+A cache stampede is especially dangerous when the underlying operation is expensive.
+
+### 6.2 Using a Mutex
+
+One simple approach is to use a mutex around the loading operation.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+type Cache struct {
+	mu    sync.Mutex
+	value string
+	ready bool
+}
+
+func (c *Cache) Get() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.ready {
+		return c.value
+	}
+
+	fmt.Println("loading from database")
+	time.Sleep(time.Second)
+
+	c.value = "Product data"
+	c.ready = true
+
+	return c.value
+}
+
+func main() {
+	cache := &Cache{}
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+			fmt.Println(cache.Get())
+		}()
+	}
+
+	wg.Wait()
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+loading from database
+Product data
+Product data
+Product data
+```
+
+Only one goroutine performs the loading operation.
+
+However, the mutex remains locked during the slow operation. Requests for unrelated keys would also wait if they shared this same mutex.
+
+A production design should use synchronization at an appropriate key or operation level.
+
+### 6.3 Using singleflight
+
+The `singleflight` package prevents duplicate concurrent function calls for the same key.
+
+It is part of `golang.org/x/sync`, an external Go module. It is not included in the Go standard library.
+
+When multiple goroutines request the same key, one function call executes and the others receive its result.
+
+This is particularly useful for preventing cache stampedes.
+
+Install the external dependency:
+
+```bash
+go get golang.org/x/sync/singleflight
+```
+
+Example:
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
+)
+
+var group singleflight.Group
+
+func loadProduct(id string) (any, error) {
+	result, err, shared := group.Do(id, func() (any, error) {
+		fmt.Println("loading product:", id)
+
+		time.Sleep(time.Second)
+
+		return "Product " + id, nil
+	})
+
+	fmt.Println("shared result:", shared)
+
+	return result, err
+}
+
+func main() {
+	var wg sync.WaitGroup
+
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			value, err := loadProduct("101")
+			if err != nil {
+				fmt.Println(err)
+				return
+			}
+
+			fmt.Println(value)
+		}()
+	}
+
+	wg.Wait()
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+loading product: 101
+shared result: true
+Product 101
+shared result: true
+Product 101
+shared result: true
+Product 101
+```
+
+The ordering of the output lines can vary because goroutines run concurrently. The important behavior is that the loading message appears once.
+
+The shared result indicates whether the result was shared with another caller. Its value can depend on timing, so do not use it as a correctness condition.
+
+### 6.4 Combining Cache and singleflight
+
+In a real application, `singleflight` should normally be used with a cache.
+
+The flow is:
+
+1. Check the cache.
+2. If the value exists, return it.
+3. If the value is missing, call `singleflight.Do`.
+4. Check the cache again inside the shared function.
+5. Load from the database only if the value is still missing.
+6. Store the result in the cache.
+7. Return the result to all waiting callers.
+
+Checking the cache again inside the shared function is important because another request may have populated it between the first lookup and the shared operation.
+
+`singleflight` only coordinates calls within the same process. If multiple application instances run independently, each instance has its own group. Distributed coordination requires a different approach.
+
+### 6.5 Other Stampede Prevention Techniques
+
+Useful techniques include:
+
+- TTL jitter to spread expiration times.
+- Background refresh before entries expire.
+- Serving stale data temporarily when acceptable.
+- Request coalescing with `singleflight`.
+- Limiting concurrent database requests.
+- Applying timeouts to expensive loading operations.
+
+No single technique solves every workload. Combine them according to the application's consistency and availability requirements.
+
+---
+
+## 7. HTTP Caching Headers
+
+HTTP caching allows browsers, proxies, and CDNs to reuse responses.
+
+Instead of sending every request to the origin server, a client or intermediary can reuse a previously stored response when the caching rules permit it.
+
+Go applications can control HTTP caching behavior using response headers.
+
+### 7.1 Cache-Control
+
+`Cache-Control` defines caching directives.
+
+For example:
+
+```http
+Cache-Control: public, max-age=300
+```
+
+This tells compatible caches that the response can be stored by shared caches and is fresh for 300 seconds.
+
+Common directives include:
+
+| Directive | Meaning |
+|---|---|
+| `public` | Response may be stored by shared caches |
+| `private` | Response is intended for a private cache |
+| `no-cache` | Stored response must be revalidated before reuse |
+| `no-store` | Do not store the response |
+| `max-age=300` | Response is fresh for 300 seconds |
+| `s-maxage=300` | Freshness lifetime for shared caches |
+| `must-revalidate` | Stale responses must be revalidated before reuse |
+
+`no-cache` does not mean that a response cannot be stored. It means the response must be validated before it is reused.
+
+For sensitive responses, use an appropriate `private` or `no-store` policy.
+
+### 7.2 Expires
+
+The `Expires` header provides an absolute expiration date.
+
+Example:
+
+```http
+Expires: Wed, 31 Dec 2026 12:00:00 GMT
+```
+
+`Cache-Control: max-age` is generally preferred for modern HTTP caching because it defines freshness as a duration.
+
+### 7.3 ETag
+
+An `ETag` is a validator representing a particular version of a resource.
+
+For example:
+
+```http
+ETag: "product-v12"
+```
+
+A client can send that value in a later request:
+
+```http
+If-None-Match: "product-v12"
+```
+
+If the resource has not changed, the server can respond with:
+
+```http
+HTTP/1.1 304 Not Modified
+```
+
+The client can reuse its stored representation instead of downloading the complete response again.
+
+### 7.4 Last-Modified
+
+The `Last-Modified` header indicates when a resource was last changed.
+
+Example:
+
+```http
+Last-Modified: Sat, 26 Dec 2026 10:00:00 GMT
+```
+
+A client can send:
+
+```http
+If-Modified-Since: Sat, 26 Dec 2026 10:00:00 GMT
+```
+
+The server can return `304 Not Modified` if the resource has not changed since that time.
+
+`ETag` and `Last-Modified` can both be used as cache validators.
+
+### 7.5 Setting Cache Headers in Go
+
+Go's `net/http` package makes it easy to set caching headers.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"time"
+)
+
+func productHandler(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+
+	fmt.Fprintln(w, "Product catalog")
+}
+
+func main() {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /products", productHandler)
+
+	server := &http.Server{
+		Addr:              ":8080",
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	fmt.Println("server running on :8080")
+
+	if err := server.ListenAndServe(); err != nil &&
+		err != http.ErrServerClosed {
+		fmt.Println("server error:", err)
+	}
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+In another terminal:
+
+```bash
+curl -i http://localhost:8080/products
+```
+
+Expected response headers include:
+
+```http
+HTTP/1.1 200 OK
+Cache-Control: public, max-age=300
+Content-Type: text/plain; charset=utf-8
+```
+
+The response body is:
+
+```text
+Product catalog
+```
+
+### 7.6 Implementing ETag Validation
+
+The following example uses a fixed product representation and a fixed ETag.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+func productHandler(w http.ResponseWriter, r *http.Request) {
+	etag := `"product-v1"`
+
+	w.Header().Set("Cache-Control", "public, max-age=60")
+	w.Header().Set("ETag", etag)
+
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/plain")
+	fmt.Fprintln(w, "Mechanical Keyboard")
+}
+
+func main() {
+	http.HandleFunc("GET /product", productHandler)
+
+	fmt.Println("server running on :8080")
+
+	if err := http.ListenAndServe(":8080", nil); err != nil {
+		fmt.Println("server error:", err)
+	}
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+First request:
+
+```bash
+curl -i http://localhost:8080/product
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Cache-Control: public, max-age=60
+ETag: "product-v1"
+Content-Type: text/plain
+
+Mechanical Keyboard
+```
+
+Second request:
+
+```bash
+curl -i -H 'If-None-Match: "product-v1"' \
+	http://localhost:8080/product
+```
+
+Expected response:
+
+```http
+HTTP/1.1 304 Not Modified
+Cache-Control: public, max-age=60
+ETag: "product-v1"
+```
+
+The server does not send the product body for the second request.
+
+A production application should generate validators from the actual resource version or representation. It should also account for HTTP conditional request rules, including multiple ETags and wildcard values, rather than relying on simple string equality.
+
+### 7.7 Important HTTP Cache Considerations
+
+HTTP caching is different from an application's in-memory cache.
+
+An in-memory cache is controlled by the application process. HTTP caching can involve browsers, reverse proxies, and CDNs.
+
+Be careful when caching personalized responses. A response containing private user information must not accidentally be reused by another user through a shared cache.
+
+For example, a public product catalog may be safe to cache publicly, while a user's account information usually needs a private caching policy or `no-store`.
+
+---
+
+## 8. Building an LRU-Like Cache with TTL
+
+Now combine the important concepts into a small in-memory cache.
+
+The implementation will support:
+
+- String keys and values.
+- A maximum number of entries.
+- TTL expiration.
+- LRU-like eviction.
+- Concurrent access.
+- Loading data through a slow function.
+- Avoiding duplicate concurrent loads for the same key.
+
+The implementation uses only the Go standard library.
+
+It is called LRU-like because it uses access order for eviction. It does not implement advanced production features such as byte-based memory limits, distributed invalidation, or background refresh.
+
+### 8.1 Project Structure
+
+Create a project:
+
+```bash
+mkdir go-cache-example
+cd go-cache-example
+
+go mod init go-cache-example
+```
+
+Project structure:
+
+```text
+go-cache-example/
+├── main.go
+└── go.mod
+```
+
+### 8.2 Define the Cache Entry
+
+Each entry stores its value and expiration time.
+
+```go
+type CacheEntry struct {
+	Value     string
+	ExpiresAt time.Time
+}
+```
+
+The cache also needs to track access order. We will use `container/list` for this.
+
+### 8.3 Define the Cache Structure
+
+```go
+type Cache struct {
+	mu       sync.Mutex
+	capacity int
+	ttl      time.Duration
+	items    map[string]*list.Element
+	order    *list.List
+}
+```
+
+The fields have different responsibilities:
+
+- `mu` protects shared cache state.
+- `capacity` defines the maximum entry count.
+- `ttl` defines the expiration duration.
+- `items` maps keys to linked-list elements.
+- `order` tracks which entries were accessed most recently.
+
+The front of the list contains the most recently used entry. The back contains the least recently used entry.
+
+### 8.4 Create the Cache
+
+```go
+func NewCache(capacity int, ttl time.Duration) *Cache {
+	if capacity <= 0 {
+		panic("cache capacity must be positive")
+	}
+
+	if ttl <= 0 {
+		panic("cache TTL must be positive")
+	}
+
+	return &Cache{
+		capacity: capacity,
+		ttl:      ttl,
+		items:    make(map[string]*list.Element),
+		order:    list.New(),
+	}
+}
+```
+
+The constructor validates the configuration before creating the cache.
+
+A zero or negative capacity would make the eviction policy meaningless. A non-positive TTL would make every inserted entry immediately invalid or otherwise unsuitable for this example.
+
+### 8.5 Define the List Entry
+
+Each linked-list element stores a key and its cache entry.
+
+```go
+type cacheItem struct {
+	Key   string
+	Entry CacheEntry
+}
+```
+
+The list stores pointers to `cacheItem` values.
+
+The map points to those same list elements so lookups can find an entry without scanning the list.
+
+### 8.6 Implement Get
+
+The `Get` method retrieves a value.
+
+It must:
+
+1. Lock the cache.
+2. Check whether the key exists.
+3. Check whether the entry has expired.
+4. Remove expired entries.
+5. Move valid entries to the front.
+6. Return the value.
+
+```go
+func (c *Cache) Get(key string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	element, ok := c.items[key]
+	if !ok {
+		return "", false
+	}
+
+	item := element.Value.(*cacheItem)
+
+	if time.Now().After(item.Entry.ExpiresAt) {
+		delete(c.items, key)
+		c.order.Remove(element)
+
+		return "", false
+	}
+
+	c.order.MoveToFront(element)
+
+	return item.Entry.Value, true
+}
+```
+
+The method uses an exclusive lock because reading a value also changes the access order.
+
+Even though the returned value is read-only, moving the linked-list element modifies shared state.
+
+### 8.7 Implement Set
+
+The `Set` method inserts or updates an entry.
+
+If the key already exists, update its value and expiration time and move it to the front.
+
+If it is new, add it to the front.
+
+If the cache exceeds its capacity, remove the last element.
+
+```go
+func (c *Cache) Set(key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	expiresAt := time.Now().Add(c.ttl)
+
+	if element, ok := c.items[key]; ok {
+		item := element.Value.(*cacheItem)
+
+		item.Entry = CacheEntry{
+			Value:     value,
+			ExpiresAt: expiresAt,
+		}
+
+		c.order.MoveToFront(element)
+		return
+	}
+
+	item := &cacheItem{
+		Key: key,
+		Entry: CacheEntry{
+			Value:     value,
+			ExpiresAt: expiresAt,
+		},
+	}
+
+	element := c.order.PushFront(item)
+	c.items[key] = element
+
+	if c.order.Len() > c.capacity {
+		c.evictOldest()
+	}
+}
+```
+
+The expiration time is reset whenever a value is updated.
+
+### 8.8 Implement Eviction
+
+The oldest entry is located at the back of the linked list.
+
+```go
+func (c *Cache) evictOldest() {
+	oldest := c.order.Back()
+	if oldest == nil {
+		return
+	}
+
+	item := oldest.Value.(*cacheItem)
+
+	delete(c.items, item.Key)
+	c.order.Remove(oldest)
+}
+```
+
+The cache removes the key from the map and the element from the linked list.
+
+Both operations are necessary. Removing only one would leave inconsistent cache state.
+
+This method is called while the cache mutex is already locked. It should not attempt to lock the same mutex again.
+
+### 8.9 Implement Delete
+
+It is useful to support explicit invalidation.
+
+```go
+func (c *Cache) Delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	element, ok := c.items[key]
+	if !ok {
+		return
+	}
+
+	delete(c.items, key)
+	c.order.Remove(element)
+}
+```
+
+Applications can call `Delete` after updating a database record.
+
+### 8.10 Add a Slow Function
+
+Now create a function that simulates retrieving data from a database or external API.
+
+```go
+func loadSlow(key string) (string, error) {
+	fmt.Println("loading from database:", key)
+
+	time.Sleep(2 * time.Second)
+
+	return "Data for " + key, nil
+}
+```
+
+The two-second delay represents an expensive operation.
+
+A real application would call a database repository or an external API client instead.
+
+### 8.11 Add Cache-Aside Loading
+
+Create a function that checks the cache before calling the slow function.
+
+```go
+func getData(cache *Cache, key string) (string, error) {
+	if value, ok := cache.Get(key); ok {
+		fmt.Println("cache hit:", key)
+		return value, nil
+	}
+
+	fmt.Println("cache miss:", key)
+
+	value, err := loadSlow(key)
+	if err != nil {
+		return "", err
+	}
+
+	cache.Set(key, value)
+
+	return value, nil
+}
+```
+
+This is cache-aside behavior.
+
+However, two concurrent requests can both miss the cache and call `loadSlow` simultaneously. We will improve this in the next step.
+
+### 8.12 Add singleflight Protection
+
+The following complete implementation uses the external `golang.org/x/sync/singleflight` package.
+
+The LRU-like cache itself still uses only the standard library.
+
+Install the dependency:
+
+```bash
+go get golang.org/x/sync/singleflight
+```
+
+Create `main.go`:
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"container/list"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
+)
+
+type CacheEntry struct {
+	Value     string
+	ExpiresAt time.Time
+}
+
+type cacheItem struct {
+	Key   string
+	Entry CacheEntry
+}
+
+type Cache struct {
+	mu       sync.Mutex
+	capacity int
+	ttl      time.Duration
+	items    map[string]*list.Element
+	order    *list.List
+}
+
+func NewCache(capacity int, ttl time.Duration) *Cache {
+	if capacity <= 0 {
+		panic("cache capacity must be positive")
+	}
+
+	if ttl <= 0 {
+		panic("cache TTL must be positive")
+	}
+
+	return &Cache{
+		capacity: capacity,
+		ttl:      ttl,
+		items:    make(map[string]*list.Element),
+		order:    list.New(),
+	}
+}
+
+func (c *Cache) Get(key string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	element, ok := c.items[key]
+	if !ok {
+		return "", false
+	}
+
+	item := element.Value.(*cacheItem)
+
+	if time.Now().After(item.Entry.ExpiresAt) {
+		delete(c.items, key)
+		c.order.Remove(element)
+
+		return "", false
+	}
+
+	c.order.MoveToFront(element)
+
+	return item.Entry.Value, true
+}
+
+func (c *Cache) Set(key, value string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	expiresAt := time.Now().Add(c.ttl)
+
+	if element, ok := c.items[key]; ok {
+		item := element.Value.(*cacheItem)
+
+		item.Entry = CacheEntry{
+			Value:     value,
+			ExpiresAt: expiresAt,
+		}
+
+		c.order.MoveToFront(element)
+		return
+	}
+
+	item := &cacheItem{
+		Key: key,
+		Entry: CacheEntry{
+			Value:     value,
+			ExpiresAt: expiresAt,
+		},
+	}
+
+	element := c.order.PushFront(item)
+	c.items[key] = element
+
+	if c.order.Len() > c.capacity {
+		c.evictOldest()
+	}
+}
+
+func (c *Cache) evictOldest() {
+	oldest := c.order.Back()
+	if oldest == nil {
+		return
+	}
+
+	item := oldest.Value.(*cacheItem)
+
+	delete(c.items, item.Key)
+	c.order.Remove(oldest)
+}
+
+func (c *Cache) Delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	element, ok := c.items[key]
+	if !ok {
+		return
+	}
+
+	delete(c.items, key)
+	c.order.Remove(element)
+}
+
+func loadSlow(key string) (string, error) {
+	fmt.Println("loading from database:", key)
+
+	time.Sleep(2 * time.Second)
+
+	if key == "" {
+		return "", errors.New("empty key")
+	}
+
+	return "Data for " + key, nil
+}
+
+var group singleflight.Group
+
+func getData(cache *Cache, key string) (string, error) {
+	if value, ok := cache.Get(key); ok {
+		fmt.Println("cache hit:", key)
+		return value, nil
+	}
+
+	fmt.Println("cache miss:", key)
+
+	result, err, _ := group.Do(key, func() (any, error) {
+		// Another request may have filled the cache
+		// after the first lookup.
+		if value, ok := cache.Get(key); ok {
+			return value, nil
+		}
+
+		value, err := loadSlow(key)
+		if err != nil {
+			return nil, err
+		}
+
+		cache.Set(key, value)
+
+		return value, nil
+	})
+
+	if err != nil {
+		return "", err
+	}
+
+	value, ok := result.(string)
+	if !ok {
+		return "", errors.New("unexpected cached value type")
+	}
+
+	return value, nil
+}
+
+func main() {
+	cache := NewCache(3, 10*time.Second)
+
+	var wg sync.WaitGroup
+
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+
+		go func(id int) {
+			defer wg.Done()
+
+			value, err := getData(cache, "product:101")
+			if err != nil {
+				fmt.Println("request error:", err)
+				return
+			}
+
+			fmt.Printf("request %d: %s\n", id, value)
+		}(i + 1)
+	}
+
+	wg.Wait()
+
+	fmt.Println("requesting the same product again")
+
+	value, err := getData(cache, "product:101")
+	if err != nil {
+		fmt.Println("request error:", err)
+		return
+	}
+
+	fmt.Println("result:", value)
+}
+```
+
+### 8.13 Run the Complete Example
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+cache miss: product:101
+loading from database: product:101
+cache miss: product:101
+cache miss: product:101
+request 3: Data for product:101
+request 1: Data for product:101
+request 2: Data for product:101
+requesting the same product again
+cache hit: product:101
+result: Data for product:101
+```
+
+The exact order of concurrent request output may vary.
+
+The important observations are:
+
+- The first group of requests initially misses the cache.
+- Only one slow loading operation runs for the same key.
+- All three requests receive the same result.
+- The later request is served directly from the cache.
+
+### 8.14 Test the TTL
+
+The cache uses a ten-second TTL.
+
+You can test expiration by waiting longer than the TTL before requesting the value again.
+
+For a quick demonstration, change:
+
+```go
+cache := NewCache(3, 10*time.Second)
+```
+
+to:
+
+```go
+cache := NewCache(3, 2*time.Second)
+```
+
+Then add this before the final request:
+
+```go
+time.Sleep(3 * time.Second)
+```
+
+The next request should miss the cache and trigger another slow load.
+
+Expected output will include another:
+
+```text
+cache miss: product:101
+loading from database: product:101
+```
+
+This demonstrates lazy expiration: the expired entry is removed when the application tries to retrieve it.
+
+### 8.15 Test LRU Eviction
+
+The cache has a capacity of three entries.
+
+You can test eviction by adding:
+
+```go
+cache.Set("a", "Apple")
+cache.Set("b", "Banana")
+cache.Set("c", "Cherry")
+
+cache.Get("a")
+
+cache.Set("d", "Durian")
+
+_, exists := cache.Get("b")
+fmt.Println("b exists:", exists)
+```
+
+Expected output:
+
+```text
+b exists: false
+```
+
+Because a was accessed recently, b becomes the least recently used entry and is evicted when d is inserted.
+
+### 8.16 Run the Race Detector
+
+Concurrent cache implementations should be tested with Go's race detector.
+
+Run:
+
+```bash
+go run -race main.go
+```
+
+The race detector helps identify unsynchronized memory access.
+
+You should also write unit tests for:
+
+- Cache hits and misses.
+- TTL expiration.
+- Updating existing keys.
+- LRU eviction.
+- Explicit deletion.
+- Concurrent reads and writes.
+- Concurrent loading of the same key.
+- Loader errors.
+
+### 8.17 Production Improvements
+
+The example is a learning implementation, not a complete production cache.
+
+A production cache may also need:
+
+- A maximum memory or byte-size limit, not just a maximum entry count.
+- Background cleanup of expired entries.
+- Context-aware loading functions.
+- Per-key load coordination.
+- Metrics for hits, misses, evictions, and load errors.
+- Error handling and fallback policies.
+- TTL jitter.
+- Protection against unbounded key creation.
+- Careful handling of mutable values.
+- A distributed cache when multiple application instances need shared state.
+
+The current cache stores strings, which are immutable values. If it stored pointers to mutable structs, callers could modify cached objects outside the cache's lock. Use copying or an explicit ownership strategy to avoid data races and unintended changes.
+
+---
+
+## 9. Cache Design in Distributed Applications
+
+An in-memory cache belongs to one application process. This matters when a Go application runs multiple instances behind a load balancer.
+
+Imagine three application instances:
+
+```text
+             Load Balancer
+              /    |    \
+             /     |     \
+            v      v      v
+         App 1   App 2   App 3
+           |       |       |
+         Cache   Cache   Cache
+```
+
+Each application has its own memory.
+
+If App 1 caches a user's updated profile, App 2 and App 3 do not automatically receive that update.
+
+This is a cache consistency problem.
+
+### 9.1 Local Cache
+
+A local cache stores values inside the application process.
+
+Advantages:
+
+- Very low latency.
+- No network request to retrieve cached values.
+- Easy to implement.
+- Useful for small, frequently accessed data.
+
+Disadvantages:
+
+- Each instance has separate cache contents.
+- Data is lost when the process restarts.
+- Memory is limited to the process.
+- Cache invalidation across instances is difficult.
+
+Local caches are suitable for data that can tolerate temporary differences between instances.
+
+### 9.2 Distributed Cache
+
+A distributed cache stores data in a separate service that multiple application instances can access.
+
+A common example is Redis.
+
+```text
+             Load Balancer
+              /    |    \
+             /     |     \
+            v      v      v
+         App 1   App 2   App 3
+             \     |     /
+              \    |    /
+               v   v   v
+              Redis
+                 |
+                 v
+              Database
+```
+
+All application instances can read and update the same cache.
+
+Advantages:
+
+- Shared cache data across instances.
+- Cache contents can survive application restarts.
+- Cache memory can be managed independently.
+- Supports coordination patterns beyond a single process.
+
+Disadvantages:
+
+- Requires network communication.
+- Introduces another service to operate.
+- Network failures can affect cache access.
+- Requires authentication, monitoring, and resource management.
+
+Redis is an external service, not part of the Go standard library.
+
+### 9.3 Choosing Local or Distributed Caching
+
+| Requirement | Suitable approach |
+|---|---|
+| Small data used by one process | Local cache |
+| Shared data across application instances | Distributed cache |
+| Extremely low lookup latency | Local cache |
+| Centralized invalidation | Distributed cache |
+| Temporary per-instance computation results | Local cache |
+| Shared session or coordination data | Distributed cache, with careful consistency design |
+
+Some systems use both approaches.
+
+For example, a Go application may keep a small local cache for extremely frequent reads while using Redis as a shared cache across instances.
+
+### 9.4 Cache Invalidation Strategies
+
+Cache invalidation means removing or updating cached data when the source changes.
+
+Common approaches include:
+
+- TTL expiration: Let values expire automatically.
+- Explicit deletion: Delete a key after a successful database update.
+- Write-through update: Update the cache whenever the source is updated.
+- Event-based invalidation: Publish an event when data changes so other services can invalidate their entries.
+
+For example:
+
+```text
+User profile updated
+        |
+        v
+Database update succeeds
+        |
+        v
+Publish UserUpdated event
+        |
+        v
+Application instances receive event
+        |
+        v
+Invalidate user:101
+```
+
+Event-based invalidation can help coordinate distributed systems, but it requires reliable event delivery and handling for missed or duplicated events.
+
+### 9.5 The Cache Consistency Trade-Off
+
+A cache introduces another copy of data.
+
+The application must decide how closely that copy should match the primary database.
+
+For some data, a few seconds of staleness is acceptable. For other data, even a short delay may cause serious problems.
+
+For example:
+
+- Product descriptions can often tolerate brief staleness.
+- A public article's view count may be updated asynchronously.
+- Account balances and payment state need much stronger consistency guarantees.
+
+Do not assume caching is appropriate for every database query.
+
+---
+
+## 10. Cache Monitoring and Performance
+
+A cache should be measured rather than judged only by whether it appears to work.
+
+Without monitoring, a cache can consume memory while providing little performance improvement.
+
+### 10.1 Important Metrics
+
+| Metric | Meaning |
+|---|---|
+| Cache hits | Number of successful cache lookups |
+| Cache misses | Number of unsuccessful lookups |
+| Hit ratio | Percentage of lookups served by the cache |
+| Evictions | Number of entries removed to free capacity |
+| Expirations | Number of entries removed after TTL |
+| Cache latency | Time spent performing cache operations |
+| Load latency | Time spent retrieving missing values |
+| Cache size | Number of entries or total memory usage |
+| Load errors | Failed attempts to retrieve uncached data |
+
+These metrics help identify problems.
+
+For example, a sudden increase in misses may indicate that TTL values are too short, the cache is too small, or a popular set of entries is repeatedly being evicted.
+
+### 10.2 Calculating Hit Ratio
+
+The hit ratio can be calculated as:
+
+```text
+Hit ratio = Cache hits / Total cache lookups
+```
+
+For example:
+
+```text
+Cache hits: 800
+Cache misses: 200
+Total lookups: 1000
+
+Hit ratio: 80%
+```
+
+A simple Go calculation:
+
+File: `main.go`
 
 ```go
 package main
@@ -25,12 +2377,588 @@ package main
 import "fmt"
 
 func main() {
-	fmt.Println("Hello from Caching")
+	hits := 800
+	misses := 200
+
+	total := hits + misses
+
+	if total == 0 {
+		fmt.Println("no cache requests")
+		return
+	}
+
+	ratio := float64(hits) / float64(total) * 100
+
+	fmt.Printf("hit ratio: %.2f%%\n", ratio)
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying caching to a small project.
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+hit ratio: 80.00%
+```
+
+The hit ratio is useful, but it should not be optimized in isolation. A cache that serves incorrect data is not successful, even if its hit ratio is high.
+
+### 10.3 Benchmarking Cached and Uncached Operations
+
+Go's testing package supports benchmarks.
+
+Create `cache_test.go`:
+
+File: `cache_test.go`
+
+```go
+package main
+
+import (
+	"testing"
+	"time"
+)
+
+func BenchmarkUncached(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		_, err := loadSlow("product:101")
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkCached(b *testing.B) {
+	cache := NewCache(10, time.Minute)
+	cache.Set("product:101", "Product data")
+
+	b.ResetTimer()
+
+	for i := 0; i < b.N; i++ {
+		_, ok := cache.Get("product:101")
+		if !ok {
+			b.Fatal("cache miss")
+		}
+	}
+}
+```
+
+Run:
+
+```bash
+go test -bench=. -benchmem
+```
+
+The uncached benchmark includes the artificial two-second delay, so it is intentionally very slow. In practice, benchmark realistic database or network operations separately from the cache lookup itself.
+
+For a more useful comparison, use a loader without artificial sleeping or benchmark a controlled local workload.
+
+### 10.4 Avoiding Misleading Benchmarks
+
+Benchmarking a cache requires care.
+
+- Use realistic key distributions.
+- Include both hits and misses.
+- Test concurrent access if the application uses goroutines.
+- Measure memory allocations.
+- Test different cache capacities.
+- Include expiration and eviction workloads.
+- Avoid relying on a single benchmark run.
+
+A cache may perform well in a simple benchmark but behave differently under production traffic.
+
+---
+
+## 11. Common Mistakes
+
+### 11.1 Caching Data Without Expiration
+
+A cache without TTL or invalidation can serve outdated data indefinitely.
+
+Better approach: Define an expiration policy or invalidate entries after successful updates.
+
+### 11.2 Using a Normal Map Concurrently
+
+A normal Go map is not safe for concurrent reads and writes.
+
+Better approach: Protect shared maps with `sync.Mutex`, `sync.RWMutex`, or use `sync.Map` for suitable workloads.
+
+### 11.3 Assuming sync.Map Is a Complete Cache
+
+`sync.Map` provides concurrency-safe storage, but it does not automatically implement TTL, LRU eviction, or memory limits.
+
+Better approach: Add those features explicitly or use a cache implementation that supports them.
+
+### 11.4 Ignoring Cache Stampedes
+
+When a popular entry expires, many goroutines may independently load the same value.
+
+Better approach: Use `singleflight`, background refresh, TTL jitter, or another request-coalescing strategy.
+
+### 11.5 Choosing an Extremely Long TTL
+
+Long expiration times can increase the chance of serving outdated values.
+
+Better approach: Choose TTL based on how frequently data changes and how much staleness the application can tolerate.
+
+### 11.6 Choosing an Extremely Short TTL
+
+Very short TTL values can cause repeated cache misses and increase database traffic.
+
+Better approach: Measure the workload and select a TTL that balances freshness with performance.
+
+### 11.7 Using LRU Without a Capacity Limit
+
+An LRU algorithm does not automatically prevent unlimited memory growth if it has no maximum capacity.
+
+Better approach: Set a capacity or memory limit and define what happens when it is reached.
+
+### 11.8 Holding a Mutex During Slow Network Operations
+
+A global lock held during a database query can block unrelated cache operations.
+
+Better approach: Keep critical sections small. Use per-key coordination or `singleflight` for duplicate loads.
+
+### 11.9 Caching Sensitive Responses Publicly
+
+A public HTTP cache may reuse a response for a different request or user if the caching rules allow it.
+
+Better approach: Use appropriate `private` or `no-store` directives for sensitive content, and carefully design shared-cache keys.
+
+### 11.10 Treating a Cache as the Source of Truth
+
+An in-memory cache can be lost during a restart or process crash.
+
+Better approach: Keep durable application data in its primary storage system and treat the cache as a temporary copy.
+
+### 11.11 Ignoring Cache Errors
+
+An application that fails completely whenever its cache is unavailable may have an unnecessary dependency on a performance component.
+
+Better approach: Define a fallback policy. Depending on the use case, the application may read from the database directly or return a controlled error.
+
+### 11.12 Forgetting to Test Concurrency
+
+A cache can work correctly in sequential tests but fail under concurrent access.
+
+Better approach: Run tests with the race detector and include concurrent reads, writes, expiration, and eviction scenarios.
+
+---
+
+## 12. Practice Exercises
+
+### Exercise 1: Build a TTL Cache
+
+Create a cache that stores string keys and values.
+
+Requirements:
+
+- Use a map and `sync.RWMutex`.
+- Implement `Set` and `Get`.
+- Store an expiration time for every entry.
+- Return a cache miss when an entry expires.
+- Add a `Delete` method.
+- Test expiration with a two-second TTL.
+
+Expected behavior:
+
+```text
+Set: language = Go
+Get immediately: Go
+Wait 3 seconds
+Get again: cache miss
+```
+
+### Exercise 2: Implement LRU Eviction
+
+Extend the cache using `container/list`.
+
+Requirements:
+
+- Set a maximum capacity of three.
+- Move an entry to the front whenever it is accessed.
+- Evict the least recently used entry when capacity is exceeded.
+- Update existing entries without creating duplicates.
+- Write tests for insertion, access order, and eviction.
+
+Expected behavior:
+
+```text
+Insert: A, B, C
+Access: A
+Insert: D
+
+Result:
+A exists
+B removed
+C exists
+D exists
+```
+
+### Exercise 3: Prevent Duplicate Loads
+
+Create a cache-aside loader using `singleflight`.
+
+Requirements:
+
+- Use a slow function to simulate a database query.
+- Launch five goroutines requesting the same key.
+- Ensure only one slow loading operation executes.
+- Store the result in the cache.
+- Return the same result to all five callers.
+- Test what happens when the loading function returns an error.
+
+Expected behavior:
+
+```text
+Five requests for product:101
+One database load
+Five successful responses
+```
+
+### Solutions
+
+#### Solution 1: TTL Cache
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+type Entry struct {
+	Value     string
+	ExpiresAt time.Time
+}
+
+type Cache struct {
+	mu    sync.RWMutex
+	items map[string]Entry
+}
+
+func NewCache() *Cache {
+	return &Cache{
+		items: make(map[string]Entry),
+	}
+}
+
+func (c *Cache) Set(key, value string, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.items[key] = Entry{
+		Value:     value,
+		ExpiresAt: time.Now().Add(ttl),
+	}
+}
+
+func (c *Cache) Get(key string) (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	entry, ok := c.items[key]
+	if !ok {
+		return "", false
+	}
+
+	if time.Now().After(entry.ExpiresAt) {
+		delete(c.items, key)
+		return "", false
+	}
+
+	return entry.Value, true
+}
+
+func (c *Cache) Delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.items, key)
+}
+
+func main() {
+	cache := NewCache()
+
+	cache.Set("language", "Go", 2*time.Second)
+
+	value, ok := cache.Get("language")
+	fmt.Println(value, ok)
+
+	time.Sleep(3 * time.Second)
+
+	value, ok = cache.Get("language")
+	fmt.Println(value, ok)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Go true
+ false
+```
+
+The second lookup returns an empty string and false because the entry has expired.
+
+#### Solution 2: LRU Eviction
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"container/list"
+	"fmt"
+)
+
+type Item struct {
+	Key   string
+	Value string
+}
+
+type LRU struct {
+	capacity int
+	items    map[string]*list.Element
+	order    *list.List
+}
+
+func NewLRU(capacity int) *LRU {
+	if capacity <= 0 {
+		panic("capacity must be positive")
+	}
+
+	return &LRU{
+		capacity: capacity,
+		items:    make(map[string]*list.Element),
+		order:    list.New(),
+	}
+}
+
+func (l *LRU) Get(key string) (string, bool) {
+	element, ok := l.items[key]
+	if !ok {
+		return "", false
+	}
+
+	l.order.MoveToFront(element)
+
+	item := element.Value.(*Item)
+	return item.Value, true
+}
+
+func (l *LRU) Set(key, value string) {
+	if element, ok := l.items[key]; ok {
+		element.Value.(*Item).Value = value
+		l.order.MoveToFront(element)
+		return
+	}
+
+	item := &Item{
+		Key:   key,
+		Value: value,
+	}
+
+	element := l.order.PushFront(item)
+	l.items[key] = element
+
+	if l.order.Len() > l.capacity {
+		oldest := l.order.Back()
+		oldItem := oldest.Value.(*Item)
+
+		delete(l.items, oldItem.Key)
+		l.order.Remove(oldest)
+	}
+}
+
+func main() {
+	cache := NewLRU(3)
+
+	cache.Set("A", "Apple")
+	cache.Set("B", "Banana")
+	cache.Set("C", "Cherry")
+
+	cache.Get("A")
+
+	cache.Set("D", "Durian")
+
+	_, a := cache.Get("A")
+	_, b := cache.Get("B")
+	_, c := cache.Get("C")
+	_, d := cache.Get("D")
+
+	fmt.Println("A exists:", a)
+	fmt.Println("B exists:", b)
+	fmt.Println("C exists:", c)
+	fmt.Println("D exists:", d)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+A exists: true
+B exists: false
+C exists: true
+D exists: true
+```
+
+#### Solution 3: Prevent Duplicate Loads
+
+Install the external package:
+
+```bash
+go get golang.org/x/sync/singleflight
+```
+
+Create `main.go`:
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
+)
+
+var group singleflight.Group
+
+var (
+	cacheMu sync.Mutex
+	cache   = make(map[string]string)
+)
+
+func loadFromDatabase(key string) (string, error) {
+	fmt.Println("database loading:", key)
+
+	time.Sleep(time.Second)
+
+	return "Product data", nil
+}
+
+func getProduct(key string) (string, error) {
+	cacheMu.Lock()
+	value, ok := cache[key]
+	cacheMu.Unlock()
+
+	if ok {
+		return value, nil
+	}
+
+	result, err, _ := group.Do(key, func() (any, error) {
+		cacheMu.Lock()
+		value, ok := cache[key]
+		cacheMu.Unlock()
+
+		if ok {
+			return value, nil
+		}
+
+		value, err := loadFromDatabase(key)
+		if err != nil {
+			return nil, err
+		}
+
+		cacheMu.Lock()
+		cache[key] = value
+		cacheMu.Unlock()
+
+		return value, nil
+	})
+
+	if err != nil {
+		return "", err
+	}
+
+	return result.(string), nil
+}
+
+func main() {
+	var wg sync.WaitGroup
+
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+
+		go func(id int) {
+			defer wg.Done()
+
+			value, err := getProduct("product:101")
+			if err != nil {
+				fmt.Println("error:", err)
+				return
+			}
+
+			fmt.Printf("request %d: %s\n", id, value)
+		}(i + 1)
+	}
+
+	wg.Wait()
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+database loading: product:101
+request 5: Product data
+request 2: Product data
+request 1: Product data
+request 4: Product data
+request 3: Product data
+```
+
+The request order can vary. The database loading message should appear only once for the concurrent group.
+
+---
+
+## Summary
+
+- Caching stores frequently used data so applications can avoid repeated expensive operations.
+- A cache hit returns an existing valid value, while a cache miss requires loading the value again.
+- Cache-aside lets the application manage cache lookups, loading, and invalidation.
+- Read-through makes the cache responsible for loading missing values.
+- Write-through updates the cache and primary storage during a write operation.
+- Write-behind updates the cache first and persists changes later, introducing durability concerns.
+- TTL defines how long cached data remains valid.
+- Lazy expiration removes expired entries when they are accessed, while active expiration uses periodic cleanup.
+- TTL jitter spreads expiration times and helps reduce synchronized cache misses.
+- LRU evicts the least recently used entry, while LFU evicts the least frequently used entry.
+- Go's `sync.Mutex`, `sync.RWMutex`, and `sync.Map` help manage concurrent access to in-memory data.
+- A normal Go map requires synchronization when multiple goroutines read and write it concurrently.
+- Cache stampedes occur when many requests load the same missing or expired value simultaneously.
+- `golang.org/x/sync/singleflight` is an external package that can combine concurrent calls for the same key within one process.
+- HTTP caching uses headers such as `Cache-Control`, `ETag`, `Expires`, and `Last-Modified`.
+- In-memory caches belong to individual application instances, while distributed caches allow multiple instances to share cached data.
+- Cache invalidation, consistency, memory limits, monitoring, and failure handling are essential parts of production cache design.

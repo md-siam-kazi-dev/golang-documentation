@@ -1,38 +1,1932 @@
 ---
 title: "Distributed Systems Fundamentals"
-description: "Learn about distributed systems fundamentals in Go."
 order: 1
 section: "Go - Distributed Systems"
-slug: "distributed-systems-fundamentals"
+description: "Learn the fundamentals of distributed systems with Go, including communication, partial failures, scalability, availability, and reliable service-to-service communication."
 ---
 
-Distributed Systems Fundamentals is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine you are building an online shopping application. At first, everything runs inside one Go application. Users can browse products, place orders, make payments, and receive notifications through the same server.
 
-## Overview
+As your application grows, one server may no longer handle all the work efficiently. You decide to separate the application into multiple services. One service manages products, another manages orders, and another handles payments.
 
-Distributed Systems Fundamentals fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Now these services must communicate over a network. This creates a new category of engineering problems. A service can become unavailable, a network request can take too long, a response can disappear, and two services can disagree about what happened.
 
-## Key Concepts
+This is the foundation of distributed systems engineering.
 
-- Understand the core idea behind distributed systems fundamentals.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+In this lesson, you will learn how distributed systems work, why applications are distributed, what makes network communication difficult, and how to build two Go HTTP services that communicate using timeouts and retries.
 
-## Example
+---
+
+## 1. What Is a Distributed System?
+
+A distributed system is a collection of independent computers or processes that communicate over a network to accomplish a common goal.
+
+Each component runs independently, has its own resources, and may have its own responsibilities. Together, these components behave like one larger application from the user's perspective.
+
+For example, an e-commerce application might contain:
+
+- Product Service: manages product information.
+- Order Service: creates and manages orders.
+- Payment Service: processes payments.
+- User Service: manages accounts and authentication.
+- Notification Service: sends emails and messages.
+
+Each service can run on a different machine or container. They communicate using network protocols such as HTTP, gRPC, or messaging systems.
+
+### 1.1 Distributed System vs Monolithic Application
+
+A monolithic application typically runs its major application components inside one deployable unit.
+
+A distributed application separates responsibilities into independently running processes or services.
+
+| Feature | Monolithic | Distributed |
+|---|---|---|
+| Deployment | Usually one application | Multiple services |
+| Communication | Function calls | Network communication |
+| Failure | Often affects one process | Can affect dependent services |
+| Scaling | Scale the application | Scale individual services |
+| Complexity | Easier initially | More operational complexity |
+| Debugging | Usually simpler | Requires distributed observability |
+
+Neither architecture is automatically better.
+
+A monolith is often the right choice for a small application. Distributed architecture becomes useful when independent scaling, deployment, ownership, or availability requirements justify its additional complexity.
+
+### 1.2 Independent Processes
+
+The most important characteristic of a distributed system is that its components execute independently.
+
+Consider two Go services:
+
+```text
+Network
+|
++--------+--------+
+| |
+Order Service Product Service
+| |
+Port 8080 Port 8081
+| |
+Order Logic Product Logic
+```
+
+The Order Service does not directly call a Go function inside the Product Service.
+
+Instead, it sends a network request.
+
+For example:
+
+```http
+GET /products/101 HTTP/1.1
+Host: localhost:8081
+```
+
+The Product Service receives the request, processes it, and sends a response.
+
+This communication introduces network latency and possible failures.
+
+### 1.3 Why Independent Services Matter
+
+Independent services can be developed and deployed separately.
+
+The Product Service can receive a new deployment without necessarily rebuilding the Order Service. Similarly, the two services can use different internal data models.
+
+However, independence does not mean there are no dependencies.
+
+If the Order Service needs product information before creating an order, it still depends on the Product Service being reachable.
+
+This distinction is important:
+
+- Independent deployment does not mean independent operation.
+- Separate processes do not eliminate dependencies.
+- Network communication introduces failure possibilities that local function calls do not have.
+
+---
+
+## 2. Why Distribute an Application?
+
+Distributing an application is not just about splitting code into smaller services.
+
+It solves specific engineering problems that become difficult when an application grows.
+
+The major motivations are scalability, availability, and latency.
+
+### 2.1 Scalability
+
+Scalability is the ability of a system to handle increasing workloads.
+
+Imagine your application initially receives 100 requests per minute. Later, it receives 100,000 requests per minute.
+
+A single server may no longer have enough CPU, memory, or network capacity.
+
+You can distribute the workload across multiple application instances.
+
+```text
+Users
+|
+Load Balancer
+|
++----------+----------+
+| | |
+Server 1 Server 2 Server 3
+| | |
++----------+----------+
+|
+Database
+```
+
+A load balancer distributes incoming requests among available servers.
+
+Instead of making one server handle every request, multiple instances share the workload.
+
+There are two common scaling approaches.
+
+**Vertical scaling**
+
+Increase the resources of one machine.
+
+Examples:
+
+- More CPU cores.
+- More RAM.
+- Faster storage.
+- Higher network capacity.
+
+**Horizontal scaling**
+
+Add more machines or application instances.
+
+Examples:
+
+- Run three Go API instances instead of one.
+- Add more product service instances.
+- Distribute background jobs across multiple workers.
+
+Horizontal scaling is especially important in distributed systems because individual services can be scaled according to their workload.
+
+For example, if product browsing receives ten times more traffic than order creation, you can run more Product Service instances without increasing the number of Order Service instances.
+
+### 2.2 Availability
+
+Availability describes whether a system can successfully provide its intended service when users need it.
+
+Suppose your application runs on one server.
+
+If that server crashes, the entire application becomes unavailable.
+
+With multiple instances, the system may continue operating even when one instance fails.
+
+```text
+Load Balancer
+|
++---------+---------+
+| | |
+Server A Server B Server C
+| | |
+Failed Active Active
+|
+Requests continue
+```
+
+A load balancer can stop sending requests to an unhealthy instance and route traffic to healthy instances.
+
+This improves availability, provided the remaining instances have sufficient capacity and critical dependencies remain operational.
+
+However, adding servers does not automatically guarantee availability.
+
+You must also consider:
+
+- Database availability.
+- Network failures.
+- Shared infrastructure failures.
+- Configuration errors.
+- Deployment failures.
+- Dependency failures.
+
+A distributed system can still become unavailable if every instance depends on the same failed database.
+
+### 2.3 Latency
+
+Latency is the time required for an operation to complete.
+
+In a monolithic application, calling another component may involve an ordinary function call.
+
+```go
+product := productService.GetProduct(101)
+```
+
+In a distributed application, the same operation may require:
+
+1. Preparing an HTTP request.
+2. Sending data through a network.
+3. Processing the request on another server.
+4. Sending a response.
+5. Reading and decoding the response.
+
+Each step introduces overhead.
+
+However, distribution can improve latency when services are deployed closer to their users or when workloads are distributed across geographically appropriate locations.
+
+For example, a global application may deploy services in multiple regions.
+
+Users can communicate with a nearby region rather than sending every request to one distant server.
+
+The important lesson is that distribution does not automatically make applications faster. It introduces communication overhead but provides opportunities to optimize where work happens.
+
+### 2.4 When Should You Distribute?
+
+Do not split an application into services simply because microservices are popular.
+
+Consider distribution when you have concrete requirements:
+
+- Different components need independent scaling.
+- Teams need independent deployment ownership.
+- Some components require different infrastructure.
+- Availability requirements justify redundancy.
+- Geographic deployment improves user experience.
+- A large application has clear operational boundaries.
+
+For a small backend, a modular monolith is often simpler and more reliable.
+
+---
+
+## 3. The Fallacies of Distributed Computing
+
+The fallacies of distributed computing are assumptions developers often make when building networked applications.
+
+These assumptions seem reasonable when everything works correctly, but they become dangerous when networks and remote services behave unexpectedly.
+
+Understanding these fallacies helps you design reliable Go services.
+
+### 3.1 The Network Is Reliable
+
+A network request can fail for many reasons:
+
+- A router becomes unavailable.
+- A server crashes.
+- A firewall blocks traffic.
+- A connection is interrupted.
+- A DNS lookup fails.
+- A network packet is lost.
+
+Never assume that an HTTP request will always reach its destination.
+
+In Go, always handle network errors.
+
+```go
+resp, err := http.Get("http://localhost:8081/products")
+
+if err != nil {
+	log.Println("Request failed:", err)
+	return
+}
+
+defer resp.Body.Close()
+```
+
+Ignoring the error can cause your application to continue with missing or invalid data.
+
+### 3.2 Latency Is Zero
+
+Network communication always takes time.
+
+Even when two services run on the same computer, HTTP communication requires additional processing.
+
+When services run in different geographic regions, network latency can become significant.
+
+A service that normally responds in 20 milliseconds might occasionally take several seconds.
+
+Your application must use timeouts instead of waiting indefinitely.
+
+### 3.3 Bandwidth Is Infinite
+
+Bandwidth represents the amount of data a network can transfer over time.
+
+Networks have limited capacity.
+
+Sending large JSON responses, files, or unnecessary data increases network usage.
+
+For example, returning an entire database record when a client needs only three fields wastes bandwidth.
+
+Prefer appropriately sized API responses.
+
+```json
+{
+	"id": 101,
+	"name": "Mechanical Keyboard",
+	"price": 75
+}
+```
+
+Avoid unnecessarily transferring large collections or unused fields.
+
+### 3.4 The Network Is Secure
+
+A network is not automatically secure simply because your services communicate privately.
+
+Requests can be exposed through insecure configurations, compromised machines, or misconfigured infrastructure.
+
+Production systems should consider:
+
+- HTTPS and TLS.
+- Authentication between services.
+- Authorization.
+- Network access restrictions.
+- Secret management.
+- Request validation.
+
+Never assume that an internal service is automatically trustworthy.
+
+### 3.5 Topology Does Not Change
+
+Network topology describes how machines and services are connected.
+
+Servers may move, IP addresses may change, containers may restart, and infrastructure may be replaced.
+
+Hardcoding an IP address throughout your application creates maintenance problems.
+
+Prefer configurable service addresses.
+
+```go
+productServiceURL := os.Getenv("PRODUCT_SERVICE_URL")
+
+if productServiceURL == "" {
+	log.Fatal("PRODUCT_SERVICE_URL is required")
+}
+```
+
+This allows different environments to use different service locations.
+
+### 3.6 There Is One Administrator
+
+A distributed application may involve multiple teams, cloud providers, infrastructure platforms, and operational environments.
+
+No single administrator necessarily controls every component.
+
+One team may manage the application, while another manages the database or network infrastructure.
+
+This means your service should communicate through well-defined interfaces rather than depending on undocumented infrastructure assumptions.
+
+### 3.7 Transport Cost Is Zero
+
+Network communication consumes resources.
+
+It requires CPU time, memory, network capacity, connection management, and serialization.
+
+Calling a local Go function is generally cheaper than making an HTTP request to another process.
+
+Avoid unnecessary service-to-service communication.
+
+Design APIs that return the information a caller needs without requiring many additional requests.
+
+### 3.8 The Network Is Homogeneous
+
+Different systems may use different operating systems, programming languages, network libraries, and data representations.
+
+One service might use Go, another might use Python, and another might use Java.
+
+They need common communication protocols and clearly defined data formats.
+
+HTTP and JSON are common choices because they are widely supported.
+
+---
+
+## 4. Partial Failure
+
+Partial failure is one of the most important concepts in distributed systems.
+
+It means some components of a system can fail while other components continue operating.
+
+In a monolithic application, a process crash may stop the entire application.
+
+In a distributed application, individual services can fail independently.
+
+Consider this architecture:
+
+```text
+E-commerce Application
+|
++------------+------------+
+| | |
+Product Order Payment
+Service Service Service
+| | |
+Active Active Failed
+```
+
+The Product and Order services are still running, but the Payment Service is unavailable.
+
+The entire application has not necessarily crashed. However, payment operations cannot complete normally.
+
+This is partial failure.
+
+### 4.1 Why Partial Failure Is Difficult
+
+A service may become unavailable without the caller immediately knowing what happened.
+
+Imagine the Order Service sends a payment request.
+
+The following sequence occurs:
+
+1. Order Service sends a request.
+2. Payment Service receives it.
+3. Payment Service processes the payment.
+4. Payment Service sends a response.
+5. The network connection breaks before the response reaches Order Service.
+
+The Order Service sees a timeout.
+
+But did the payment succeed?
+
+It does not know.
+
+This is more complicated than a simple request failure because the remote operation may already have completed.
+
+Blindly retrying the request could create a duplicate payment.
+
+This is why distributed systems need techniques such as idempotency keys, operation identifiers, and carefully designed retry policies.
+
+### 4.2 Failure Categories
+
+Different failures require different responses.
+
+| Failure | Meaning | Possible response |
+|---|---|---|
+| Connection refused | Destination is not accepting connections | Retry if appropriate |
+| Timeout | Operation took too long | Check operation semantics before retrying |
+| HTTP 500 | Server encountered an error | Retry selectively |
+| HTTP 400 | Request is invalid | Correct the request |
+| HTTP 401 | Authentication failed | Fix credentials |
+| HTTP 503 | Service is unavailable | Retry with backoff |
+| DNS failure | Destination name could not be resolved | Check configuration or DNS |
+
+An HTTP response with status 500 is not the same as a network error.
+
+Go's HTTP client generally returns a nil error when it successfully receives an HTTP response, even if the response status is 500.
+
+You must inspect both the error and the status code.
+
+### 4.3 Design for Failure
+
+A reliable distributed application assumes that failures will happen.
+
+Use these techniques:
+
+- Timeouts to limit waiting.
+- Retries for appropriate temporary failures.
+- Circuit breakers to prevent repeated calls to unhealthy dependencies.
+- Health checks to identify unavailable instances.
+- Fallback responses when acceptable.
+- Idempotency to prevent duplicate operations.
+- Monitoring to detect failures.
+
+These techniques do not eliminate failures.
+
+They help your application handle failures predictably.
+
+---
+
+## 5. Latency vs Bandwidth
+
+Latency and bandwidth are two different network performance characteristics.
+
+They are related, but they do not mean the same thing.
+
+### 5.1 What Is Latency?
+
+Latency measures how long data takes to travel between two points or how long an operation takes to complete.
+
+For example:
+
+```text
+Go Service A
+|
+| HTTP Request
+| 40 ms
+v
+Go Service B
+|
+| HTTP Response
+| 40 ms
+v
+Go Service A
+```
+
+In this simplified example, the round-trip network time is approximately 80 milliseconds.
+
+Real request latency also includes server processing, connection setup when necessary, and other overhead.
+
+Low latency is especially important for:
+
+- Real-time applications.
+- Interactive APIs.
+- Online games.
+- Financial systems.
+- User-facing applications.
+
+### 5.2 What Is Bandwidth?
+
+Bandwidth describes how much data can be transferred over a network during a period.
+
+For example, a network connection with a capacity of 100 Mbps can theoretically transfer 100 megabits per second under suitable conditions.
+
+Bandwidth is important when transferring:
+
+- Large files.
+- Images and videos.
+- Database backups.
+- Large API responses.
+- Streaming data.
+
+### 5.3 Understanding the Difference
+
+Imagine two roads.
+
+One road has a short travel distance but can carry only a small number of vehicles.
+
+Another road takes longer to reach but can carry thousands of vehicles at once.
+
+The first road represents low latency with limited bandwidth.
+
+The second road represents higher latency with greater bandwidth.
+
+A system can have high bandwidth and still have high latency.
+
+Likewise, a system can have low latency but limited bandwidth.
+
+### 5.4 Practical Go Considerations
+
+When designing HTTP services, consider both characteristics.
+
+To reduce latency:
+
+- Reuse HTTP connections.
+- Avoid unnecessary network calls.
+- Deploy services closer together when appropriate.
+- Reduce repeated database queries.
+- Avoid excessive serialization.
+
+To reduce bandwidth usage:
+
+- Return only required fields.
+- Support pagination.
+- Compress large responses when beneficial.
+- Avoid repeatedly downloading unchanged data.
+- Set reasonable request and response size limits.
+
+---
+
+## 6. CAP Theorem Preview
+
+The CAP theorem describes a fundamental trade-off in distributed data systems when a network partition occurs.
+
+CAP stands for:
+
+- Consistency.
+- Availability.
+- Partition Tolerance.
+
+Understanding these concepts helps you reason about distributed databases and data replication.
+
+### 6.1 Consistency
+
+Consistency means that successful reads return the latest committed value according to the system's consistency guarantee.
+
+Imagine a bank account contains 500 units.
+
+A user transfers 100 units to another account.
+
+After the transaction completes, a consistent read should reflect the updated state.
+
+Distributed systems must carefully coordinate replicated data to provide particular consistency guarantees.
+
+### 6.2 Availability
+
+Availability means every request received by a non-failing node receives a successful response.
+
+The response does not necessarily contain the latest data.
+
+For example, a service may return an older replicated value instead of rejecting a read request.
+
+### 6.3 Partition Tolerance
+
+A network partition occurs when different parts of a distributed system cannot communicate with each other.
+
+Consider:
+
+```text
+Region A
+|
+Database A
+|
+Network
+X
+Network
+|
+Database B
+|
+Region B
+```
+
+The network connection between the regions has failed.
+
+Both database instances may still be running, but they cannot exchange information.
+
+A distributed system designed to tolerate partitions must account for this communication failure.
+
+### 6.4 Understanding the CAP Trade-off
+
+During a network partition, a distributed data system generally cannot guarantee both strong consistency and availability for every request.
+
+It must make a choice.
+
+**CP: Consistency and Partition Tolerance**
+
+The system may reject or delay some requests to avoid returning inconsistent data.
+
+**AP: Availability and Partition Tolerance**
+
+The system may continue responding, but some responses can contain stale data.
+
+The choice depends on the application's requirements.
+
+For example:
+
+- Banking balances generally require strong consistency.
+- Some product catalog reads can tolerate temporarily stale information.
+- Social media counters may tolerate eventual consistency.
+
+### 6.5 An Important CAP Clarification
+
+CAP does not mean that every distributed system must permanently choose only two of the three properties.
+
+The important limitation concerns behavior during a network partition.
+
+When there is no partition, a system can provide both consistency and availability according to its design.
+
+Also, consistency in CAP has a specific distributed-systems meaning. It should not be confused with every form of application-level consistency.
+
+For now, remember:
+
+When communication between nodes breaks, you must understand whether your application should preserve consistency or continue serving requests.
+
+---
+
+## 7. Stateless Services
+
+A stateless service does not depend on local in-memory session state from previous requests to process a new request.
+
+Each request contains the information necessary to identify and process the operation, or the service retrieves the required state from an external system.
+
+Consider an authentication example.
+
+A stateful service might store sessions in memory:
+
+```text
+User Login
+|
+v
+Server A
+|
+v
+Session Stored in RAM
+```
+
+If the next request reaches Server B, Server B may not know about the session.
+
+This creates a problem when multiple instances are running.
+
+A stateless design can use a signed authentication token.
+
+```text
+User Login
+|
+v
+Authentication Service
+|
+v
+Signed Token
+|
+v
+Client Sends Token With Requests
+|
++----------+----------+
+| | |
+Server A Server B Server C
+| | |
++----------+----------+
+```
+
+Each server can validate the token using the appropriate verification key.
+
+The service does not need to store the user's session in its local memory.
+
+### 7.1 Benefits of Stateless Services
+
+Stateless services are easier to scale horizontally.
+
+Any healthy instance can process a request because it does not depend on session data stored only inside another instance.
+
+Other benefits include:
+
+- Easier load balancing.
+- Simpler instance replacement.
+- Better horizontal scalability.
+- Easier container deployment.
+- Reduced dependence on sticky sessions.
+
+### 7.2 Stateless Does Not Mean No Data
+
+A stateless service can still communicate with databases, caches, and external systems.
+
+For example, an Order Service can store orders in PostgreSQL.
+
+The service itself is stateless between requests, but the application still maintains persistent business data.
+
+This distinction matters.
+
+**Stateless service:** Does not rely on local session state between requests.
+
+**Stateless application:** Does not maintain any state at all.
+
+Most useful business applications maintain state somewhere.
+
+### 7.3 Common State Storage Options
+
+| Storage | Typical purpose |
+|---|---|
+| PostgreSQL | Persistent business data |
+| Redis | Shared cache and session storage |
+| JWT | Signed identity and claims |
+| Object storage | Files and documents |
+| Message broker | Asynchronous event delivery |
+
+Choose storage according to the data's lifetime, consistency requirements, and access patterns.
+
+---
+
+## 8. Service-to-Service Communication
+
+Distributed Go services need a way to exchange information.
+
+HTTP is one of the most common approaches.
+
+A service can expose an HTTP API, and another service can use Go's `net/http` package to call it.
+
+Consider:
+
+```text
+Order Service
+Port 8080
+|
+|
+HTTP Request
+|
+v
+Product Service
+Port 8081
+|
+|
+HTTP Response
+|
+v
+Order Service
+```
+
+The Order Service requests product information from the Product Service.
+
+The Product Service returns JSON.
+
+### 8.1 Why Use HTTP?
+
+HTTP provides a standard request-response communication model.
+
+It supports:
+
+- GET for retrieving resources.
+- POST for creating resources.
+- PUT for replacing resources.
+- PATCH for partially updating resources.
+- DELETE for removing resources.
+
+Go provides an HTTP client and server in its standard library.
+
+You do not need an external framework to build basic HTTP services.
+
+### 8.2 Why Use Timeouts?
+
+Network requests should never wait indefinitely.
+
+Imagine the Product Service becomes unresponsive.
+
+Without a timeout, the Order Service may keep waiting and consume resources.
+
+Use `http.Client` with a timeout.
+
+```go
+client := &http.Client{
+	Timeout: 3 * time.Second,
+}
+```
+
+This limits the total time spent on the request, including reading the response body.
+
+For more advanced request-level control, use contexts.
+
+```go
+ctx, cancel := context.WithTimeout(
+	context.Background(),
+	2*time.Second,
+)
+
+defer cancel()
+
+req, err := http.NewRequestWithContext(
+	ctx,
+	http.MethodGet,
+	"http://localhost:8081/products/101",
+	nil,
+)
+
+if err != nil {
+	log.Fatal(err)
+}
+```
+
+The context communicates cancellation and deadline information to the HTTP request.
+
+### 8.3 Why Use Retries?
+
+Some failures are temporary.
+
+For example:
+
+- A service is restarting.
+- A connection is temporarily unavailable.
+- A server temporarily returns HTTP 503.
+- A short network interruption occurs.
+
+A retry attempts the operation again after a failure.
+
+However, not every failure should be retried.
+
+Do not retry:
+
+- Invalid requests.
+- Authentication failures.
+- Authorization failures.
+- Operations that are not safe to repeat without idempotency protection.
+
+For a GET request, retrying a temporary connection failure is usually reasonable.
+
+For a payment POST request, retrying without an idempotency mechanism can cause duplicate payments.
+
+### 8.4 Exponential Backoff
+
+Do not retry immediately in a tight loop.
+
+If a service is already overloaded, immediate repeated requests can make the problem worse.
+
+Exponential backoff increases the delay between attempts.
+
+Example:
+
+```text
+Attempt 1: Immediately
+Attempt 2: Wait 100 ms
+Attempt 3: Wait 200 ms
+Attempt 4: Wait 400 ms
+Attempt 5: Wait 800 ms
+```
+
+Production systems commonly add random jitter to prevent many clients from retrying simultaneously.
+
+A retry policy must also respect the original request deadline.
+
+---
+
+## 9. Building Two Go HTTP Services
+
+Now build a complete small distributed application using only Go's standard library.
+
+You will create two independent services:
+
+1. Product Service runs on port 8081.
+2. Order Service runs on port 8080.
+
+The Order Service calls the Product Service to retrieve product information.
+
+It uses:
+
+- HTTP communication.
+- Request timeouts.
+- Context cancellation.
+- Limited retries.
+- Exponential backoff.
+- JSON encoding and decoding.
+- HTTP status validation.
+
+### 9.1 Project Structure
+
+Create this directory:
+
+```text
+distributed-demo/
+|
+|-- product-service/
+| |
+| |-- main.go
+|
+|-- order-service/
+| |
+| |-- main.go
+|
+|-- go.mod
+```
+
+Initialize the project:
+
+```bash
+mkdir distributed-demo
+cd distributed-demo
+
+go mod init distributed-demo
+
+mkdir product-service
+mkdir order-service
+```
+
+There are no external dependencies.
+
+### 9.2 Product Service
+
+File: `product-service/main.go`
+
+The Product Service exposes an HTTP endpoint.
+
+It receives a product ID and returns the matching product as JSON.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"encoding/json"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+type Product struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Price int    `json:"price"`
+}
+
+var products = map[int]Product{
+	101: {
+		ID:    101,
+		Name:  "Mechanical Keyboard",
+		Price: 75,
+	},
+	102: {
+		ID:    102,
+		Name:  "Wireless Mouse",
+		Price: 35,
+	},
+}
+
+func productHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	if r.Method != http.MethodGet {
+		http.Error(
+			w,
+			"Method not allowed",
+			http.StatusMethodNotAllowed,
+		)
+		return
+	}
+
+	idText := strings.TrimPrefix(
+		r.URL.Path,
+		"/products/",
+	)
+
+	id, err := strconv.Atoi(idText)
+
+	if err != nil || id <= 0 {
+		http.Error(
+			w,
+			"Invalid product ID",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	product, exists := products[id]
+
+	if !exists {
+		http.Error(
+			w,
+			"Product not found",
+			http.StatusNotFound,
+		)
+		return
+	}
+
+	w.Header().Set(
+		"Content-Type",
+		"application/json",
+	)
+
+	if err := json.NewEncoder(w).Encode(product); err != nil {
+		log.Println("Encoding response:", err)
+	}
+}
 
 func main() {
-	fmt.Println("Hello from Distributed Systems Fundamentals")
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(
+		"/products/",
+		productHandler,
+	)
+
+	server := &http.Server{
+		Addr:    ":8081",
+		Handler: mux,
+	}
+
+	log.Println(
+		"Product Service running on :8081",
+	)
+
+	log.Fatal(server.ListenAndServe())
 }
 ```
 
-## Next Steps
+### 9.3 Understanding the Product Service
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying distributed systems fundamentals to a small project.
+The Product struct represents the response data.
+
+```go
+type Product struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Price int    `json:"price"`
+}
+```
+
+The JSON tags define how Go fields appear in the JSON response.
+
+The products map acts as a simple in-memory product database.
+
+```go
+var products = map[int]Product{
+	101: {
+		ID:    101,
+		Name:  "Mechanical Keyboard",
+		Price: 75,
+	},
+}
+```
+
+In a real application, you would normally retrieve products from a database.
+
+The handler checks the HTTP method, extracts the product ID, validates it, and looks up the product.
+
+If the product exists, the server encodes it as JSON.
+
+### 9.4 Run the Product Service
+
+From the project root:
+
+```bash
+go run ./product-service
+```
+
+Expected output:
+
+```text
+Product Service running on :8081
+```
+
+Keep this terminal running.
+
+Open another terminal and test the endpoint:
+
+```bash
+curl -i http://localhost:8081/products/101
+```
+
+Expected response body:
+
+```json
+{
+	"id": 101,
+	"name": "Mechanical Keyboard",
+	"price": 75
+}
+```
+
+The HTTP status should be:
+
+```text
+HTTP/1.1 200 OK
+```
+
+Test a missing product:
+
+```bash
+curl -i http://localhost:8081/products/999
+```
+
+Expected response:
+
+```text
+HTTP/1.1 404 Not Found
+```
+
+This confirms that the Product Service works independently.
+
+### 9.5 Order Service
+
+Now create the second service.
+
+The Order Service will call the Product Service whenever a client requests an order.
+
+File: `order-service/main.go`
+
+```go
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type Product struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Price int    `json:"price"`
+}
+
+type Order struct {
+	OrderID  int     `json:"order_id"`
+	Product  Product `json:"product"`
+	Quantity int     `json:"quantity"`
+	Total    int     `json:"total"`
+}
+
+type ProductClient struct {
+	BaseURL    string
+	HTTPClient *http.Client
+	MaxRetries int
+}
+
+func NewProductClient(
+	baseURL string,
+) *ProductClient {
+	return &ProductClient{
+		BaseURL: strings.TrimRight(
+			baseURL,
+			"/",
+		),
+		HTTPClient: &http.Client{
+			Timeout: 2 * time.Second,
+		},
+		MaxRetries: 3,
+	}
+}
+
+func (c *ProductClient) GetProduct(
+	ctx context.Context,
+	productID int,
+) (Product, error) {
+	var product Product
+
+	endpoint := fmt.Sprintf(
+		"%s/products/%d",
+		c.BaseURL,
+		productID,
+	)
+
+	var lastErr error
+
+	for attempt := 0; attempt < c.MaxRetries; attempt++ {
+		req, err := http.NewRequestWithContext(
+			ctx,
+			http.MethodGet,
+			endpoint,
+			nil,
+		)
+
+		if err != nil {
+			return product, err
+		}
+
+		resp, err := c.HTTPClient.Do(req)
+
+		if err == nil {
+			if resp.StatusCode == http.StatusOK {
+				decodeErr := json.NewDecoder(
+					resp.Body,
+				).Decode(&product)
+
+				resp.Body.Close()
+
+				if decodeErr != nil {
+					return product, decodeErr
+				}
+
+				return product, nil
+			}
+
+			statusCode := resp.StatusCode
+
+			resp.Body.Close()
+
+			if statusCode != http.StatusServiceUnavailable &&
+				statusCode != http.StatusBadGateway &&
+				statusCode != http.StatusGatewayTimeout &&
+				statusCode != http.StatusInternalServerError {
+				return product, fmt.Errorf(
+					"product service returned HTTP %d",
+					statusCode,
+				)
+			}
+
+			lastErr = fmt.Errorf(
+				"temporary HTTP error: %d",
+				statusCode,
+			)
+		} else {
+			if ctx.Err() != nil {
+				return product, ctx.Err()
+			}
+
+			lastErr = err
+		}
+
+		if attempt == c.MaxRetries-1 {
+			break
+		}
+
+		delay := 100 * time.Millisecond *
+			time.Duration(1<<attempt)
+
+		timer := time.NewTimer(delay)
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return product, ctx.Err()
+
+		case <-timer.C:
+		}
+	}
+
+	return product, fmt.Errorf(
+		"product request failed after retries: %w",
+		lastErr,
+	)
+}
+
+func orderHandler(
+	client *ProductClient,
+) http.HandlerFunc {
+	return func(
+		w http.ResponseWriter,
+		r *http.Request,
+	) {
+		if r.Method != http.MethodGet {
+			http.Error(
+				w,
+				"Method not allowed",
+				http.StatusMethodNotAllowed,
+			)
+			return
+		}
+
+		productID, err := strconv.Atoi(
+			r.URL.Query().Get("product_id"),
+		)
+
+		if err != nil || productID <= 0 {
+			http.Error(
+				w,
+				"Invalid product ID",
+				http.StatusBadRequest,
+			)
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(
+			r.Context(),
+			3*time.Second,
+		)
+
+		defer cancel()
+
+		product, err := client.GetProduct(
+			ctx,
+			productID,
+		)
+
+		if err != nil {
+			log.Println(
+				"Product service error:",
+				err,
+			)
+
+			status := http.StatusBadGateway
+
+			if errors.Is(err, context.DeadlineExceeded) {
+				status = http.StatusGatewayTimeout
+			}
+
+			if errors.Is(err, context.Canceled) {
+				return
+			}
+
+			http.Error(
+				w,
+				"Unable to retrieve product",
+				status,
+			)
+
+			return
+		}
+
+		order := Order{
+			OrderID:  1,
+			Product:  product,
+			Quantity: 2,
+			Total:    product.Price * 2,
+		}
+
+		w.Header().Set(
+			"Content-Type",
+			"application/json",
+		)
+
+		if err := json.NewEncoder(w).Encode(order); err != nil {
+			log.Println(
+				"Encoding order response:",
+				err,
+			)
+		}
+	}
+}
+
+func main() {
+	productURL := os.Getenv(
+		"PRODUCT_SERVICE_URL",
+	)
+
+	if productURL == "" {
+		productURL = "http://localhost:8081"
+	}
+
+	productClient := NewProductClient(
+		productURL,
+	)
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(
+		"/orders",
+		orderHandler(productClient),
+	)
+
+	server := &http.Server{
+		Addr:    ":8080",
+		Handler: mux,
+	}
+
+	log.Println(
+		"Order Service running on :8080",
+	)
+
+	log.Fatal(server.ListenAndServe())
+}
+```
+
+### 9.6 Understanding the ProductClient
+
+The ProductClient encapsulates communication with the remote Product Service.
+
+```go
+type ProductClient struct {
+	BaseURL    string
+	HTTPClient *http.Client
+	MaxRetries int
+}
+```
+
+This is a useful design because the HTTP communication logic stays separate from the order handler.
+
+The constructor creates a reusable HTTP client.
+
+```go
+HTTPClient: &http.Client{
+	Timeout: 2 * time.Second,
+},
+```
+
+The timeout prevents the client from waiting indefinitely for the remote operation.
+
+A reusable HTTP client also allows connection reuse.
+
+Avoid creating a completely new HTTP client for every request.
+
+### 9.7 Understanding Context Timeouts
+
+The Order Service creates a context with a deadline.
+
+```go
+ctx, cancel := context.WithTimeout(
+	r.Context(),
+	3*time.Second,
+)
+
+defer cancel()
+```
+
+This context controls the complete product lookup operation.
+
+The original HTTP request context is used as the parent context.
+
+If the client disconnects or the deadline expires, cancellation propagates to the downstream request.
+
+This is important because work should not continue unnecessarily after the caller no longer needs the result.
+
+### 9.8 Understanding Retry Logic
+
+The ProductClient attempts the request up to three times.
+
+```go
+for attempt := 0; attempt < c.MaxRetries; attempt++ {
+	// Make HTTP request.
+}
+```
+
+The retry delay increases after each unsuccessful attempt.
+
+```go
+delay := 100 * time.Millisecond *
+	time.Duration(1<<attempt)
+```
+
+The delays are:
+
+```text
+Attempt 1: No waiting before request
+Attempt 2: 100 ms
+Attempt 3: 200 ms
+```
+
+The loop stops when:
+
+- A successful response is received.
+- A non-retryable HTTP status is received.
+- The context is canceled.
+- The context deadline expires.
+- All retry attempts are exhausted.
+
+Notice that the code retries selected server errors and transport errors.
+
+It does not retry ordinary client errors such as HTTP 400 or HTTP 404.
+
+### 9.9 Run Both Services
+
+Terminal 1:
+
+```bash
+go run ./product-service
+```
+
+Terminal 2:
+
+```bash
+go run ./order-service
+```
+
+Expected Order Service output:
+
+```text
+Order Service running on :8080
+```
+
+Now send a request:
+
+```bash
+curl -i \
+"http://localhost:8080/orders?product_id=101"
+```
+
+Expected JSON response:
+
+```json
+{
+	"order_id": 1,
+	"product": {
+		"id": 101,
+		"name": "Mechanical Keyboard",
+		"price": 75
+	},
+	"quantity": 2,
+	"total": 150
+}
+```
+
+The request follows this path:
+
+```text
+Client
+|
+| GET /orders?product_id=101
+v
+Order Service :8080
+|
+| GET /products/101
+v
+Product Service :8081
+|
+| Product JSON
+v
+Order Service :8080
+|
+| Order JSON
+v
+Client
+```
+
+You have successfully built two independent Go HTTP services communicating over a network.
+
+### 9.10 Test Service Failure
+
+Stop the Product Service by pressing:
+
+```text
+Ctrl + C
+```
+
+Keep the Order Service running.
+
+Now send another request:
+
+```bash
+curl -i \
+"http://localhost:8080/orders?product_id=101"
+```
+
+The Order Service attempts to contact the Product Service.
+
+The connection fails, so the client retries according to its policy.
+
+After exhausting its attempts, the Order Service returns an HTTP 502 response.
+
+Expected response:
+
+```text
+HTTP/1.1 502 Bad Gateway
+```
+
+This demonstrates partial failure.
+
+The Order Service remains operational, but one of its dependencies is unavailable.
+
+### 9.11 Test Context Timeout
+
+The Order Service also protects itself with a request deadline.
+
+If the Product Service takes too long to respond, the context can cancel the downstream request.
+
+The client should stop waiting rather than allowing the operation to consume resources indefinitely.
+
+In production, remember that the timeout of a downstream operation should fit within the remaining deadline of the original request.
+
+For example:
+
+```text
+Incoming request budget: 3 seconds
+
+Product lookup budget: Up to 2 seconds
+
+Remaining time: Reserved for processing and response
+```
+
+The actual remaining time depends on when the downstream operation starts.
+
+### 9.12 Important Production Improvements
+
+This example is intentionally small.
+
+Before using this architecture in production, improve several areas.
+
+**1. Add structured logging**
+
+Include request IDs, service names, latency, and error details.
+
+**2. Add health endpoints**
+
+Expose endpoints such as `/health` and `/ready` to support infrastructure health checks.
+
+**3. Add graceful shutdown**
+
+Use `http.Server.Shutdown` with a timeout so active requests can finish during deployment.
+
+**4. Add idempotency**
+
+If you introduce order creation or payment operations, prevent duplicate operations when clients retry.
+
+**5. Add circuit breakers**
+
+Avoid continuously sending requests to an unhealthy dependency.
+
+**6. Add service authentication**
+
+Use appropriate authentication and transport security between services.
+
+**7. Add observability**
+
+Track request counts, latency, error rates, and dependency health.
+
+**8. Configure connection limits**
+
+Use appropriate server and transport settings for production workloads.
+
+**9. Add response size limits**
+
+Protect services from unexpectedly large responses.
+
+**10. Use service discovery**
+
+Avoid relying on hardcoded service addresses when deploying multiple instances.
+
+---
+
+## 10. Common Mistakes
+
+### Mistake 1: Assuming Network Requests Always Succeed
+
+A successful request in development does not mean every production request will succeed.
+
+Servers crash, connections break, and DNS resolution fails.
+
+**Correct approach:** Always handle network errors and HTTP status codes.
+
+### Mistake 2: Not Setting Timeouts
+
+An HTTP request without an appropriate timeout can wait for an unexpectedly long period.
+
+This can consume connections and application resources.
+
+**Correct approach:** Configure HTTP client timeouts and use context deadlines for individual operations.
+
+### Mistake 3: Retrying Every Error
+
+Some errors are permanent.
+
+Retrying HTTP 400, 401, or 404 usually does not solve anything.
+
+**Correct approach:** Retry only failures that may be temporary.
+
+### Mistake 4: Retrying Non-Idempotent Operations
+
+A payment request might succeed remotely even if the caller never receives its response.
+
+Retrying it without protection could charge a customer twice.
+
+**Correct approach:** Use idempotency keys and operation identifiers for operations that must not be duplicated.
+
+### Mistake 5: Creating a New HTTP Client for Every Request
+
+Creating clients repeatedly prevents effective connection reuse and introduces unnecessary overhead.
+
+**Correct approach:** Reuse an appropriately configured `http.Client`.
+
+### Mistake 6: Treating HTTP Errors as Network Errors
+
+A server can successfully return an HTTP 500 response.
+
+Go may return a valid response with a nil transport error.
+
+**Correct approach:** Inspect both the returned error and `resp.StatusCode`.
+
+### Mistake 7: Making Every Component a Separate Service
+
+Separating every small module increases deployment, communication, and monitoring complexity.
+
+**Correct approach:** Start with clear application modules and distribute only when there is a real architectural reason.
+
+### Mistake 8: Assuming Stateless Means No Database
+
+Stateless services can still store persistent business information in external databases.
+
+**Correct approach:** Keep request-specific session state out of individual service instances while using appropriate external storage.
+
+### Mistake 9: Using Unlimited Retries
+
+Unlimited retries can overload an unhealthy service and create cascading failures.
+
+**Correct approach:** Set retry limits, exponential backoff, jitter, and an overall deadline.
+
+### Mistake 10: Ignoring Dependency Failures
+
+A service can be healthy by itself while one of its required dependencies is unavailable.
+
+**Correct approach:** Monitor dependencies and distinguish service health from dependency readiness.
+
+---
+
+## 11. Practice Exercises
+
+Practice these exercises using the two Go services you created.
+
+### Exercise 1: Add a New Product
+
+Update the Product Service to include another product.
+
+Requirements:
+
+- Product ID: 103.
+- Name: USB-C Hub.
+- Price: 45.
+- Return the product through the existing endpoint.
+- Test it directly using curl.
+- Retrieve it through the Order Service.
+
+Expected request:
+
+```bash
+curl \
+"http://localhost:8080/orders?product_id=103"
+```
+
+Expected response:
+
+```json
+{
+	"order_id": 1,
+	"product": {
+		"id": 103,
+		"name": "USB-C Hub",
+		"price": 45
+	},
+	"quantity": 2,
+	"total": 90
+}
+```
+
+### Exercise 2: Make the Product Service Slow
+
+Modify the Product Service handler to simulate a slow response.
+
+Add this before returning the product:
+
+```go
+time.Sleep(5 * time.Second)
+```
+
+Requirements:
+
+- Observe how the Order Service handles the delay.
+- Understand the relationship between the HTTP client timeout and the request context deadline.
+- Change the timeout values and test again.
+- Verify that the Order Service does not wait indefinitely.
+
+Expected learning:
+
+You should understand why distributed services need timeouts and cancellation.
+
+### Exercise 3: Improve Retry Behavior
+
+Modify the ProductClient to retry only temporary failures.
+
+Requirements:
+
+- Retry connection errors.
+- Retry HTTP 500 and 503.
+- Do not retry HTTP 400.
+- Do not retry HTTP 404.
+- Keep a maximum of three attempts.
+- Respect context cancellation.
+- Log each retry attempt.
+
+Expected learning:
+
+You should understand that retry behavior must depend on the type of failure.
+
+### Solutions
+
+#### Solution 1: Add a New Product
+
+Add the following entry to the Product Service's products map:
+
+```go
+103: {
+	ID:    103,
+	Name:  "USB-C Hub",
+	Price: 45,
+},
+```
+
+Restart the Product Service.
+
+Test:
+
+```bash
+curl http://localhost:8081/products/103
+```
+
+Then test through the Order Service:
+
+```bash
+curl \
+"http://localhost:8080/orders?product_id=103"
+```
+
+The Order Service should return a total of 90.
+
+#### Solution 2: Make the Product Service Slow
+
+Import the `time` package.
+
+Add the delay inside `productHandler` before encoding the response:
+
+```go
+time.Sleep(5 * time.Second)
+```
+
+Restart the Product Service.
+
+The Order Service's HTTP client has a two-second timeout, while its downstream context has a three-second deadline.
+
+Therefore, the HTTP client timeout can terminate the request before the context deadline.
+
+The Order Service should return a gateway error instead of waiting indefinitely.
+
+#### Solution 3: Improve Retry Behavior
+
+The existing ProductClient already retries connection errors and selected server errors.
+
+To improve observability, add a log before each attempt:
+
+```go
+log.Printf(
+	"Requesting product %d, attempt %d",
+	productID,
+	attempt+1,
+)
+```
+
+The retry conditions should remain selective:
+
+```go
+if statusCode != http.StatusServiceUnavailable &&
+	statusCode != http.StatusBadGateway &&
+	statusCode != http.StatusGatewayTimeout &&
+	statusCode != http.StatusInternalServerError {
+
+	return product, fmt.Errorf(
+		"product service returned HTTP %d",
+		statusCode,
+	)
+}
+```
+
+This prevents ordinary client errors from triggering unnecessary retries.
+
+For a production implementation, also consider HTTP 429, server-provided retry guidance, jitter, and a shared overall deadline.
+
+---
+
+## 12. Summary
+
+- A distributed system is a collection of independent computers or processes communicating over a network to accomplish a common goal.
+- Distribution helps applications scale workloads, improve availability, and deploy services closer to users.
+- Horizontal scaling adds more application instances, while vertical scaling increases the resources of an existing machine.
+- Distributed systems introduce additional complexity because components communicate over networks instead of relying only on local function calls.
+- The fallacies of distributed computing describe dangerous assumptions about network reliability, latency, bandwidth, security, topology, and communication costs.
+- Partial failure means one component can fail while other components continue operating.
+- Network timeouts do not always tell you whether a remote operation actually completed.
+- Latency measures the time required for communication, while bandwidth measures how much data can be transferred over time.
+- CAP describes the consistency and availability trade-off during a network partition in distributed data systems.
+- Stateless services do not depend on local session state between requests and are easier to scale horizontally.
+- Go's `net/http` package provides the standard tools needed to build HTTP servers and communicate with other services.
+- Use HTTP client timeouts and context deadlines to prevent operations from waiting indefinitely.
+- Retry temporary failures selectively, use exponential backoff, and avoid retrying non-idempotent operations without protection.
+- Reuse HTTP clients, handle response status codes, and monitor service dependencies.
+- Start with a modular application and introduce distributed services when the benefits justify the additional operational complexity.

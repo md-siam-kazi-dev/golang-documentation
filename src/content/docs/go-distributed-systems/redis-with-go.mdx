@@ -1,38 +1,3304 @@
 ---
 title: "Redis with Go"
-description: "Learn about redis with go in Go."
 order: 7
 section: "Go - Distributed Systems"
-slug: "redis-with-go"
+description: "Learn how to connect Go applications to Redis for caching, counters, rate limiting, and real-time messaging."
 ---
 
-Redis with Go is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine a busy restaurant that serves hundreds of customers. The kitchen stores ingredients in a large storage room, but workers keep frequently used ingredients near their workstations so they do not need to visit the storage room every time.
 
-## Overview
+Redis works like that nearby storage area. It is an in-memory data store that applications use to access frequently needed information quickly, coordinate work, count events, and exchange messages.
 
-Redis with Go fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Go applications commonly use Redis for caching database results, storing temporary data, implementing rate limits, tracking sessions, and publishing events. In this lesson, you will connect Go to Redis, use its main data structures, and build a working cache-aside product lookup.
 
-## Key Concepts
+---
 
-- Understand the core idea behind redis with go.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Redis?
 
-## Example
+Redis is an open-source, in-memory data structure store. It is commonly used as a cache, but it also supports use cases such as counters, queues, leaderboards, session storage, and messaging.
+
+Redis stores data using keys and values. Unlike a simple key-value store, Redis supports several data structures with operations designed for different workloads.
+
+### 1.1 Why Use Redis?
+
+A traditional application may retrieve every product directly from a database.
+
+```text
+Client
+  |
+  v
+Go API
+  |
+  v
+PostgreSQL
+  |
+  v
+Product data
+```
+
+If the same product is requested thousands of times, the database may repeatedly perform the same query.
+
+Redis can reduce that work:
+
+```text
+Client
+  |
+  v
+Go API
+  |
+  v
+Redis
+  |
+  |-- Cache hit --> Return cached data
+  |
+  |-- Cache miss --> PostgreSQL
+                         |
+                         v
+                    Store in Redis
+```
+
+Redis is useful when applications need:
+
+- Fast access to frequently requested data.
+- Temporary storage with expiration.
+- Atomic counters.
+- Rate limiting.
+- Shared session data.
+- Real-time message distribution.
+- Leaderboards and ranking systems.
+- Coordination between application instances.
+
+### 1.2 Redis Is More Than a Cache
+
+Redis is often introduced as a cache because it can store temporary copies of database records.
+
+However, its data structures support many other operations. For example, sorted sets can maintain leaderboards, hashes can represent objects, and sets can store unique members.
+
+Redis can also persist data to disk, depending on its configuration. However, do not automatically treat Redis as a replacement for a relational database. Choose the storage system according to durability, consistency, query, and transaction requirements.
+
+### 1.3 How Redis Stores Data
+
+Redis uses keys to identify values.
+
+For example:
+
+```text
+product:101
+user:25
+session:abc123
+page:home:views
+leaderboard:weekly
+```
+
+The naming convention is not mandatory, but descriptive prefixes make keys easier to organize.
+
+A key can contain a string, hash, list, set, sorted set, or another supported Redis data type.
+
+### 1.4 Redis Architecture
+
+A simplified Redis application architecture looks like this:
+
+```text
+             Go Application
+                   |
+                   v
+              Redis Client
+                   |
+                   v
+              Redis Server
+                   |
+             In-memory data
+                   |
+             Optional persistence
+                   |
+                   v
+                Disk
+```
+
+The Go application does not directly access Redis memory. It sends commands through a Redis client over a network connection.
+
+The Redis server processes commands and returns results.
+
+---
+
+## 2. Redis Data Types
+
+Redis provides several data structures. Choosing the correct type makes operations simpler and more efficient.
+
+The most commonly used types are strings, hashes, lists, sets, and sorted sets.
+
+### 2.1 Strings
+
+A Redis string stores a byte sequence and is commonly used for text, numbers, serialized JSON, and counters.
+
+Example Redis commands:
+
+```redis
+SET product:101 "Mechanical Keyboard"
+GET product:101
+```
+
+Expected output:
+
+```text
+OK
+"Mechanical Keyboard"
+```
+
+Strings can also store numbers:
+
+```redis
+SET page:views 100
+INCR page:views
+GET page:views
+```
+
+Expected output:
+
+```text
+OK
+(integer) 101
+"101"
+```
+
+Useful commands:
+
+| Command | Purpose |
+|---|---|
+| `SET` | Store a value |
+| `GET` | Retrieve a value |
+| `DEL` | Delete a key |
+| `EXISTS` | Check whether a key exists |
+| `INCR` | Increment an integer |
+| `DECR` | Decrement an integer |
+| `MGET` | Retrieve multiple string values |
+| `MSET` | Store multiple string values |
+| `SETEX` | Store a value with an expiration |
+
+Strings are suitable for cached JSON, counters, tokens, and simple values.
+
+### 2.2 Hashes
+
+A Redis hash stores multiple field-value pairs under one key.
+
+It is useful for representing objects without serializing the entire object into a single string.
+
+Example:
+
+```redis
+HSET user:1 name "Siam" email "siam@example.com" age 21
+HGET user:1 name
+HGETALL user:1
+```
+
+Expected output:
+
+```text
+(integer) 3
+"Siam"
+1) "name"
+2) "Siam"
+3) "email"
+4) "siam@example.com"
+5) "age"
+6) "21"
+```
+
+Useful commands:
+
+| Command | Purpose |
+|---|---|
+| `HSET` | Set one or more fields |
+| `HGET` | Retrieve one field |
+| `HGETALL` | Retrieve all fields |
+| `HDEL` | Delete fields |
+| `HEXISTS` | Check whether a field exists |
+| `HINCRBY` | Increment a numeric field |
+
+Hashes are useful for user profiles, product attributes, and small structured records.
+
+### 2.3 Lists
+
+A Redis list is an ordered collection of strings.
+
+It supports insertion and removal from both ends, making it useful for simple queues and ordered collections.
+
+Example:
+
+```redis
+LPUSH tasks "task-1"
+LPUSH tasks "task-2"
+RPUSH tasks "task-3"
+LRANGE tasks 0 -1
+```
+
+Expected output:
+
+```text
+(integer) 1
+(integer) 2
+(integer) 3
+1) "task-2"
+2) "task-1"
+3) "task-3"
+```
+
+Useful commands:
+
+| Command | Purpose |
+|---|---|
+| `LPUSH` | Insert at the left |
+| `RPUSH` | Insert at the right |
+| `LPOP` | Remove from the left |
+| `RPOP` | Remove from the right |
+| `LRANGE` | Retrieve a range |
+| `LLEN` | Get list length |
+
+Lists can support simple queue patterns. For more advanced background processing, consider Redis Streams or a dedicated message queue.
+
+### 2.4 Sets
+
+A Redis set stores unique string members without maintaining a guaranteed order.
+
+Adding the same member more than once does not create duplicates.
+
+Example:
+
+```redis
+SADD tags:product:101 "keyboard" "electronics" "computer"
+SADD tags:product:101 "keyboard"
+SMEMBERS tags:product:101
+```
+
+Expected output contains three unique members:
+
+```text
+1) "keyboard"
+2) "electronics"
+3) "computer"
+```
+
+The order of returned members is not guaranteed.
+
+Useful commands:
+
+| Command | Purpose |
+|---|---|
+| `SADD` | Add members |
+| `SREM` | Remove members |
+| `SMEMBERS` | Retrieve all members |
+| `SISMEMBER` | Check membership |
+| `SCARD` | Count members |
+| `SINTER` | Find intersection |
+| `SUNION` | Find union |
+
+Sets are useful for unique tags, online user IDs, permissions, and membership tracking.
+
+### 2.5 Sorted Sets
+
+A Redis sorted set stores unique members with associated scores.
+
+Members are ordered by score, which makes sorted sets useful for leaderboards, rankings, and scheduled tasks.
+
+Example:
+
+```redis
+ZADD leaderboard 100 "user-1"
+ZADD leaderboard 250 "user-2"
+ZADD leaderboard 180 "user-3"
+ZRANGE leaderboard 0 -1 WITHSCORES
+```
+
+Expected output:
+
+```text
+1) "user-1"
+2) "100"
+3) "user-3"
+4) "180"
+5) "user-2"
+6) "250"
+```
+
+Useful commands:
+
+| Command | Purpose |
+|---|---|
+| `ZADD` | Add a member with a score |
+| `ZRANGE` | Retrieve members in ascending score order |
+| `ZREVRANGE` | Retrieve members in descending score order |
+| `ZSCORE` | Get a member's score |
+| `ZREM` | Remove a member |
+| `ZCARD` | Count members |
+| `ZINCRBY` | Increment a score |
+
+A leaderboard can retrieve the highest-scoring users with a reverse range query.
+
+### 2.6 Comparing Redis Data Types
+
+| Data type | Structure | Common use |
+|---|---|---|
+| String | One value | Cache, counter, token |
+| Hash | Field-value pairs | User or product attributes |
+| List | Ordered strings | Simple queue |
+| Set | Unique strings | Tags, membership |
+| Sorted set | Members with scores | Leaderboard, ranking |
+
+Choose the data type based on the operations you need. Avoid storing every kind of data as serialized JSON when Redis already provides a suitable structure.
+
+---
+
+## 3. Setting Up Redis
+
+Before connecting Go to Redis, you need a running Redis server.
+
+You can install Redis directly or run it using Docker. Docker is convenient because it keeps the Redis service separate from your application environment.
+
+### 3.1 Start Redis with Docker
+
+Run:
+
+```bash
+docker run --name go-redis \
+  -p 6379:6379 \
+  -d redis:7
+```
+
+This command:
+
+- Creates a container named go-redis.
+- Exposes Redis on port 6379.
+- Runs the container in the background.
+- Uses Redis version 7.
+
+Check the container:
+
+```bash
+docker ps
+```
+
+Expected output includes a running container named:
+
+```text
+go-redis
+```
+
+### 3.2 Test Redis with redis-cli
+
+Open the Redis command-line client inside the container:
+
+```bash
+docker exec -it go-redis redis-cli
+```
+
+Test the connection:
+
+```redis
+PING
+```
+
+Expected output:
+
+```text
+PONG
+```
+
+Store a value:
+
+```redis
+SET language Go
+```
+
+Retrieve it:
+
+```redis
+GET language
+```
+
+Expected output:
+
+```text
+"Go"
+```
+
+Exit the Redis CLI:
+
+```redis
+EXIT
+```
+
+### 3.3 Stop and Restart Redis
+
+Stop the container:
+
+```bash
+docker stop go-redis
+```
+
+Start it again:
+
+```bash
+docker start go-redis
+```
+
+Remove it when you no longer need it:
+
+```bash
+docker rm -f go-redis
+```
+
+The basic command does not mount a persistent volume. Data persistence depends on Redis configuration and container storage, so removing the container can remove its stored data.
+
+For local development, this may be acceptable. For important data, configure persistence and storage deliberately.
+
+### 3.4 Redis Connection Information
+
+The default Redis port is 6379.
+
+A local Redis URL commonly looks like:
+
+```text
+redis://localhost:6379
+```
+
+For production, Redis may require authentication, TLS, a private network, or a managed service endpoint.
+
+Do not expose an unauthenticated Redis server directly to the public internet.
+
+---
+
+## 4. Connecting Go to Redis
+
+Go does not include a Redis client in its standard library.
+
+A commonly used external Go client is `github.com/redis/go-redis/v9`.
+
+It supports Redis commands, connection pooling, context handling, transactions, pipelines, Pub/Sub, and other Redis features.
+
+### 4.1 Install go-redis
+
+Create a project:
+
+```bash
+mkdir redis-go-example
+cd redis-go-example
+
+go mod init redis-go-example
+```
+
+Install the external dependency:
+
+```bash
+go get github.com/redis/go-redis/v9
+```
+
+This package is maintained outside the Go standard library.
+
+Import it using:
+
+```go
+import "github.com/redis/go-redis/v9"
+```
+
+### 4.2 Create a Redis Client
+
+The `redis.NewClient` function creates a client configured to connect to a Redis server.
 
 ```go
 package main
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+
+	"github.com/redis/go-redis/v9"
+)
 
 func main() {
-	fmt.Println("Hello from Redis with Go")
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+
+	defer client.Close()
+
+	fmt.Println("Redis client created")
 }
 ```
 
-## Next Steps
+The client is configured with the Redis server address.
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying redis with go to a small project.
+Creating the client does not necessarily establish a network connection immediately. The client can establish connections when commands are executed.
+
+### 4.3 Understanding redis.Options
+
+The `redis.Options` structure configures the connection.
+
+Common options include:
+
+| Option | Purpose |
+|---|---|
+| `Addr` | Redis server address |
+| `Password` | Redis authentication password |
+| `DB` | Redis logical database number |
+| `Username` | Redis ACL username |
+| `PoolSize` | Maximum number of socket connections in the pool |
+| `MinIdleConns` | Minimum number of idle connections to maintain |
+| `DialTimeout` | Connection establishment timeout |
+| `ReadTimeout` | Read operation timeout |
+| `WriteTimeout` | Write operation timeout |
+
+For local development, the default configuration is often sufficient.
+
+Production settings should reflect the expected workload, network conditions, and Redis server limits.
+
+### 4.4 Ping Redis
+
+Use `Ping` to verify that Redis is reachable and responding.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+
+	defer client.Close()
+
+	result, err := client.Ping(ctx).Result()
+	if err != nil {
+		log.Fatal("Redis connection failed:", err)
+	}
+
+	fmt.Println("Redis response:", result)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Redis response: PONG
+```
+
+If Redis is not running or the connection cannot be established, the command returns an error.
+
+### 4.5 Why Use context.Context?
+
+Go Redis commands accept a context.
+
+A context can carry cancellation signals and deadlines.
+
+For example:
+
+```go
+ctx, cancel := context.WithTimeout(
+	context.Background(),
+	3*time.Second,
+)
+defer cancel()
+
+err := client.Set(ctx, "language", "Go", time.Minute).Err()
+```
+
+If the operation exceeds the deadline, the context can cancel the request.
+
+In HTTP handlers, prefer using the request context:
+
+```go
+func handler(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+
+	// Use ctx for Redis operations.
+}
+```
+
+This helps cancel work when the client disconnects or the request is otherwise canceled.
+
+### 4.6 Handling Redis Errors
+
+Redis commands can fail because of connection problems, timeouts, authentication errors, or invalid commands.
+
+A missing key is not necessarily a server failure. For example, `GET` returns `redis.Nil` when the requested key does not exist.
+
+```go
+value, err := client.Get(ctx, "missing:key").Result()
+
+if err == redis.Nil {
+	fmt.Println("key does not exist")
+} else if err != nil {
+	fmt.Println("Redis error:", err)
+} else {
+	fmt.Println("value:", value)
+}
+```
+
+Handle missing keys separately from actual Redis failures.
+
+---
+
+## 5. Working with Redis Strings
+
+Redis strings are commonly used for caching values and storing counters.
+
+The go-redis client provides methods that correspond to Redis commands.
+
+### 5.1 SET and GET
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	err := client.Set(
+		ctx,
+		"language",
+		"Go",
+		5*time.Minute,
+	).Err()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	value, err := client.Get(ctx, "language").Result()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println(value)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Go
+```
+
+The final argument to `Set` is the expiration duration. A zero duration means the key has no expiration.
+
+### 5.2 Deleting a Key
+
+Use `Del` to remove a key.
+
+```go
+err := client.Del(ctx, "language").Err()
+if err != nil {
+	log.Fatal(err)
+}
+```
+
+The command can delete multiple keys:
+
+```go
+err := client.Del(ctx, "key:one", "key:two").Err()
+```
+
+### 5.3 Checking Key Existence
+
+Use `Exists` to check whether one or more keys exist.
+
+```go
+count, err := client.Exists(ctx, "language").Result()
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println("existing keys:", count)
+```
+
+The returned count is the number of requested keys that exist.
+
+### 5.4 Incrementing a Counter
+
+Redis supports atomic increment operations.
+
+```go
+count, err := client.Incr(ctx, "page:views").Result()
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println("views:", count)
+```
+
+Redis performs the increment as one command, so concurrent clients do not need to implement their own read-modify-write sequence.
+
+This is useful for page views, request counts, and other numeric counters.
+
+---
+
+## 6. Working with Redis Hashes
+
+Hashes store fields under one Redis key.
+
+They are useful when an application needs to update or retrieve individual attributes without serializing an entire object.
+
+### 6.1 Store a User
+
+Use `HSet` to write multiple fields.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	err := client.HSet(ctx, "user:1", map[string]any{
+		"name":  "Siam",
+		"email": "siam@example.com",
+		"age":   21,
+	}).Err()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	user, err := client.HGetAll(ctx, "user:1").Result()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println(user)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output contains the stored fields:
+
+```text
+map[age:21 email:siam@example.com name:Siam]
+```
+
+Map iteration order is not guaranteed, so the printed order may differ.
+
+### 6.2 Retrieve One Field
+
+Use `HGet` when you only need one field.
+
+```go
+name, err := client.HGet(ctx, "user:1", "name").Result()
+
+if err == redis.Nil {
+	fmt.Println("user name not found")
+} else if err != nil {
+	log.Fatal(err)
+} else {
+	fmt.Println(name)
+}
+```
+
+### 6.3 Update a Field
+
+Calling `HSet` again with an existing field updates its value.
+
+```go
+err := client.HSet(ctx, "user:1", "name", "Siam Kazi").Err()
+if err != nil {
+	log.Fatal(err)
+}
+```
+
+### 6.4 Increment a Hash Field
+
+Use `HIncrBy` to increment an integer field.
+
+```go
+age, err := client.HIncrBy(ctx, "user:1", "age", 1).Result()
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println("age:", age)
+```
+
+Redis performs this update atomically.
+
+---
+
+## 7. Working with Redis Lists, Sets, and Sorted Sets
+
+The remaining Redis data types support ordered collections, unique members, and scored rankings.
+
+### 7.1 Redis Lists with Go
+
+Use `LPush` and `RPush` to insert list elements.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	err := client.RPush(
+		ctx,
+		"tasks",
+		"send-email",
+		"generate-report",
+		"resize-image",
+	).Err()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	tasks, err := client.LRange(ctx, "tasks", 0, -1).Result()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println(tasks)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+[send-email generate-report resize-image]
+```
+
+The `LRange` method retrieves a range of list elements. The index 0 means the first element, while -1 means the final element.
+
+### 7.2 Remove an Item from a List
+
+Use `LPop` to remove the first element.
+
+```go
+task, err := client.LPop(ctx, "tasks").Result()
+
+if err == redis.Nil {
+	fmt.Println("no tasks available")
+} else if err != nil {
+	log.Fatal(err)
+} else {
+	fmt.Println("processing:", task)
+}
+```
+
+A simple Redis list can support basic queue behavior, but it does not provide all the reliability and consumer-group features of a dedicated job system.
+
+### 7.3 Redis Sets with Go
+
+Use `SAdd` to add unique members.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	err := client.SAdd(
+		ctx,
+		"product:101:tags",
+		"keyboard",
+		"electronics",
+		"computer",
+		"keyboard",
+	).Err()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	tags, err := client.SMembers(
+		ctx,
+		"product:101:tags",
+	).Result()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println(tags)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output contains three unique values:
+
+```text
+[keyboard electronics computer]
+```
+
+The order may vary.
+
+### 7.4 Check Set Membership
+
+Use `SIsMember` to check whether a value belongs to a set.
+
+```go
+exists, err := client.SIsMember(
+	ctx,
+	"product:101:tags",
+	"keyboard",
+).Result()
+
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println("is keyboard a tag:", exists)
+```
+
+### 7.5 Redis Sorted Sets with Go
+
+Sorted sets are useful for ranking systems.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	_, err := client.ZAdd(ctx, "leaderboard",
+		redis.Z{Score: 100, Member: "user-1"},
+		redis.Z{Score: 250, Member: "user-2"},
+		redis.Z{Score: 180, Member: "user-3"},
+	).Result()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	users, err := client.ZRevRangeWithScores(
+		ctx,
+		"leaderboard",
+		0,
+		2,
+	).Result()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	for _, user := range users {
+		fmt.Printf("%v: %.0f\n", user.Member, user.Score)
+	}
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+user-2: 250
+user-3: 180
+user-1: 100
+```
+
+`ZRevRangeWithScores` returns members in descending score order.
+
+### 7.6 Update a Sorted Set Score
+
+Use `ZIncrBy` to increase a member's score.
+
+```go
+score, err := client.ZIncrBy(
+	ctx,
+	"leaderboard",
+	50,
+	"user-1",
+).Result()
+
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println("new score:", score)
+```
+
+Redis updates the score atomically.
+
+---
+
+## 8. Cache-Aside with Redis
+
+Cache-aside is a common pattern for combining Redis with a database.
+
+The application checks Redis first. If the requested data is missing, it loads the data from the primary storage system and stores a copy in Redis.
+
+### 8.1 Read Flow
+
+```text
+Client request
+      |
+      v
+Go application
+      |
+      v
+Redis GET
+      |
+      |-- Found --> Return cached value
+      |
+      |-- Missing
+             |
+             v
+        Query database
+             |
+             v
+        Store in Redis
+             |
+             v
+        Return result
+```
+
+Redis acts as a temporary copy of database data.
+
+### 8.2 Write Flow
+
+When a product changes, the application must prevent an old cached value from being served indefinitely.
+
+A common approach is:
+
+- Update the database.
+- Delete the corresponding Redis key.
+- Allow the next request to load fresh data.
+
+```text
+Update product
+      |
+      v
+Update database
+      |
+      v
+Delete Redis key
+      |
+      v
+Next request reloads product
+```
+
+Invalidating after the database update avoids deleting the cache when the database write fails.
+
+However, a race can still occur if a request loads old database data while another request updates the record and invalidates the cache. More advanced systems may need versioning, write coordination, or event-based invalidation.
+
+### 8.3 Store JSON in Redis
+
+A convenient way to cache Go structs is to serialize them as JSON.
+
+Go's `encoding/json` package is part of the standard library.
+
+```go
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+type Product struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Price int    `json:"price"`
+}
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	product := Product{
+		ID:    101,
+		Name:  "Keyboard",
+		Price: 50,
+	}
+
+	data, err := json.Marshal(product)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	err = client.Set(
+		ctx,
+		"product:101",
+		data,
+		5*time.Minute,
+	).Err()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	cached, err := client.Get(ctx, "product:101").Bytes()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	var result Product
+
+	if err := json.Unmarshal(cached, &result); err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Printf("%+v\n", result)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+{ID:101 Name:Keyboard Price:50}
+```
+
+JSON is useful for structured values, but consider schema changes, serialization cost, and cache versioning when designing long-lived cache formats.
+
+### 8.4 Redis TTL
+
+Set expiration when writing a cache entry.
+
+```go
+err := client.Set(
+	ctx,
+	"product:101",
+	data,
+	5*time.Minute,
+).Err()
+```
+
+Redis automatically expires the key after the specified duration.
+
+You can inspect the remaining TTL:
+
+```go
+ttl, err := client.TTL(ctx, "product:101").Result()
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println("remaining TTL:", ttl)
+```
+
+A TTL of -1 means the key exists without an expiration. A TTL of -2 means the key does not exist.
+
+### 8.5 Cache Invalidation
+
+After a successful product update, delete the old cached representation.
+
+```go
+func invalidateProduct(
+	ctx context.Context,
+	client *redis.Client,
+	productID int,
+) error {
+	key := fmt.Sprintf("product:%d", productID)
+
+	return client.Del(ctx, key).Err()
+}
+```
+
+The next request will receive a cache miss and retrieve the updated product from the database.
+
+For applications with multiple instances, Redis provides a shared cache, so deleting the key affects all instances using that Redis server.
+
+---
+
+## 9. Counters and Rate Limiting
+
+Redis supports atomic operations that are useful for counting requests and limiting traffic.
+
+A rate limiter controls how frequently a client can perform an action.
+
+For example, an API might allow a user to make 100 requests per minute.
+
+### 9.1 Redis Counters
+
+Use `INCR` to increment a counter.
+
+```go
+count, err := client.Incr(ctx, "page:views").Result()
+if err != nil {
+	log.Fatal(err)
+}
+
+fmt.Println("page views:", count)
+```
+
+Redis performs the increment atomically.
+
+This makes Redis counters useful when multiple Go application instances update the same value.
+
+### 9.2 Implementing a Fixed-Window Rate Limiter
+
+A fixed-window rate limiter allows a maximum number of requests during a time window.
+
+For example:
+
+```text
+Maximum requests: 5
+Window: 60 seconds
+
+Request 1 -> Allowed
+Request 2 -> Allowed
+Request 3 -> Allowed
+Request 4 -> Allowed
+Request 5 -> Allowed
+Request 6 -> Rejected
+```
+
+A Redis counter can implement this pattern.
+
+The key can include the client identity and current time window.
+
+```text
+rate:user:101:window:123456
+```
+
+The counter expires when the window ends.
+
+### 9.3 A Simple Go Rate Limiter
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+type RateLimiter struct {
+	client *redis.Client
+	limit  int64
+	window time.Duration
+}
+
+func NewRateLimiter(
+	client *redis.Client,
+	limit int64,
+	window time.Duration,
+) *RateLimiter {
+	return &RateLimiter{
+		client: client,
+		limit:  limit,
+		window: window,
+	}
+}
+
+func (r *RateLimiter) Allow(
+	ctx context.Context,
+	userID string,
+) (bool, error) {
+	windowID := time.Now().Unix() / int64(r.window.Seconds())
+
+	key := fmt.Sprintf(
+		"rate:%s:%d",
+		userID,
+		windowID,
+	)
+
+	count, err := r.client.Incr(ctx, key).Result()
+	if err != nil {
+		return false, err
+	}
+
+	if count == 1 {
+		err := r.client.Expire(ctx, key, r.window).Err()
+		if err != nil {
+			return false, err
+		}
+	}
+
+	return count <= r.limit, nil
+}
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	limiter := NewRateLimiter(client, 5, time.Minute)
+
+	for i := 1; i <= 7; i++ {
+		allowed, err := limiter.Allow(ctx, "user-101")
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		fmt.Printf("request %d allowed: %v\n", i, allowed)
+	}
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output when run within one fixed window:
+
+```text
+request 1 allowed: true
+request 2 allowed: true
+request 3 allowed: true
+request 4 allowed: true
+request 5 allowed: true
+request 6 allowed: false
+request 7 allowed: false
+```
+
+### 9.4 Important Limitation: Atomicity
+
+The previous implementation performs `INCR` and `EXPIRE` as separate Redis commands.
+
+If the application crashes after incrementing a new key but before setting its expiration, that key may remain without a TTL.
+
+For a more reliable implementation, use a Redis Lua script so the increment and initial expiration are executed atomically.
+
+The window calculation in this example also uses fixed time boundaries. Requests close to a boundary may be allowed in adjacent windows, which can produce a higher short-term request count than users expect.
+
+### 9.5 Using Lua for an Atomic Fixed Window
+
+Redis can execute Lua scripts atomically through `EVAL`.
+
+With go-redis, use `redis.NewScript`.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+var rateScript = redis.NewScript(`
+local count = redis.call("INCR", KEYS[1])
+
+if count == 1 then
+    redis.call("EXPIRE", KEYS[1], ARGV[1])
+end
+
+return count
+`)
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	key := "rate:user:101"
+
+	count, err := rateScript.Run(
+		ctx,
+		client,
+		[]string{key},
+		int64(time.Minute.Seconds()),
+	).Int64()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	limit := int64(5)
+
+	fmt.Println("request count:", count)
+	fmt.Println("allowed:", count <= limit)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output for the first request:
+
+```text
+request count: 1
+allowed: true
+```
+
+The script runs as one atomic operation on Redis. It prevents another client from interleaving commands between the increment and expiration.
+
+### 9.6 Rate Limiting Algorithms
+
+The fixed-window algorithm is simple, but it has boundary problems.
+
+Other approaches include:
+
+- Sliding window: Tracks requests across a continuously moving time range.
+- Token bucket: Allows bursts while controlling the average request rate.
+- Leaky bucket: Processes requests at a controlled rate.
+- Sliding-window counter: Combines time buckets to approximate a moving window.
+
+Choose an algorithm based on the API's traffic pattern and fairness requirements.
+
+---
+
+## 10. Redis Pub/Sub
+
+Redis Pub/Sub allows applications to publish messages to channels and other applications to subscribe to those channels.
+
+It is useful for lightweight real-time notifications and event distribution.
+
+### 10.1 How Pub/Sub Works
+
+A publisher sends a message to a channel.
+
+Subscribers listening to that channel receive the message.
+
+```text
+Go Publisher
+     |
+     | PUBLISH notifications "New order"
+     |
+     v
+   Redis
+     |
+     |----------------------|
+     v                      v
+Subscriber 1           Subscriber 2
+```
+
+Redis does not require publishers to know which applications are subscribed.
+
+### 10.2 Publish a Message
+
+Use `Publish` to send a message.
+
+```go
+err := client.Publish(
+	ctx,
+	"notifications",
+	"New order received",
+).Err()
+
+if err != nil {
+	log.Fatal(err)
+}
+```
+
+### 10.3 Subscribe to a Channel
+
+Use `Subscribe` to listen for messages.
+
+Create `subscriber.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	sub := client.Subscribe(ctx, "notifications")
+	defer sub.Close()
+
+	_, err := sub.Receive(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("waiting for messages")
+
+	for {
+		message, err := sub.ReceiveMessage(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		fmt.Println("received:", message.Payload)
+	}
+}
+```
+
+Run:
+
+```bash
+go run subscriber.go
+```
+
+Expected output:
+
+```text
+waiting for messages
+```
+
+The process continues waiting for messages.
+
+### 10.4 Publish from Another Program
+
+Create `publisher.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	err := client.Publish(
+		ctx,
+		"notifications",
+		"New order received",
+	).Err()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("message published")
+}
+```
+
+Run the subscriber first:
+
+```bash
+go run subscriber.go
+```
+
+In another terminal, run:
+
+```bash
+go run publisher.go
+```
+
+Expected publisher output:
+
+```text
+message published
+```
+
+Expected subscriber output:
+
+```text
+waiting for messages
+received: New order received
+```
+
+### 10.5 Important Pub/Sub Limitation
+
+Redis Pub/Sub is not a durable message queue.
+
+If a subscriber is disconnected when a message is published, it does not automatically receive that missed message after reconnecting.
+
+Use Redis Streams or a dedicated message broker when messages must be retained and consumed reliably.
+
+Pub/Sub is better suited to transient notifications where missing a message is acceptable or another mechanism can recover the state.
+
+### 10.6 Closing Subscriptions
+
+A production subscriber should use a context with cancellation and close its subscription when shutting down.
+
+For example:
+
+```go
+ctx, cancel := context.WithCancel(context.Background())
+defer cancel()
+
+sub := client.Subscribe(ctx, "notifications")
+defer sub.Close()
+```
+
+A graceful shutdown should stop the message loop and release the Redis connection.
+
+---
+
+## 11. Redis Connection Pooling
+
+Opening a new network connection for every Redis command is inefficient.
+
+The go-redis client manages a connection pool so commands can reuse connections.
+
+### 11.1 What Is Connection Pooling?
+
+A connection pool keeps reusable network connections available.
+
+Without pooling:
+
+```text
+Request 1 -> Open connection -> Redis -> Close
+Request 2 -> Open connection -> Redis -> Close
+Request 3 -> Open connection -> Redis -> Close
+```
+
+With pooling:
+
+```text
+Go Application
+      |
+      v
+Connection Pool
+  |     |     |
+  v     v     v
+Redis connections
+```
+
+The client borrows a connection for an operation and returns it to the pool when the operation finishes.
+
+### 11.2 Why Pooling Matters
+
+Connection pooling helps reduce:
+
+- Repeated TCP connection setup.
+- Connection establishment latency.
+- Network overhead.
+- Pressure on Redis from excessive connection creation.
+
+It also helps applications handle concurrent Redis operations efficiently.
+
+### 11.3 Configure the Pool
+
+Example:
+
+```go
+client := redis.NewClient(&redis.Options{
+	Addr:         "localhost:6379",
+	PoolSize:     20,
+	MinIdleConns: 5,
+	DialTimeout:  5 * time.Second,
+	ReadTimeout:  3 * time.Second,
+	WriteTimeout: 3 * time.Second,
+})
+```
+
+These values are examples, not universal production settings.
+
+The appropriate pool size depends on concurrency, request duration, Redis capacity, and the number of application instances.
+
+### 11.4 Reuse One Redis Client
+
+Create the Redis client during application startup and share it across handlers and services.
+
+```go
+type App struct {
+	Redis *redis.Client
+}
+
+func NewApp() *App {
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+
+	return &App{
+		Redis: client,
+	}
+}
+```
+
+Do not create a new Redis client inside every HTTP request.
+
+A shared client is designed for concurrent use. Close it when the application shuts down.
+
+### 11.5 Pool Monitoring
+
+go-redis exposes pool statistics.
+
+```go
+stats := client.PoolStats()
+
+fmt.Println("hits:", stats.Hits)
+fmt.Println("misses:", stats.Misses)
+fmt.Println("timeouts:", stats.Timeouts)
+fmt.Println("total connections:", stats.TotalConns)
+fmt.Println("idle connections:", stats.IdleConns)
+```
+
+These metrics can help identify connection pressure or inefficient pool configuration.
+
+---
+
+## 12. Building a Complete Product Cache with Redis
+
+Now build a small Go application that retrieves products using Redis cache-aside.
+
+The application will:
+
+- Connect to Redis.
+- Verify the connection with `PING`.
+- Use an in-memory map as a simplified database.
+- Check Redis before loading product data.
+- Store products as JSON.
+- Apply a TTL to cached products.
+- Invalidate the cache after updating a product.
+- Use an HTTP endpoint to retrieve and update products.
+
+The example uses an in-memory map instead of PostgreSQL to keep the Redis integration focused. In a real application, replace that map with a database repository.
+
+### 12.1 Start Redis
+
+Redis must be running before starting the Go application.
+
+Run:
+
+```bash
+docker run --name go-redis \
+  -p 6379:6379 \
+  -d redis:7
+```
+
+Verify:
+
+```bash
+docker exec -it go-redis redis-cli PING
+```
+
+Expected output:
+
+```text
+PONG
+```
+
+If the container already exists, start it instead:
+
+```bash
+docker start go-redis
+```
+
+### 12.2 Create the Project
+
+Run:
+
+```bash
+mkdir product-redis
+cd product-redis
+
+go mod init product-redis
+
+go get github.com/redis/go-redis/v9
+```
+
+Project structure:
+
+```text
+product-redis/
+├── main.go
+└── go.mod
+```
+
+### 12.3 Define the Product Model
+
+Create a product structure.
+
+```go
+type Product struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Price int    `json:"price"`
+}
+```
+
+The JSON tags define how the struct is encoded and decoded.
+
+### 12.4 Create the Product Repository
+
+For this demonstration, use a map protected by a mutex.
+
+```go
+type ProductRepository struct {
+	mu       sync.RWMutex
+	products map[int]Product
+}
+
+func NewProductRepository() *ProductRepository {
+	return &ProductRepository{
+		products: map[int]Product{
+			101: {
+				ID:    101,
+				Name:  "Mechanical Keyboard",
+				Price: 80,
+			},
+			102: {
+				ID:    102,
+				Name:  "Wireless Mouse",
+				Price: 35,
+			},
+		},
+	}
+}
+
+func (r *ProductRepository) Get(id int) (Product, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	product, ok := r.products[id]
+	return product, ok
+}
+
+func (r *ProductRepository) Update(product Product) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.products[product.ID] = product
+}
+```
+
+The repository represents the primary data source.
+
+A real implementation would use a database query instead of reading from a map.
+
+### 12.5 Define the Application
+
+The application needs a Redis client and a product repository.
+
+```go
+type App struct {
+	Redis      *redis.Client
+	Repository *ProductRepository
+}
+```
+
+This keeps the dependencies available to the HTTP handlers.
+
+### 12.6 Implement Cache-Aside Lookup
+
+The lookup function first checks Redis.
+
+If Redis contains the product, it decodes and returns the cached JSON.
+
+If Redis does not contain the product, it loads the product from the repository and stores it in Redis with a TTL.
+
+```go
+func (a *App) GetProduct(
+	ctx context.Context,
+	id int,
+) (Product, error) {
+	key := fmt.Sprintf("product:%d", id)
+
+	cached, err := a.Redis.Get(ctx, key).Bytes()
+
+	if err == nil {
+		var product Product
+
+		if err := json.Unmarshal(cached, &product); err != nil {
+			return Product{}, fmt.Errorf(
+				"decode cached product: %w",
+				err,
+			)
+		}
+
+		fmt.Println("cache hit:", key)
+		return product, nil
+	}
+
+	if err != redis.Nil {
+		return Product{}, fmt.Errorf(
+			"read Redis cache: %w",
+			err,
+		)
+	}
+
+	fmt.Println("cache miss:", key)
+
+	product, ok := a.Repository.Get(id)
+	if !ok {
+		return Product{}, ErrProductNotFound
+	}
+
+	data, err := json.Marshal(product)
+	if err != nil {
+		return Product{}, fmt.Errorf(
+			"encode product: %w",
+			err,
+		)
+	}
+
+	err = a.Redis.Set(
+		ctx,
+		key,
+		data,
+		5*time.Minute,
+	).Err()
+
+	if err != nil {
+		return Product{}, fmt.Errorf(
+			"write Redis cache: %w",
+			err,
+		)
+	}
+
+	return product, nil
+}
+```
+
+The code distinguishes a missing key from a Redis connection failure.
+
+This version treats Redis failures as request failures. Another application might choose to fall back to the database when Redis is unavailable, depending on its reliability requirements.
+
+### 12.7 Implement Product Updates
+
+After updating the primary data source, invalidate the cached value.
+
+```go
+func (a *App) UpdateProduct(
+	ctx context.Context,
+	product Product,
+) error {
+	a.Repository.Update(product)
+
+	key := fmt.Sprintf("product:%d", product.ID)
+
+	if err := a.Redis.Del(ctx, key).Err(); err != nil {
+		return fmt.Errorf("invalidate product cache: %w", err)
+	}
+
+	return nil
+}
+```
+
+This simplified example updates the repository and then deletes the Redis key.
+
+In a real application, a database update and Redis invalidation are not one atomic transaction. If invalidation fails after the database update succeeds, the old cached value may remain until its TTL expires.
+
+A production system should monitor invalidation failures and consider reliable retry or event-based invalidation.
+
+### 12.8 Add HTTP Handlers
+
+Create a handler for retrieving products.
+
+```go
+func (a *App) GetProductHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		http.Error(
+			w,
+			"invalid product ID",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	product, err := a.GetProduct(r.Context(), id)
+
+	if errors.Is(err, ErrProductNotFound) {
+		http.Error(
+			w,
+			"product not found",
+			http.StatusNotFound,
+		)
+		return
+	}
+
+	if err != nil {
+		http.Error(
+			w,
+			"could not retrieve product",
+			http.StatusInternalServerError,
+		)
+		return
+	}
+
+	w.Header().Set(
+		"Content-Type",
+		"application/json",
+	)
+
+	if err := json.NewEncoder(w).Encode(product); err != nil {
+		return
+	}
+}
+```
+
+The handler uses `r.Context()` so Redis operations are associated with the HTTP request.
+
+### 12.9 Add an Update Handler
+
+The update endpoint accepts a JSON product representation.
+
+```go
+func (a *App) UpdateProductHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		http.Error(
+			w,
+			"invalid product ID",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	var product Product
+
+	if err := json.NewDecoder(r.Body).Decode(&product); err != nil {
+		http.Error(
+			w,
+			"invalid JSON",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	if product.ID != id || product.Name == "" || product.Price < 0 {
+		http.Error(
+			w,
+			"invalid product data",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	if err := a.UpdateProduct(r.Context(), product); err != nil {
+		http.Error(
+			w,
+			"could not update product",
+			http.StatusInternalServerError,
+		)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+```
+
+The handler checks that the URL ID and JSON ID match.
+
+A real application should also validate authorization and business rules before updating a product.
+
+### 12.10 Complete main.go
+
+The following is the complete application.
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+var ErrProductNotFound = errors.New("product not found")
+
+type Product struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Price int    `json:"price"`
+}
+
+type ProductRepository struct {
+	mu       sync.RWMutex
+	products map[int]Product
+}
+
+func NewProductRepository() *ProductRepository {
+	return &ProductRepository{
+		products: map[int]Product{
+			101: {
+				ID:    101,
+				Name:  "Mechanical Keyboard",
+				Price: 80,
+			},
+			102: {
+				ID:    102,
+				Name:  "Wireless Mouse",
+				Price: 35,
+			},
+		},
+	}
+}
+
+func (r *ProductRepository) Get(id int) (Product, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	product, ok := r.products[id]
+	return product, ok
+}
+
+func (r *ProductRepository) Update(product Product) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.products[product.ID] = product
+}
+
+type App struct {
+	Redis      *redis.Client
+	Repository *ProductRepository
+}
+
+func (a *App) GetProduct(
+	ctx context.Context,
+	id int,
+) (Product, error) {
+	key := fmt.Sprintf("product:%d", id)
+
+	cached, err := a.Redis.Get(ctx, key).Bytes()
+
+	if err == nil {
+		var product Product
+
+		if err := json.Unmarshal(cached, &product); err != nil {
+			return Product{}, fmt.Errorf(
+				"decode cached product: %w",
+				err,
+			)
+		}
+
+		log.Println("cache hit:", key)
+		return product, nil
+	}
+
+	if err != redis.Nil {
+		return Product{}, fmt.Errorf(
+			"read Redis cache: %w",
+			err,
+		)
+	}
+
+	log.Println("cache miss:", key)
+
+	product, ok := a.Repository.Get(id)
+	if !ok {
+		return Product{}, ErrProductNotFound
+	}
+
+	data, err := json.Marshal(product)
+	if err != nil {
+		return Product{}, fmt.Errorf(
+			"encode product: %w",
+			err,
+		)
+	}
+
+	err = a.Redis.Set(
+		ctx,
+		key,
+		data,
+		5*time.Minute,
+	).Err()
+
+	if err != nil {
+		return Product{}, fmt.Errorf(
+			"write Redis cache: %w",
+			err,
+		)
+	}
+
+	return product, nil
+}
+
+func (a *App) UpdateProduct(
+	ctx context.Context,
+	product Product,
+) error {
+	a.Repository.Update(product)
+
+	key := fmt.Sprintf("product:%d", product.ID)
+
+	if err := a.Redis.Del(ctx, key).Err(); err != nil {
+		return fmt.Errorf(
+			"invalidate product cache: %w",
+			err,
+		)
+	}
+
+	return nil
+}
+
+func (a *App) GetProductHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		http.Error(
+			w,
+			"invalid product ID",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	product, err := a.GetProduct(r.Context(), id)
+
+	if errors.Is(err, ErrProductNotFound) {
+		http.Error(
+			w,
+			"product not found",
+			http.StatusNotFound,
+		)
+		return
+	}
+
+	if err != nil {
+		log.Println("get product:", err)
+
+		http.Error(
+			w,
+			"could not retrieve product",
+			http.StatusInternalServerError,
+		)
+		return
+	}
+
+	w.Header().Set(
+		"Content-Type",
+		"application/json",
+	)
+
+	if err := json.NewEncoder(w).Encode(product); err != nil {
+		log.Println("encode response:", err)
+	}
+}
+
+func (a *App) UpdateProductHandler(
+	w http.ResponseWriter,
+	r *http.Request,
+) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		http.Error(
+			w,
+			"invalid product ID",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	var product Product
+
+	if err := json.NewDecoder(r.Body).Decode(&product); err != nil {
+		http.Error(
+			w,
+			"invalid JSON",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	if product.ID != id || product.Name == "" || product.Price < 0 {
+		http.Error(
+			w,
+			"invalid product data",
+			http.StatusBadRequest,
+		)
+		return
+	}
+
+	if err := a.UpdateProduct(r.Context(), product); err != nil {
+		log.Println("update product:", err)
+
+		http.Error(
+			w,
+			"could not update product",
+			http.StatusInternalServerError,
+		)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func main() {
+	ctx, cancel := context.WithTimeout(
+		context.Background(),
+		5*time.Second,
+	)
+	defer cancel()
+
+	client := redis.NewClient(&redis.Options{
+		Addr:         "localhost:6379",
+		PoolSize:     20,
+		MinIdleConns: 5,
+		DialTimeout:  5 * time.Second,
+		ReadTimeout:  3 * time.Second,
+		WriteTimeout: 3 * time.Second,
+	})
+
+	defer client.Close()
+
+	if err := client.Ping(ctx).Err(); err != nil {
+		log.Fatal("Redis connection failed:", err)
+	}
+
+	log.Println("Redis connected")
+
+	app := &App{
+		Redis:      client,
+		Repository: NewProductRepository(),
+	}
+
+	mux := http.NewServeMux()
+
+	mux.HandleFunc(
+		"GET /products/{id}",
+		app.GetProductHandler,
+	)
+
+	mux.HandleFunc(
+		"PUT /products/{id}",
+		app.UpdateProductHandler,
+	)
+
+	server := &http.Server{
+		Addr:              ":8080",
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	log.Println("server running on :8080")
+
+	if err := server.ListenAndServe(); err != nil &&
+		err != http.ErrServerClosed {
+		log.Fatal("HTTP server error:", err)
+	}
+}
+```
+
+### 12.11 Run the Application
+
+Make sure Redis is running.
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Redis connected
+server running on :8080
+```
+
+### 12.12 Retrieve a Product
+
+Open another terminal:
+
+```bash
+curl -i http://localhost:8080/products/101
+```
+
+Expected response:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+
+{"id":101,"name":"Mechanical Keyboard","price":80}
+```
+
+Application log:
+
+```text
+cache miss: product:101
+```
+
+The product was loaded from the repository and stored in Redis.
+
+Send the same request again:
+
+```bash
+curl http://localhost:8080/products/101
+```
+
+Expected response:
+
+```json
+{"id":101,"name":"Mechanical Keyboard","price":80}
+```
+
+Application log:
+
+```text
+cache hit: product:101
+```
+
+The second request was served from Redis.
+
+### 12.13 Update a Product
+
+Run:
+
+```bash
+curl -i -X PUT http://localhost:8080/products/101 \
+  -H "Content-Type: application/json" \
+  -d '{"id":101,"name":"Mechanical Keyboard Pro","price":100}'
+```
+
+Expected response:
+
+```http
+HTTP/1.1 204 No Content
+```
+
+The application updates its repository and deletes the cached product.
+
+Request the product again:
+
+```bash
+curl http://localhost:8080/products/101
+```
+
+Expected response:
+
+```json
+{"id":101,"name":"Mechanical Keyboard Pro","price":100}
+```
+
+Application log:
+
+```text
+cache miss: product:101
+```
+
+The application loads the updated product and stores the new representation in Redis.
+
+### 12.14 Inspect Redis Directly
+
+Open Redis CLI:
+
+```bash
+docker exec -it go-redis redis-cli
+```
+
+Retrieve the cached value:
+
+```redis
+GET product:101
+```
+
+Expected output contains the JSON representation:
+
+```text
+"{\"id\":101,\"name\":\"Mechanical Keyboard Pro\",\"price\":100}"
+```
+
+Check the expiration:
+
+```redis
+TTL product:101
+```
+
+The result should be a positive number of seconds, depending on when the key was created.
+
+### 12.15 Production Improvements
+
+The complete example demonstrates the core pattern, but production systems need additional protections.
+
+Consider adding:
+
+- A real database repository.
+- Redis connection configuration through environment variables.
+- Authentication and TLS when required.
+- Context-aware Redis operations.
+- Graceful HTTP server shutdown.
+- Cache invalidation retries or reliable events.
+- `singleflight` to reduce duplicate concurrent database loads.
+- Structured logs and metrics.
+- A clear fallback policy when Redis is unavailable.
+- Tests for cache hits, misses, expiration, and invalidation.
+
+The example uses one Redis client shared by the application. This is the recommended general approach for go-redis rather than creating a new client for every request.
+
+---
+
+## 13. Redis Security and Production Practices
+
+Redis is an infrastructure dependency. A production deployment should protect it and monitor its behavior.
+
+### 13.1 Do Not Expose Redis Publicly
+
+Redis should generally be reachable only from trusted application networks.
+
+Avoid exposing port 6379 to the public internet.
+
+Use private networking, firewall rules, authentication, and TLS where appropriate.
+
+### 13.2 Use Authentication
+
+Redis supports authentication through configured passwords and ACL users.
+
+For go-redis:
+
+```go
+client := redis.NewClient(&redis.Options{
+	Addr:     "redis.internal:6379",
+	Username: "app-user",
+	Password: os.Getenv("REDIS_PASSWORD"),
+})
+```
+
+Do not hardcode production credentials in source code.
+
+Use environment variables or a managed secrets system.
+
+### 13.3 Use TLS When Required
+
+For Redis connections that cross untrusted networks, configure TLS.
+
+The go-redis client supports TLS through its options.
+
+```go
+client := redis.NewClient(&redis.Options{
+	Addr: "redis.example.com:6379",
+	TLSConfig: &tls.Config{
+		MinVersion: tls.VersionTLS12,
+	},
+})
+```
+
+Import:
+
+```go
+import "crypto/tls"
+```
+
+Use the correct certificate and hostname verification settings for the Redis deployment. Do not disable certificate verification to make a connection work.
+
+### 13.4 Set Timeouts
+
+Network operations should not wait indefinitely.
+
+Configure appropriate connection, read, and write timeouts.
+
+```go
+client := redis.NewClient(&redis.Options{
+	Addr:         "localhost:6379",
+	DialTimeout:  5 * time.Second,
+	ReadTimeout:  3 * time.Second,
+	WriteTimeout: 3 * time.Second,
+})
+```
+
+Also pass request contexts with deadlines to Redis operations.
+
+### 13.5 Monitor Redis Memory
+
+Redis stores much of its working data in memory.
+
+Monitor memory usage and configure appropriate memory limits and eviction policies.
+
+Useful Redis commands include:
+
+```redis
+INFO memory
+INFO stats
+INFO clients
+```
+
+For example, `INFO memory` reports memory-related statistics.
+
+An eviction policy determines what Redis does when it reaches its configured memory limit. Choose the policy according to whether Redis is being used as a cache or as a data store requiring stronger retention guarantees.
+
+Do not assume that Redis will always have enough memory for every key.
+
+### 13.6 Persistence and Backups
+
+Redis supports persistence mechanisms such as:
+
+- RDB snapshots.
+- AOF (Append Only File).
+
+RDB periodically saves snapshots. AOF records write operations so the dataset can be reconstructed.
+
+The right configuration depends on recovery requirements and performance trade-offs.
+
+For a disposable cache, persistence may be unnecessary. For important Redis data, configure persistence, backups, replication, and recovery procedures deliberately.
+
+### 13.7 Key Naming and Expiration
+
+Use consistent key names.
+
+Examples:
+
+```text
+product:101
+user:25
+session:abc123
+rate:user:101:window:123
+```
+
+Set expiration on temporary values.
+
+Avoid creating unlimited keys without a lifecycle policy. Unbounded key growth can exhaust Redis memory.
+
+### 13.8 Redis as a Shared Dependency
+
+When multiple Go instances use the same Redis server, they share cached values and counters.
+
+This makes Redis useful in distributed applications, but it also creates an operational dependency.
+
+Define how the application behaves when Redis is slow, unavailable, restarting, or returning unexpected data.
+
+For a cache, falling back to the database may be appropriate. For rate limiting or coordination, failing open or failing closed has different security and availability consequences.
+
+---
+
+## 14. Common Mistakes
+
+### 14.1 Forgetting to Start Redis
+
+A Go application cannot connect to a Redis server that is not running or reachable.
+
+Better approach: Start Redis first and verify it with `redis-cli PING`.
+
+### 14.2 Creating a New Redis Client for Every Request
+
+Creating a new client repeatedly wastes resources and prevents effective connection-pool reuse.
+
+Better approach: Create one shared client during application startup and close it during shutdown.
+
+### 14.3 Ignoring redis.Nil
+
+A missing Redis key is a normal cache miss, not necessarily a server failure.
+
+Better approach: Check `err == redis.Nil` separately from connection and command errors.
+
+### 14.4 Forgetting TTL
+
+A cache key without expiration may remain in Redis indefinitely.
+
+Better approach: Set TTL for temporary cached values and define an explicit invalidation strategy.
+
+### 14.5 Treating Pub/Sub as a Durable Queue
+
+Redis Pub/Sub does not retain messages for disconnected subscribers.
+
+Better approach: Use Redis Streams or another durable messaging system when missed messages are unacceptable.
+
+### 14.6 Ignoring Redis Connection Errors
+
+Redis can become unavailable because of network failures, restarts, authentication problems, or resource limits.
+
+Better approach: Handle errors explicitly and define whether the application should fall back, retry, or reject the request.
+
+### 14.7 Using Redis as the Only Database Without a Durability Plan
+
+Redis can persist data, but its durability behavior depends on configuration.
+
+Better approach: Understand persistence, replication, backups, and recovery before storing critical business data.
+
+### 14.8 Exposing Redis Without Security
+
+An accessible Redis server with weak or missing security controls can expose application data and allow unauthorized commands.
+
+Better approach: Use private networking, authentication, ACLs, TLS where needed, and restricted access.
+
+### 14.9 Updating the Database Without Invalidating the Cache
+
+The database may contain new data while Redis continues returning an older value.
+
+Better approach: Invalidate or update the relevant cache entry after a successful database write.
+
+### 14.10 Performing INCR and EXPIRE as Unprotected Separate Operations
+
+A process may fail between the increment and expiration commands, leaving a counter without TTL.
+
+Better approach: Use a Lua script or another atomic Redis operation for the combined logic.
+
+### 14.11 Ignoring Connection Pool Limits
+
+Too many connections can overload Redis, while too few can cause application requests to wait.
+
+Better approach: Monitor pool statistics and tune connection settings using realistic load tests.
+
+### 14.12 Assuming Redis Commands Are Free
+
+Redis operations still involve serialization, network communication, server processing, and memory allocation.
+
+Better approach: Avoid unnecessary round trips, use suitable data structures, and measure actual latency.
+
+---
+
+## 15. Practice Exercises
+
+### Exercise 1: Build a Redis User Store
+
+Create a Go application that stores users in Redis hashes.
+
+Requirements:
+
+- Install `github.com/redis/go-redis/v9`.
+- Connect to Redis and verify with `PING`.
+- Store a user using `HSet`.
+- Retrieve all fields using `HGetAll`.
+- Update the user's email.
+- Delete the user key.
+- Handle missing keys and Redis errors.
+
+Expected behavior:
+
+```text
+User stored
+User retrieved
+Email updated
+User deleted
+```
+
+### Exercise 2: Build a Redis Leaderboard
+
+Create a leaderboard using Redis sorted sets.
+
+Requirements:
+
+- Add at least five users with scores.
+- Retrieve the top three users in descending order.
+- Increment one user's score.
+- Retrieve that user's updated score.
+- Remove one user from the leaderboard.
+
+Expected behavior:
+
+```text
+Top 3 users:
+user-2: 500
+user-4: 420
+user-1: 350
+
+Updated score:
+user-3: 300
+```
+
+The exact values depend on your test data.
+
+### Exercise 3: Build a Redis Rate Limiter
+
+Create a fixed-window rate limiter.
+
+Requirements:
+
+- Use a Redis counter.
+- Allow five requests per user per minute.
+- Give each counter an expiration.
+- Return whether a request is allowed.
+- Use a Lua script so increment and initial expiration are atomic.
+- Test requests from two different user IDs.
+- Verify that one user's counter does not affect another user's limit.
+
+Expected behavior:
+
+```text
+user-1 request 1: allowed
+user-1 request 2: allowed
+user-1 request 3: allowed
+user-1 request 4: allowed
+user-1 request 5: allowed
+user-1 request 6: rejected
+
+user-2 request 1: allowed
+```
+
+### Solutions
+
+#### Solution 1: Redis User Store
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	if err := client.Ping(ctx).Err(); err != nil {
+		log.Fatal(err)
+	}
+
+	key := "user:1"
+
+	err := client.HSet(ctx, key, map[string]any{
+		"name":  "Siam",
+		"email": "siam@example.com",
+	}).Err()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("User stored")
+
+	user, err := client.HGetAll(ctx, key).Result()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("User retrieved:", user["name"])
+
+	err = client.HSet(
+		ctx,
+		key,
+		"email",
+		"new@example.com",
+	).Err()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("Email updated")
+
+	err = client.Del(ctx, key).Err()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("User deleted")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+User stored
+User retrieved: Siam
+Email updated
+User deleted
+```
+
+#### Solution 2: Redis Leaderboard
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/redis/go-redis/v9"
+)
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	key := "leaderboard"
+
+	_, err := client.ZAdd(ctx, key,
+		redis.Z{Score: 350, Member: "user-1"},
+		redis.Z{Score: 500, Member: "user-2"},
+		redis.Z{Score: 250, Member: "user-3"},
+		redis.Z{Score: 420, Member: "user-4"},
+		redis.Z{Score: 180, Member: "user-5"},
+	).Result()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	top, err := client.ZRevRangeWithScores(
+		ctx,
+		key,
+		0,
+		2,
+	).Result()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("Top 3 users:")
+
+	for _, user := range top {
+		fmt.Printf("%v: %.0f\n", user.Member, user.Score)
+	}
+
+	score, err := client.ZIncrBy(
+		ctx,
+		key,
+		50,
+		"user-3",
+	).Result()
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("Updated score:")
+	fmt.Printf("user-3: %.0f\n", score)
+
+	if err := client.ZRem(ctx, key, "user-5").Err(); err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Println("user-5 removed")
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Top 3 users:
+user-2: 500
+user-4: 420
+user-1: 350
+Updated score:
+user-3: 300
+user-5 removed
+```
+
+#### Solution 3: Redis Rate Limiter
+
+Create `main.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+)
+
+var rateScript = redis.NewScript(`
+local count = redis.call("INCR", KEYS[1])
+
+if count == 1 then
+    redis.call("EXPIRE", KEYS[1], ARGV[1])
+end
+
+return count
+`)
+
+type RateLimiter struct {
+	client *redis.Client
+	limit  int64
+	window time.Duration
+}
+
+func NewRateLimiter(
+	client *redis.Client,
+	limit int64,
+	window time.Duration,
+) *RateLimiter {
+	return &RateLimiter{
+		client: client,
+		limit:  limit,
+		window: window,
+	}
+}
+
+func (r *RateLimiter) Allow(
+	ctx context.Context,
+	userID string,
+) (bool, error) {
+	windowID := time.Now().Unix() / int64(r.window.Seconds())
+
+	key := fmt.Sprintf(
+		"rate:%s:%d",
+		userID,
+		windowID,
+	)
+
+	count, err := rateScript.Run(
+		ctx,
+		r.client,
+		[]string{key},
+		int64(r.window.Seconds()),
+	).Int64()
+
+	if err != nil {
+		return false, err
+	}
+
+	return count <= r.limit, nil
+}
+
+func main() {
+	ctx := context.Background()
+
+	client := redis.NewClient(&redis.Options{
+		Addr: "localhost:6379",
+	})
+	defer client.Close()
+
+	if err := client.Ping(ctx).Err(); err != nil {
+		log.Fatal(err)
+	}
+
+	limiter := NewRateLimiter(
+		client,
+		5,
+		time.Minute,
+	)
+
+	for i := 1; i <= 6; i++ {
+		allowed, err := limiter.Allow(ctx, "user-1")
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		status := "rejected"
+		if allowed {
+			status = "allowed"
+		}
+
+		fmt.Printf(
+			"user-1 request %d: %s\n",
+			i,
+			status,
+		)
+	}
+
+	allowed, err := limiter.Allow(ctx, "user-2")
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	status := "rejected"
+	if allowed {
+		status = "allowed"
+	}
+
+	fmt.Printf("user-2 request 1: %s\n", status)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output when all requests fall within the same fixed window:
+
+```text
+user-1 request 1: allowed
+user-1 request 2: allowed
+user-1 request 3: allowed
+user-1 request 4: allowed
+user-1 request 5: allowed
+user-1 request 6: rejected
+user-2 request 1: allowed
+```
+
+---
+
+## Summary
+
+- Redis is an in-memory data structure store commonly used for caching, counters, rate limiting, and messaging.
+- Redis supports strings, hashes, lists, sets, and sorted sets, each designed for different access patterns.
+- Redis can run locally through Docker, and `redis-cli PING` verifies that the server is responding.
+- `github.com/redis/go-redis/v9` is an external Go package for communicating with Redis.
+- `redis.NewClient` creates a reusable client, while `Ping` checks connectivity.
+- Go Redis commands accept `context.Context` for cancellation and deadlines.
+- A missing Redis key returns `redis.Nil`, which should be handled separately from other errors.
+- Redis strings support cached values and atomic counters through commands such as `SET`, `GET`, and `INCR`.
+- Hashes store object fields, lists store ordered values, sets store unique members, and sorted sets support score-based ranking.
+- Cache-aside checks Redis first, loads missing data from the primary storage system, and stores the result with a TTL.
+- Cache invalidation prevents old cached values from remaining after successful database updates.
+- Redis counters and Lua scripts can implement atomic operations for fixed-window rate limiting.
+- Pub/Sub distributes transient messages to active subscribers but does not guarantee delivery to disconnected subscribers.
+- Redis Streams or a dedicated message broker are more appropriate when message retention and reliable consumption are required.
+- go-redis uses connection pooling, so applications should generally create and reuse one client instead of creating one per request.
+- Production Redis deployments need security, authentication, timeouts, memory management, monitoring, and a clear persistence strategy.
+- Redis is a shared infrastructure dependency, so Go applications must define how they behave when Redis becomes slow or unavailable.

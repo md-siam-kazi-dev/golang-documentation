@@ -1,38 +1,1176 @@
 ---
 title: "Distributed Transactions"
-description: "Learn about distributed transactions in Go."
 order: 11
 section: "Go - Distributed Systems"
-slug: "distributed-transactions"
+description: "Understand distributed transaction challenges and implement reliable multi-service workflows using the saga pattern in Go."
 ---
 
-Distributed Transactions is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine booking a holiday that involves three independent businesses: an airline, a hotel, and a car rental company. You book a flight successfully, but the hotel has no available rooms. You cannot simply roll back the airline's database transaction because the airline manages its own system.
 
-## Overview
+A distributed transaction involves multiple services or databases that must coordinate to complete a business operation. Since each service controls its own data, failures can leave the system in a partially completed state.
 
-Distributed Transactions fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In Go microservices, the saga pattern provides a practical way to coordinate these operations. Instead of relying on one global database transaction, a saga executes local transactions and uses compensating actions when something goes wrong.
 
-## Key Concepts
+---
 
-- Understand the core idea behind distributed transactions.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. Why Distributed Transactions Are Difficult
 
-## Example
+A normal database transaction can group several operations into one atomic unit.
+
+For example, transferring money between two accounts can use a single database transaction:
+
+```sql
+BEGIN;
+
+UPDATE accounts
+SET balance = balance - 100
+WHERE id = 1;
+
+UPDATE accounts
+SET balance = balance + 100
+WHERE id = 2;
+
+COMMIT;
+```
+
+If an operation fails, the database can roll back the transaction. Both updates succeed together or neither update is committed.
+
+Distributed systems are different because services often own separate databases.
+
+### Example: Order processing
+
+An e-commerce application might use three independent services:
+
+- Order Service: creates and manages orders.
+- Inventory Service: reserves products.
+- Payment Service: charges customers.
+
+A successful order requires all three operations:
+
+```text
+Order Service
+     |
+     v
+Create Order
+     |
+     v
+Inventory Service
+     |
+     v
+Reserve Stock
+     |
+     v
+Payment Service
+     |
+     v
+Charge Payment
+     |
+     v
+Order Confirmed
+```
+
+Each service commits its own local database transaction. There is no automatic guarantee that all three operations succeed together.
+
+### What can go wrong?
+
+Consider this sequence:
+
+1. The order is created successfully.
+2. Inventory is reserved successfully.
+3. Payment processing fails.
+4. The order remains created and inventory remains reserved.
+
+The system is now in a partially completed state.
+
+Other problems include:
+
+- Network timeouts between services.
+- A service crashing after committing its transaction.
+- Duplicate messages or requests.
+- Database failures.
+- A response being lost even though an operation succeeded.
+- Different services temporarily having inconsistent data.
+
+The main challenge is coordinating independent operations without assuming that every service is always available.
+
+---
+
+## 2. Two-Phase Commit
+
+Two-phase commit, commonly called 2PC, is a protocol designed to coordinate transactions across multiple participants.
+
+A coordinator asks participating services or databases to prepare their transactions. If every participant agrees, the coordinator tells them to commit. Otherwise, it tells them to abort.
+
+### Phase 1: Prepare
+
+The coordinator asks every participant whether it can commit.
+
+Each participant performs its local preparation and responds:
+
+- READY: It can commit.
+- ABORT: It cannot commit.
+
+```text
+              Coordinator
+               /       \
+              v         v
+        Order DB     Inventory DB
+              \         /
+               \       /
+                Prepare
+```
+
+Participants that vote ready must retain the resources and transaction state needed to complete the decision.
+
+### Phase 2: Commit or abort
+
+If every participant votes ready, the coordinator sends a commit decision. If any participant fails or votes abort, the coordinator sends an abort decision.
+
+```text
+       All participants READY?
+                 |
+          +------+------+
+          |             |
+         Yes            No
+          |             |
+          v             v
+        COMMIT        ABORT
+          |             |
+          v             v
+      Commit all    Roll back all
+```
+
+### Problems with 2PC
+
+Although 2PC provides strong coordination, it has important operational costs.
+
+#### Blocking
+
+If the coordinator fails after participants prepare, participants may have to wait for the final decision while holding locks or other resources.
+
+#### Availability
+
+Participants may be unable to complete their work when the coordinator or another required participant is unavailable.
+
+#### Operational complexity
+
+Distributed transaction coordination requires additional infrastructure, recovery procedures, and careful failure handling.
+
+#### Long-running workflows
+
+Holding database resources while waiting for remote services is often unsuitable for workflows that take seconds, minutes, or longer.
+
+2PC can be appropriate when strong transactional guarantees are required and all participants support the protocol. Many microservice architectures instead use sagas to coordinate local transactions.
+
+---
+
+## 3. The Saga Pattern
+
+A saga is a sequence of local transactions performed by independent services.
+
+Each service commits its own transaction. If a later step fails, the system executes compensating transactions to reverse the business effects of earlier steps where possible.
+
+For an order workflow:
+
+| Step | Forward transaction | Compensation |
+|---|---|---|
+| 1 | Create order | Cancel order |
+| 2 | Reserve stock | Release stock |
+| 3 | Charge payment | Refund payment |
+
+A compensation is a new business operation. It is not a database rollback of the original transaction.
+
+### Saga workflow
+
+```text
+             Create Order
+                  |
+                  v
+             Reserve Stock
+                  |
+                  v
+             Charge Payment
+                  |
+             +----+----+
+             |         |
+           Success    Failure
+             |         |
+             v         v
+         Confirm     Release Stock
+          Order          |
+                         v
+                     Cancel Order
+```
+
+If payment fails, the saga releases the reserved inventory and cancels the order.
+
+### Why use sagas?
+
+- Each service owns its own database.
+- Local transactions remain short.
+- Services do not need to hold database locks while waiting for other services.
+- Failures can be handled through explicit compensation.
+- Workflows can span multiple services and take a long time.
+
+### Important limitation
+
+Compensation does not always perfectly reverse an operation.
+
+For example, a payment refund may take time to settle. An email that has already been sent cannot be unsent. A shipped product may require a return process instead of a simple rollback.
+
+Design compensation around business rules rather than assuming every operation has a perfect reverse operation.
+
+---
+
+## 4. Choreography vs Orchestration
+
+There are two common ways to coordinate a saga: choreography and orchestration.
+
+### Choreography
+
+In choreography, services coordinate by publishing events and reacting to events from other services.
+
+Each service decides what to do next.
+
+```text
+Order Service
+     |
+     v
+OrderCreated
+     |
+     v
+Inventory Service
+     |
+     v
+StockReserved
+     |
+     v
+Payment Service
+     |
+     v
+PaymentCompleted
+     |
+     v
+Order Service
+     |
+     v
+OrderConfirmed
+```
+
+If payment fails, the payment service publishes a failure event. The inventory and order services react by releasing stock and canceling the order.
+
+Advantages:
+
+- No central workflow coordinator.
+- Services communicate through event contracts.
+- Individual services can evolve independently.
+
+Disadvantages:
+
+- Complex workflows become difficult to follow.
+- It can be hard to understand the complete transaction state.
+- Failure handling may be spread across many services.
+
+Choreography works well for relatively simple workflows where services react independently to business events.
+
+### Orchestration
+
+In orchestration, a central coordinator manages the saga and tells each service which operation to execute.
+
+```text
+              Saga Orchestrator
+                 /    |    \
+                v     v     v
+             Order Inventory Payment
+             Service Service Service
+```
+
+The orchestrator tracks progress and decides whether to continue or execute compensations.
+
+Advantages:
+
+- Workflow steps are explicit.
+- Centralized progress tracking is easier.
+- Compensation order is easier to understand.
+- Conditional business logic can live in one workflow definition.
+
+Disadvantages:
+
+- The orchestrator becomes an important component.
+- It must be designed for failure and recovery.
+- Putting all business logic inside it can create excessive coupling.
+
+### Which approach should you choose?
+
+Use choreography when the workflow is simple and event-driven coordination is natural.
+
+Use orchestration when the workflow has multiple steps, conditional transitions, timeouts, or complex compensation requirements.
+
+The complete example later in this lesson uses orchestration because it makes the order, stock, and payment sequence explicit.
+
+---
+
+## 5. Compensating Transactions
+
+A compensating transaction is an operation that counteracts the business effect of a previously completed operation.
+
+It is used when a saga cannot continue and needs to recover from partial completion.
+
+For example:
+
+| Forward operation | Compensation |
+|---|---|
+| Create an order | Cancel the order |
+| Reserve inventory | Release reserved inventory |
+| Charge a card | Refund the charge |
+| Book a hotel | Cancel the booking |
+| Create a shipment | Request shipment cancellation |
+
+### Compensation runs in reverse order
+
+Suppose a workflow completes three steps:
+
+```text
+Step 1: Create Order
+Step 2: Reserve Stock
+Step 3: Charge Payment
+```
+
+If a later step fails, compensations generally run in reverse order:
+
+```text
+Compensation 3: Refund Payment
+Compensation 2: Release Stock
+Compensation 1: Cancel Order
+```
+
+Only successfully completed steps need compensation.
+
+If payment fails before a charge is created, there is no payment to refund.
+
+### Compensation can also fail
+
+A compensation is another distributed operation and can fail independently.
+
+For example, the payment service may be temporarily unavailable when a refund is requested.
+
+A robust saga should:
+
+- Record which steps completed.
+- Record which compensations are required.
+- Retry temporary compensation failures.
+- Make compensation operations idempotent.
+- Expose workflows that require manual intervention.
+
+Do not simply ignore compensation errors. A failed compensation can leave business resources reserved or customer payments unsettled.
+
+---
+
+## 6. Transactional Outbox Pattern
+
+A saga often uses events or messages to communicate between services. This creates a problem when a service must update its database and publish a message.
+
+Consider an inventory service that reserves stock and publishes `StockReserved`.
+
+Two independent operations are required:
+
+1. Update the inventory database.
+2. Publish the event to a message broker.
+
+If the database update succeeds but publishing fails, the orchestrator never learns that stock was reserved.
+
+This is called the dual-write problem.
+
+### How the outbox solves it
+
+The transactional outbox pattern stores the business change and the event record in the same local database transaction.
+
+```text
+             Local Database Transaction
+                    /          \
+                   v            v
+             Update Stock   Insert Outbox Event
+                   \            /
+                    \          /
+                       Commit
+                         |
+                         v
+                    Outbox Table
+                         |
+                         v
+                 Background Publisher
+                         |
+                         v
+                    Message Broker
+                         |
+                         v
+                    Orchestrator
+```
+
+If the transaction fails, neither the inventory update nor the outbox event is committed.
+
+A background publisher reads unpublished events and sends them to the broker.
+
+### Example database structure
+
+```sql
+CREATE TABLE outbox_events (
+    id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    published_at TIMESTAMP
+);
+```
+
+The inventory service can reserve stock and create its event in one transaction:
+
+```sql
+BEGIN;
+
+UPDATE inventory
+SET available = available - 1
+WHERE product_id = 101
+  AND available > 0;
+
+INSERT INTO outbox_events (
+    id,
+    event_type,
+    payload
+)
+VALUES (
+    'evt-stock-1001',
+    'StockReserved',
+    '{"order_id":"ORD-1001","product_id":101}'
+);
+
+COMMIT;
+```
+
+The real implementation must verify that the inventory update affected a row before inserting the success event. Otherwise, it could publish `StockReserved` even when no stock was available.
+
+### Why duplicates are still possible
+
+A publisher may successfully send an event but crash before marking its outbox record as published.
+
+When it restarts, it may send the same event again.
+
+Therefore, outbox publishing normally provides at-least-once delivery, and consumers must be idempotent.
+
+The outbox pattern does not make the database and broker one atomic system. It makes the database change and the intent to publish an event atomic.
+
+---
+
+## 7. Idempotency Keys
+
+An idempotency key uniquely identifies a request or operation so that repeated attempts do not create repeated business effects.
+
+This is especially important when network failures make the result of an operation uncertain.
+
+### Example: Payment request
+
+Suppose a payment request reaches the payment service and the charge succeeds. However, the response is lost before the caller receives it.
+
+The caller cannot know whether the payment succeeded. Retrying without protection might charge the customer twice.
+
+An idempotency key solves this problem:
+
+```text
+Request 1:
+  key = payment-order-101
+       |
+       v
+  Charge customer
+       |
+       v
+  Save result
+
+Request 2:
+  key = payment-order-101
+       |
+       v
+  Find existing result
+       |
+       v
+  Return saved result
+```
+
+The second request uses the same key and returns the original result instead of creating another charge.
+
+### Database implementation
+
+A payment service might maintain an idempotency table:
+
+```sql
+CREATE TABLE idempotency_records (
+    idempotency_key TEXT PRIMARY KEY,
+    response JSONB NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+```
+
+The service should coordinate the idempotency record and business operation using a database transaction where possible.
+
+For external payment providers, use their idempotency support rather than relying only on a local record.
+
+### Idempotency rules
+
+- Use a stable key for retries of the same logical operation.
+- Generate a different key for a genuinely new operation.
+- Store the result associated with the key.
+- Handle concurrent requests using a unique database constraint.
+- Define how long idempotency records must be retained.
+- Avoid reusing a key with a different request payload.
+
+An idempotency key does not guarantee that a request is executed only once internally. It helps ensure that repeated requests produce one intended business effect.
+
+---
+
+## 8. Build an Orchestrated Saga in Go
+
+Now build a small saga using only the Go standard library.
+
+The example simulates an e-commerce order workflow with three services:
+
+1. Create an order.
+2. Reserve stock.
+3. Charge payment.
+
+If payment fails, the orchestrator releases the reserved stock and cancels the order.
+
+This is an in-process simulation. Each service uses an in-memory map rather than a real database, but the structure demonstrates the responsibilities of a saga.
+
+### Define the order and service state
+
+The application needs to track orders, stock reservations, and payment status.
+
+```go
+type Order struct {
+	ID     string
+	Status string
+}
+```
+
+The order status indicates whether the workflow is pending, confirmed, or canceled.
+
+### Implement local transactions
+
+Each service exposes operations that represent local business transactions.
+
+```go
+func createOrder(orderID string) error
+func reserveStock(orderID string) error
+func chargePayment(orderID string) error
+```
+
+The orchestrator calls these operations in sequence.
+
+Each operation must handle duplicate requests safely. For example, reserving stock twice for the same order should not decrement inventory twice.
+
+### Implement compensations
+
+The saga also needs reverse business operations:
+
+```go
+func cancelOrder(orderID string) error
+func releaseStock(orderID string) error
+func refundPayment(orderID string) error
+```
+
+These functions compensate for completed steps when the workflow fails.
+
+### Complete runnable example
+
+File: `main.go`
 
 ```go
 package main
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+	"os"
+)
+
+type Order struct {
+	ID     string
+	Status string
+}
+
+type Store struct {
+	orders   map[string]Order
+	stock    int
+	reserved map[string]bool
+	paid     map[string]bool
+
+	failPayment bool
+}
+
+func NewStore(failPayment bool) *Store {
+	return &Store{
+		orders:      make(map[string]Order),
+		stock:       10,
+		reserved:    make(map[string]bool),
+		paid:        make(map[string]bool),
+		failPayment: failPayment,
+	}
+}
+
+// Order Service
+
+func (s *Store) CreateOrder(orderID string) error {
+	if _, exists := s.orders[orderID]; exists {
+		return fmt.Errorf("order %s already exists", orderID)
+	}
+
+	s.orders[orderID] = Order{
+		ID:     orderID,
+		Status: "pending",
+	}
+
+	fmt.Println("Order created:", orderID)
+
+	return nil
+}
+
+func (s *Store) ConfirmOrder(orderID string) error {
+	order, exists := s.orders[orderID]
+	if !exists {
+		return errors.New("order not found")
+	}
+
+	order.Status = "confirmed"
+	s.orders[orderID] = order
+
+	fmt.Println("Order confirmed:", orderID)
+
+	return nil
+}
+
+func (s *Store) CancelOrder(orderID string) error {
+	order, exists := s.orders[orderID]
+	if !exists {
+		return errors.New("order not found")
+	}
+
+	if order.Status == "canceled" {
+		return nil
+	}
+
+	order.Status = "canceled"
+	s.orders[orderID] = order
+
+	fmt.Println("Order canceled:", orderID)
+
+	return nil
+}
+
+// Inventory Service
+
+func (s *Store) ReserveStock(orderID string) error {
+	if s.reserved[orderID] {
+		return nil
+	}
+
+	if s.stock <= 0 {
+		return errors.New("out of stock")
+	}
+
+	s.stock--
+	s.reserved[orderID] = true
+
+	fmt.Println("Stock reserved:", orderID)
+
+	return nil
+}
+
+func (s *Store) ReleaseStock(orderID string) error {
+	if !s.reserved[orderID] {
+		return nil
+	}
+
+	s.stock++
+	delete(s.reserved, orderID)
+
+	fmt.Println("Stock released:", orderID)
+
+	return nil
+}
+
+// Payment Service
+
+func (s *Store) ChargePayment(orderID string) error {
+	if s.paid[orderID] {
+		return nil
+	}
+
+	if s.failPayment {
+		return errors.New("payment provider rejected charge")
+	}
+
+	s.paid[orderID] = true
+
+	fmt.Println("Payment charged:", orderID)
+
+	return nil
+}
+
+func (s *Store) RefundPayment(orderID string) error {
+	if !s.paid[orderID] {
+		return nil
+	}
+
+	delete(s.paid, orderID)
+
+	fmt.Println("Payment refunded:", orderID)
+
+	return nil
+}
+
+// Saga Orchestrator
+
+func runSaga(store *Store, orderID string) error {
+	// Step 1: Create order.
+	if err := store.CreateOrder(orderID); err != nil {
+		return fmt.Errorf("create order: %w", err)
+	}
+
+	// Step 2: Reserve stock.
+	if err := store.ReserveStock(orderID); err != nil {
+		cancelErr := store.CancelOrder(orderID)
+
+		if cancelErr != nil {
+			return fmt.Errorf(
+				"reserve stock failed: %v; cancel order failed: %w",
+				err,
+				cancelErr,
+			)
+		}
+
+		return fmt.Errorf("reserve stock: %w", err)
+	}
+
+	// Step 3: Charge payment.
+	if err := store.ChargePayment(orderID); err != nil {
+		fmt.Println("Payment failed:", err)
+		fmt.Println("Starting compensation")
+
+		// Compensation runs in reverse order.
+		refundErr := store.RefundPayment(orderID)
+		releaseErr := store.ReleaseStock(orderID)
+		cancelErr := store.CancelOrder(orderID)
+
+		if refundErr != nil ||
+			releaseErr != nil ||
+			cancelErr != nil {
+			return fmt.Errorf(
+				"payment failed: %v; compensation errors: refund=%v release=%v cancel=%v",
+				err,
+				refundErr,
+				releaseErr,
+				cancelErr,
+			)
+		}
+
+		return fmt.Errorf("payment: %w", err)
+	}
+
+	// All steps succeeded.
+	if err := store.ConfirmOrder(orderID); err != nil {
+		return fmt.Errorf("confirm order: %w", err)
+	}
+
+	return nil
+}
 
 func main() {
-	fmt.Println("Hello from Distributed Transactions")
+	failPayment := len(os.Args) > 1 &&
+		os.Args[1] == "fail"
+
+	store := NewStore(failPayment)
+
+	err := runSaga(store, "ORD-1001")
+
+	if err != nil {
+		fmt.Println("Saga failed:", err)
+	} else {
+		fmt.Println("Saga completed successfully")
+	}
+
+	fmt.Println("Final state:")
+	fmt.Println("Order:", store.orders["ORD-1001"].Status)
+	fmt.Println("Available stock:", store.stock)
+	fmt.Println("Payment completed:", store.paid["ORD-1001"])
 }
 ```
 
-## Next Steps
+### Run the successful workflow
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying distributed transactions to a small project.
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Order created: ORD-1001
+Stock reserved: ORD-1001
+Payment charged: ORD-1001
+Order confirmed: ORD-1001
+Saga completed successfully
+Final state:
+Order: confirmed
+Available stock: 9
+Payment completed: true
+```
+
+Every step succeeds, so no compensation is required.
+
+### Run the failure workflow
+
+The example accepts the `fail` argument to simulate a payment failure.
+
+```bash
+go run main.go fail
+```
+
+Expected output:
+
+```text
+Order created: ORD-1001
+Stock reserved: ORD-1001
+Payment failed: payment provider rejected charge
+Starting compensation
+Stock released: ORD-1001
+Order canceled: ORD-1001
+Saga failed: payment: payment provider rejected charge
+Final state:
+Order: canceled
+Available stock: 10
+Payment completed: false
+```
+
+The order is canceled and the reserved stock is released.
+
+### Understand the orchestrator
+
+The orchestrator controls the sequence of local operations.
+
+#### Step 1: Create order
+
+The order service creates a pending order. If this operation fails, the saga stops because no later operation has started.
+
+#### Step 2: Reserve stock
+
+The inventory service reserves one item. If this operation fails, the orchestrator cancels the order.
+
+#### Step 3: Charge payment
+
+The payment service attempts to charge the customer. If payment fails, the orchestrator compensates for the earlier successful operations.
+
+#### Step 4: Confirm order
+
+The order is confirmed only after the stock reservation and payment operations succeed.
+
+### What this example does not provide
+
+This example is intentionally small and uses one process. It does not provide durable saga state, real database transactions, network communication, or automatic recovery after a process crash.
+
+A production orchestrator should persist workflow progress so it can recover after a restart. It should also use idempotency keys, retry policies, timeouts, and a mechanism for tracking failed compensations.
+
+---
+
+## 9. Making Sagas Production-Ready
+
+A real saga must handle failures that occur between every pair of operations.
+
+For example, a service might successfully reserve stock but the response might be lost. The orchestrator may retry the request without knowing that the reservation already exists.
+
+A production design should include the following safeguards.
+
+### Persist saga state
+
+Store the current workflow status and completed steps.
+
+For example:
+
+| Field | Example |
+|---|---|
+| Saga ID | saga-1001 |
+| Order ID | ORD-1001 |
+| Status | payment_pending |
+| Completed steps | create_order, reserve_stock |
+| Updated at | Timestamp |
+
+Persisting progress allows the orchestrator to resume or compensate after a restart.
+
+### Use timeouts
+
+Remote calls should have deadlines. A service that never responds should not block the entire workflow indefinitely.
+
+In Go, use `context.Context` and `context.WithTimeout` for operations that support cancellation.
+
+A timeout does not prove that the remote operation failed. The remote service may have completed the operation even though the response was delayed.
+
+Use idempotency keys when retrying uncertain operations.
+
+### Retry temporary failures
+
+Retry network errors and temporary service failures using bounded exponential backoff.
+
+Do not retry permanent business failures indefinitely. For example, insufficient inventory is usually not fixed by immediately repeating the same request.
+
+### Track compensation status
+
+A saga should distinguish between:
+
+- Completed successfully.
+- Failed and fully compensated.
+- Compensation in progress.
+- Compensation failed.
+- Waiting for manual intervention.
+
+This makes partial failures visible instead of silently treating them as completed workflows.
+
+### Monitor the workflow
+
+Useful metrics and logs include:
+
+- Number of active sagas.
+- Workflow completion time.
+- Number of failed transactions.
+- Number of compensation attempts.
+- Number of compensation failures.
+- Number of workflows requiring manual intervention.
+
+Use a correlation ID or saga ID in logs so operations across services can be connected.
+
+---
+
+## 10. Common Mistakes
+
+### 1. Assuming a saga is one database transaction
+
+A saga consists of multiple local transactions. There is no automatic global rollback when one service fails.
+
+Design explicit compensating actions for operations that have already completed.
+
+### 2. Treating compensation as a perfect rollback
+
+A refund, cancellation, or release operation may not perfectly reverse the original action.
+
+Compensation should follow business rules and may require additional steps or manual intervention.
+
+### 3. Ignoring duplicate requests
+
+A timeout can cause the orchestrator to retry an operation that already succeeded.
+
+Use idempotency keys and make both forward and compensating operations safe to repeat.
+
+### 4. Forgetting to persist saga progress
+
+If the orchestrator stores progress only in memory, a process crash can leave the workflow in an unknown state.
+
+Persist completed steps, current status, and pending compensations.
+
+### 5. Ignoring compensation failures
+
+A failed refund or inventory release can leave the system in an inconsistent business state.
+
+Record the failure, retry when appropriate, and provide a recovery process.
+
+### 6. Publishing events outside a reliable transaction
+
+A database update can succeed while event publication fails.
+
+Use the transactional outbox pattern to store the business change and event intent in one local transaction.
+
+### 7. Retrying permanent failures
+
+Retrying an invalid request or a permanently rejected operation wastes resources.
+
+Classify errors and apply different policies for temporary failures and permanent business failures.
+
+### 8. Making the orchestrator responsible for everything
+
+An orchestrator should coordinate the workflow, not own every service's business rules or database operations.
+
+Keep local business logic inside the services that own the relevant data.
+
+---
+
+## 11. Practice Exercises
+
+Try these exercises to strengthen your understanding of distributed transactions.
+
+### Exercise 1: Add inventory failure compensation
+
+Extend the Go saga example so stock reservation can fail when no inventory is available.
+
+Requirements:
+
+- Allow the store to start with zero stock.
+- Attempt to create an order and reserve stock.
+- Cancel the order if reservation fails.
+- Verify that the order is not left pending.
+
+### Exercise 2: Add idempotency
+
+Modify the payment service to accept an idempotency key.
+
+Requirements:
+
+- Store payment results by key.
+- Return success when the same key is received again after a successful charge.
+- Do not create a second charge for the same logical operation.
+
+### Exercise 3: Design a durable saga
+
+Design a database structure for an orchestrated order saga.
+
+Requirements:
+
+- Store the saga ID and order ID.
+- Store the current workflow status.
+- Record completed steps.
+- Record pending compensations.
+- Explain how the orchestrator resumes after a crash.
+
+### Solutions
+
+#### Solution 1: Add inventory failure compensation
+
+Add a stock availability check to the `ReserveStock` method:
+
+```go
+func (s *Store) ReserveStock(orderID string) error {
+	if s.reserved[orderID] {
+		return nil
+	}
+
+	if s.stock <= 0 {
+		return errors.New("out of stock")
+	}
+
+	s.stock--
+	s.reserved[orderID] = true
+
+	return nil
+}
+```
+
+Initialize the store with zero stock:
+
+```go
+store := NewStore(false)
+store.stock = 0
+```
+
+The orchestrator should cancel the order when reservation fails:
+
+```go
+if err := store.ReserveStock(orderID); err != nil {
+	if cancelErr := store.CancelOrder(orderID); cancelErr != nil {
+		return fmt.Errorf(
+			"reserve stock failed: %v; cancellation failed: %w",
+			err,
+			cancelErr,
+		)
+	}
+
+	return fmt.Errorf("reserve stock: %w", err)
+}
+```
+
+The expected business state is a canceled order with zero available stock. No payment should be attempted.
+
+#### Solution 2: Add idempotency
+
+A simplified payment service can store results by idempotency key:
+
+```go
+type PaymentService struct {
+	charges map[string]bool
+}
+
+func NewPaymentService() *PaymentService {
+	return &PaymentService{
+		charges: make(map[string]bool),
+	}
+}
+
+func (p *PaymentService) Charge(key string) error {
+	if p.charges[key] {
+		fmt.Println("Returning existing payment result")
+		return nil
+	}
+
+	p.charges[key] = true
+
+	fmt.Println("Payment charged")
+
+	return nil
+}
+```
+
+Example usage:
+
+```go
+payment := NewPaymentService()
+
+_ = payment.Charge("payment-order-101")
+_ = payment.Charge("payment-order-101")
+```
+
+Expected output:
+
+```text
+Payment charged
+Returning existing payment result
+```
+
+This demonstrates the concept, but a real implementation needs persistent storage and concurrency-safe handling of simultaneous requests.
+
+#### Solution 3: Design a durable saga
+
+A possible schema is:
+
+```sql
+CREATE TABLE sagas (
+    id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    current_step TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE saga_steps (
+    id BIGSERIAL PRIMARY KEY,
+    saga_id TEXT NOT NULL REFERENCES sagas(id),
+    step_name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    completed_at TIMESTAMP
+);
+```
+
+A saga record tracks the overall workflow. The step records show which operations completed and which still need processing or compensation.
+
+When the orchestrator restarts, it loads unfinished sagas, checks the recorded state, and resumes the next safe operation or compensation.
+
+Every retried operation should use a stable idempotency key. State transitions should be persisted transactionally so that a crash does not incorrectly mark an incomplete step as successful.
+
+---
+
+## Summary
+
+- Distributed transactions are difficult because services own separate databases and can fail independently.
+- Two-phase commit coordinates participants but can block resources and reduce availability.
+- The saga pattern coordinates local transactions across services.
+- Choreography uses events for coordination, while orchestration uses a central workflow coordinator.
+- Compensating transactions counteract completed business operations when a saga fails.
+- Compensation is not always a perfect rollback and can fail independently.
+- The transactional outbox pattern makes database changes and event-publishing intent atomic within one local transaction.
+- Idempotency keys prevent repeated requests from creating duplicate business effects.
+- A production saga needs persisted progress, timeouts, retries, monitoring, and compensation recovery.
+- Go can implement a simple orchestrated saga using standard-library types, functions, maps, and error handling.

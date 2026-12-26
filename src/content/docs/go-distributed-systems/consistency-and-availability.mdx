@@ -1,36 +1,1310 @@
 ---
 title: "Consistency & Availability"
-description: "Learn about consistency & availability in Go."
 order: 12
 section: "Go - Distributed Systems"
-slug: "consistency-and-availability"
+description: "Understand consistency and availability trade-offs, replication, quorum operations, and consistency models in Go distributed systems."
 ---
 
-## Overview
+Imagine a bank with three branches, each keeping a copy of the same account balance. When someone deposits money at one branch, the other branches need to learn about the update. What happens if the branches temporarily lose communication?
 
-Consistency & Availability fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+Should a branch reject requests until it can confirm the latest balance, or should it continue serving customers using the information it already has?
 
-## Key Concepts
+This is the central challenge of consistency and availability in distributed systems. When services communicate over unreliable networks, you must decide how to handle conflicting information, delayed updates, and network failures.
 
-- Understand the core idea behind consistency & availability.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+In this lesson, you will learn the CAP theorem, consistency models, quorum operations, replication lag, and how to simulate a replicated system in Go.
 
-## Example
+---
+
+## 1. What Are Consistency and Availability?
+
+A distributed system often stores multiple copies of the same data across different servers. These copies are called replicas.
+
+For example, an application might store user data on three servers:
+
+- Replica A stores a copy of the data.
+- Replica B stores another copy.
+- Replica C stores another copy.
+
+The system must coordinate these replicas so that clients receive useful and reliable responses.
+
+### Consistency
+
+Consistency describes how updates become visible across replicas and what values clients can observe.
+
+In a strongly consistent system, a successful write is immediately reflected in subsequent reads according to the system's consistency guarantees.
+
+For example:
+
+1. A user changes their username from siam to developer.
+2. The write succeeds.
+3. A subsequent read returns developer.
+
+In a weaker consistency model, another replica might temporarily return siam because it has not received the update yet.
+
+### Availability
+
+Availability describes whether a system can respond to requests.
+
+An available service continues accepting and processing requests even when some components fail.
+
+However, availability does not automatically mean that every response contains the latest data. A service might return an older value rather than reject a read.
+
+### Why They Matter
+
+Consistency and availability can conflict when replicas cannot communicate.
+
+A system may reject requests until it can verify the latest state. This protects consistency but reduces availability.
+
+Alternatively, it may continue serving requests using locally available data. This improves availability but can return stale or conflicting results.
+
+---
+
+## 2. The CAP Theorem
+
+The CAP theorem describes a fundamental limitation of distributed data systems.
+
+CAP stands for:
+
+- Consistency: Every successful read receives the latest successfully completed write, under the theorem's consistency definition.
+- Availability: Every request to a non-failing node receives a response, even if that response does not contain the latest data.
+- Partition Tolerance: The system continues operating despite network communication failures between groups of nodes.
+
+The important insight is that when a network partition occurs, a distributed system cannot guarantee both CAP consistency and CAP availability for every request.
+
+### Understanding Network Partitions
+
+A network partition occurs when some nodes cannot communicate with other nodes.
+
+Consider three replicas:
+
+```text
+       Replica A
+          |
+      Network
+       /    \
+ Replica B  Replica C
+```
+
+Suppose the network connection between A and the other replicas fails.
+
+```text
+  Replica A       Replica B
+      X               |
+      X            Replica C
+```
+
+Replica A cannot communicate with B or C, but B and C can still communicate.
+
+The system now has two groups:
+
+- Group 1: Replica A
+- Group 2: Replicas B and C
+
+This is a network partition.
+
+A partition does not necessarily mean a server has crashed. The servers may still be running, but messages cannot travel reliably between them.
+
+### Partition Tolerance
+
+Partition tolerance means the system is designed to handle communication failures without assuming that all nodes can always reach each other.
+
+In a real distributed system, network partitions are possible because of:
+
+- Network outages.
+- Router or switch failures.
+- Firewall configuration errors.
+- Packet loss and severe network delays.
+- Data center connectivity problems.
+
+You generally cannot design a distributed system that guarantees partitions will never happen.
+
+Therefore, practical distributed systems must account for partition failures.
+
+### Choosing Consistency or Availability During a Partition
+
+During a partition, the system must decide how to handle requests that cannot be safely coordinated.
+
+Consider a replicated bank balance of 1,000.
+
+Replica A becomes isolated from B and C.
+
+A client sends a request to A to withdraw 200. Another client sends a request to B to withdraw 300.
+
+If both sides accept their writes independently, they might each believe that the balance is still 1,000.
+
+```text
+Replica A: 1,000 - 200 = 800
+
+Replica B: 1,000 - 300 = 700
+```
+
+The replicas now contain conflicting values.
+
+When the partition heals, the system needs a conflict-resolution strategy. Simply choosing one value could lose an accepted update.
+
+A CAP-oriented system makes one of two broad choices.
+
+### CP: Consistency and Partition Tolerance
+
+A CP system prioritizes consistency during a network partition.
+
+It may reject or delay operations on nodes that cannot safely coordinate with the required replicas.
+
+For example:
+
+```text
+Client
+   |
+Replica A
+   |
+Network partition
+   X
+Replica B
+   |
+Replica C
+```
+
+Replica A cannot reach the required nodes. It refuses a write rather than accepting an update that could conflict with another update.
+
+Advantages:
+
+- Prevents conflicting operations under the system's consistency guarantees.
+- Protects data that requires coordinated updates.
+- Useful when stale or conflicting results are unacceptable.
+
+Disadvantages:
+
+- Some requests may fail or wait.
+- Parts of the system may become unavailable.
+- Network failures can affect user experience.
+
+Examples of systems and architectures that can favor consistency include distributed databases using quorum-based consensus protocols.
+
+### AP: Availability and Partition Tolerance
+
+An AP system prioritizes availability during a network partition.
+
+Each reachable replica may continue accepting requests without coordinating with every other replica.
+
+For example:
+
+```text
+Client 1              Client 2
+   |                     |
+Replica A              Replica B
+   |                     |
+   X--- Partition -------X
+```
+
+Both replicas can accept writes independently.
+
+When the network recovers, the system must reconcile the differences.
+
+Advantages:
+
+- Requests can continue during network partitions.
+- Useful for geographically distributed applications.
+- Can improve responsiveness and fault tolerance.
+
+Disadvantages:
+
+- Reads may return stale data.
+- Conflicting writes may need resolution.
+- Applications must handle temporary inconsistency.
+
+Some distributed databases and eventually consistent storage systems are designed to favor availability.
+
+### What About CA?
+
+CA means consistency and availability without tolerating network partitions.
+
+A single-node database can provide consistent and available operations while it is running normally. However, a distributed system cannot guarantee both properties during a partition if it must continue operating across that partition.
+
+This is why describing a distributed system simply as CA is incomplete. You must consider what happens when network communication fails.
+
+### Important CAP Clarification
+
+CAP is not a rule that says a system can only have two properties under all circumstances.
+
+The trade-off becomes unavoidable during a network partition.
+
+When the network is healthy, a system can provide both consistency and availability. During a partition, it must make decisions that may reduce one of those guarantees.
+
+Also, real systems may make different choices for different operations. A database might reject financial writes during a partition while allowing some stale reads.
+
+---
+
+## 3. PACELC Theorem
+
+CAP focuses on the trade-off during a network partition. PACELC extends the discussion to normal operating conditions.
+
+PACELC stands for:
+
+- P: If there is a Partition,
+- A: choose Availability,
+- C: choose Consistency.
+- E: Else, when there is no partition,
+- L: choose Latency,
+- C: choose Consistency.
+
+The idea is that distributed systems face trade-offs even when the network is healthy.
+
+### Understanding PACELC
+
+Consider a replicated database with three geographically distributed nodes.
+
+When there is no network partition, a read might:
+
+- Read from the nearest replica.
+- Return quickly.
+- Potentially return an older value because replication has not completed.
+
+This favors lower latency.
+
+Alternatively, the database might contact multiple replicas before returning a result. This can provide stronger consistency but increases latency.
+
+During a partition, the system must also decide whether to continue responding or reject requests that cannot satisfy its consistency guarantees.
+
+### PACELC Examples
+
+| Situation | Latency-oriented choice | Consistency-oriented choice |
+|---|---|---|
+| Normal operation | Read from a nearby replica | Coordinate reads across replicas |
+| Network partition | Continue serving reachable nodes | Reject unsafe operations |
+
+PACELC is useful because it reminds engineers that consistency and performance are connected even without network failures.
+
+Remember: CAP explains the partition trade-off. PACELC explains both the partition trade-off and the latency-versus-consistency trade-off during normal operation.
+
+---
+
+## 4. Consistency Models
+
+A consistency model defines what clients are allowed to observe when data is updated across replicas.
+
+Different applications need different guarantees.
+
+For example, a banking system may require stronger guarantees than a social media feed.
+
+### Strong Consistency
+
+Strong consistency ensures that a read observes the latest successfully completed write according to the system's consistency contract.
+
+Example:
+
+```text
+Client writes: balance = 500
+Write succeeds.
+
+Client reads: balance
+Result: 500
+```
+
+The system must coordinate operations so that clients do not observe an older value after the write has completed.
+
+Strong consistency is useful for:
+
+- Financial transactions.
+- Inventory reservations.
+- Account balances.
+- Distributed locking.
+- Systems where stale data could cause serious problems.
+
+The trade-off is that coordination can increase latency and reduce availability during failures.
+
+### Eventual Consistency
+
+Eventual consistency means that if no new updates occur and communication eventually recovers, replicas will eventually converge to the same value.
+
+Example:
+
+```text
+Initial value: 100
+
+Replica A receives update: 200
+Replica B still has:        100
+Replica C still has:        100
+
+After replication:
+
+Replica A: 200
+Replica B: 200
+Replica C: 200
+```
+
+During replication, clients may read different values from different replicas.
+
+Eventual consistency is useful for:
+
+- Social media counters.
+- Product view counts.
+- Distributed caches.
+- Activity feeds.
+- Data that can tolerate temporary staleness.
+
+Eventual consistency does not specify exactly how quickly replicas must converge.
+
+### Causal Consistency
+
+Causal consistency preserves the order of operations that are causally related.
+
+If operation B depends on operation A, clients should not observe B before A.
+
+Consider a messaging application:
+
+1. Alice creates a conversation.
+2. Bob sends a message in that conversation.
+
+The message depends on the conversation existing.
+
+A causally consistent system should not expose Bob's message before the conversation creation that it depends on.
+
+However, unrelated operations do not necessarily need a global ordering.
+
+For example, updates to two independent user profiles may be observed in different orders by different clients.
+
+Causal consistency is useful for:
+
+- Messaging applications.
+- Collaborative applications.
+- Comment and reply systems.
+- Applications where users expect actions to appear in a meaningful order.
+
+### Read-Your-Writes Consistency
+
+Read-your-writes consistency guarantees that after a client successfully writes a value, its subsequent reads observe that write or a newer value.
+
+Example:
+
+```text
+User updates profile:
+name = "Siam"
+
+Write succeeds.
+
+User refreshes profile.
+
+Expected result:
+name = "Siam"
+```
+
+Without this guarantee, the read might reach a replica that has not received the update yet.
+
+Read-your-writes consistency is useful for:
+
+- User profile updates.
+- Shopping cart changes.
+- Account settings.
+- Applications with session-based user experiences.
+
+One implementation is to route a user's reads to the replica that accepted their write until other replicas catch up.
+
+### Comparing Consistency Models
+
+| Model | Main guarantee | Typical use |
+|---|---|---|
+| Strong | Reads reflect the latest completed write | Banking |
+| Eventual | Replicas converge eventually | View counts |
+| Causal | Related operations preserve causal order | Messaging |
+| Read-your-writes | A client sees its own successful writes | Profile updates |
+
+These models are not necessarily mutually exclusive. A distributed system can provide different consistency guarantees for different operations or clients.
+
+---
+
+## 5. Quorum Reads and Writes
+
+Quorum is a technique for coordinating operations across replicated nodes.
+
+Instead of requiring every replica to respond, a system requires a minimum number of replicas to participate.
+
+Three important values are:
+
+- N: Total number of replicas.
+- W: Number of replicas that must acknowledge a write.
+- R: Number of replicas consulted for a read.
+
+A common configuration uses three replicas:
+
+```text
+N = 3
+W = 2
+R = 2
+```
+
+A write succeeds after two replicas acknowledge it. A read consults two replicas.
+
+### The Quorum Condition
+
+For a simple quorum system with suitable versioning and coordination, the common overlap condition is:
+
+```text
+R + W > N
+```
+
+This means every read quorum and write quorum must overlap in at least one replica.
+
+For example:
+
+```text
+N = 3
+W = 2
+R = 2
+
+R + W = 4
+4 > 3
+```
+
+The read quorum and write quorum must share at least one replica.
+
+This overlap helps a read discover a recent write, provided the system also handles versions, concurrent writes, and read repair correctly.
+
+### Understanding a Quorum Write
+
+Suppose three replicas store a value.
+
+```text
+Replica A: 100
+Replica B: 100
+Replica C: 100
+```
+
+A client writes 200.
+
+The system sends the update to all three replicas.
+
+```text
+Replica A: 200  ACK
+Replica B: 200  ACK
+Replica C: 100  No response
+```
+
+With W = 2, the write succeeds because two replicas acknowledged it.
+
+The system does not need to wait for all three replicas.
+
+### Understanding a Quorum Read
+
+Now the client reads the value with R = 2.
+
+The system queries two replicas:
+
+```text
+Replica A: 200, version 2
+Replica C: 100, version 1
+```
+
+The system compares versions and returns the newest value.
+
+```text
+Result: 200
+```
+
+Depending on the database design, it may also repair the stale replica by sending the newer value to it.
+
+### Why Versioning Matters
+
+Comparing values alone is not enough to identify the newest update.
+
+Consider these values:
+
+```text
+Replica A: balance = 500
+Replica B: balance = 300
+```
+
+The larger balance is not necessarily the newer value.
+
+A distributed system can attach a version number, logical timestamp, or another ordering mechanism to each value.
+
+Example:
+
+```text
+Replica A: value = 500, version = 8
+Replica B: value = 300, version = 7
+```
+
+Version 8 is newer according to this example's versioning scheme.
+
+Real systems must also handle concurrent updates. A simple integer version is not automatically sufficient for ordering concurrent writes across independent nodes.
+
+### Quorum Configurations
+
+For three replicas:
+
+| N | W | R | `R + W > N` |
+|---|---|---|---|
+| 3 | 3 | 1 | Yes |
+| 3 | 2 | 2 | Yes |
+| 3 | 1 | 3 | Yes |
+| 3 | 1 | 1 | No |
+
+A larger write quorum generally requires more replicas to acknowledge a write. A larger read quorum generally requires more replicas to participate in a read.
+
+These choices affect latency, fault tolerance, and consistency guarantees.
+
+### Important Quorum Limitation
+
+The condition `R + W > N` is a useful quorum-overlap rule, not a complete proof of linearizability.
+
+It assumes a compatible quorum protocol and suitable handling of versions and concurrent writes.
+
+For example, a system may still return stale data if it does not coordinate concurrent writes, preserve version information, or enforce an appropriate read protocol.
+
+Quorum operations are one part of a consistency design, not a replacement for a complete distributed protocol.
+
+---
+
+## 6. Replication Lag
+
+Replication lag is the delay between an update being accepted by one replica and becoming visible on another replica.
+
+It can happen because of:
+
+- Network latency.
+- High write traffic.
+- Slow disk operations.
+- Replica overload.
+- Background replication queues.
+- Temporary network failures.
+
+### Example
+
+Suppose an application has a primary database and two read replicas.
+
+```text
+             Application
+                  |
+             Primary DB
+              /      \
+             /        \
+       Replica A    Replica B
+```
+
+The application updates a user's email address.
+
+```text
+Primary:
+email = "new@example.com"
+
+Replica A:
+email = "old@example.com"
+
+Replica B:
+email = "old@example.com"
+```
+
+The primary has the new value, but the read replicas have not caught up.
+
+If the application immediately reads from Replica A, it may return the old email address.
+
+### Handling Replication Lag
+
+Common strategies include:
+
+#### Read from the primary after writes
+
+After a user updates important data, route their next read to the primary database.
+
+#### Use session consistency
+
+Remember which version a client has observed or written, and avoid serving an older version to that client.
+
+#### Wait for replication
+
+Some databases expose replication positions or consistency tokens. A client can wait until a replica has applied the required update.
+
+#### Monitor replication lag
+
+Track how far replicas are behind and alert when lag exceeds an acceptable threshold.
+
+### Replication Lag Is Not Always a Problem
+
+For analytics, reports, and view counters, a small delay may be acceptable.
+
+For financial balances or inventory reservations, stale reads can cause incorrect decisions.
+
+The correct strategy depends on the application's consistency requirements.
+
+---
+
+## 7. Simulating Three Replicas with Go
+
+Now you will build a small replicated key-value store using only the Go standard library.
+
+The simulation will include:
+
+- Three replicas.
+- Versioned values.
+- Quorum writes.
+- Quorum reads.
+- Replica availability.
+- Read repair.
+- A simple network-partition simulation.
+
+This is an educational model, not a production distributed database. It does not implement consensus, durable storage, network communication, or a complete conflict-resolution protocol.
+
+### Designing the Simulation
+
+Each replica stores a value and its version.
+
+```text
+Replica A       Replica B       Replica C
+   |               |               |
+ value             value           value
+ version           version         version
+ available         available       available
+```
+
+The store uses:
+
+```text
+N = 3
+W = 2
+R = 2
+```
+
+A write succeeds when at least two replicas acknowledge it.
+
+A read succeeds when at least two replicas respond. It returns the value with the highest version and repairs stale replicas among the replicas that responded.
+
+### Example: main.go
 
 ```go
 package main
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+type Record struct {
+	Value   string
+	Version int
+}
+
+type Replica struct {
+	Name      string
+	Data      map[string]Record
+	Available bool
+}
+
+type Store struct {
+	Replicas []*Replica
+	N        int
+	W        int
+	R        int
+	Version  int
+}
+
+func NewStore(n, w, r int) *Store {
+	if n <= 0 || w <= 0 || r <= 0 || w > n || r > n {
+		panic("invalid quorum configuration")
+	}
+
+	replicas := make([]*Replica, n)
+
+	for i := 0; i < n; i++ {
+		replicas[i] = &Replica{
+			Name:      fmt.Sprintf("Replica-%d", i+1),
+			Data:      make(map[string]Record),
+			Available: true,
+		}
+	}
+
+	return &Store{
+		Replicas: replicas,
+		N:        n,
+		W:        w,
+		R:        r,
+	}
+}
+
+func (s *Store) Write(key, value string) error {
+	s.Version++
+
+	record := Record{
+		Value:   value,
+		Version: s.Version,
+	}
+
+	acks := 0
+
+	for _, replica := range s.Replicas {
+		if !replica.Available {
+			continue
+		}
+
+		replica.Data[key] = record
+		acks++
+
+		fmt.Printf(
+			"%s acknowledged version %d\n",
+			replica.Name,
+			record.Version,
+		)
+	}
+
+	if acks < s.W {
+		return fmt.Errorf(
+			"write failed: received %d acknowledgements, need %d",
+			acks,
+			s.W,
+		)
+	}
+
+	fmt.Printf("Write succeeded: %s = %s\n", key, value)
+	return nil
+}
+
+func (s *Store) Read(key string) (Record, error) {
+	responses := 0
+	var latest Record
+	found := false
+
+	responding := make([]*Replica, 0, s.R)
+
+	for _, replica := range s.Replicas {
+		if !replica.Available {
+			continue
+		}
+
+		record, exists := replica.Data[key]
+
+		if !exists {
+			continue
+		}
+
+		responses++
+		responding = append(responding, replica)
+
+		fmt.Printf(
+			"%s returned value=%s version=%d\n",
+			replica.Name,
+			record.Value,
+			record.Version,
+		)
+
+		if !found || record.Version > latest.Version {
+			latest = record
+			found = true
+		}
+
+		if responses == s.R {
+			break
+		}
+	}
+
+	if responses < s.R {
+		return Record{}, fmt.Errorf(
+			"read failed: received %d responses, need %d",
+			responses,
+			s.R,
+		)
+	}
+
+	if !found {
+		return Record{}, errors.New("key not found")
+	}
+
+	// Repair stale replicas that participated in this read.
+	for _, replica := range responding {
+		current, exists := replica.Data[key]
+
+		if !exists || current.Version < latest.Version {
+			replica.Data[key] = latest
+
+			fmt.Printf(
+				"Read repair updated %s to version %d\n",
+				replica.Name,
+				latest.Version,
+			)
+		}
+	}
+
+	return latest, nil
+}
+
+func (s *Store) SetAvailable(index int, available bool) {
+	if index < 0 || index >= len(s.Replicas) {
+		panic("invalid replica index")
+	}
+
+	s.Replicas[index].Available = available
+
+	status := "available"
+	if !available {
+		status = "unavailable"
+	}
+
+	fmt.Printf(
+		"%s is now %s\n",
+		s.Replicas[index].Name,
+		status,
+	)
+}
 
 func main() {
-	fmt.Println("Hello from Consistency & Availability")
+	store := NewStore(3, 2, 2)
+
+	fmt.Println("=== Initial Write ===")
+
+	if err := store.Write("balance", "1000"); err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Println("\n=== Second Write ===")
+
+	if err := store.Write("balance", "1500"); err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Println("\n=== Read ===")
+
+	record, err := store.Read("balance")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Printf(
+		"Read result: value=%s version=%d\n",
+		record.Value,
+		record.Version,
+	)
+
+	fmt.Println("\n=== Simulate One Unavailable Replica ===")
+
+	store.SetAvailable(2, false)
+
+	if err := store.Write("balance", "2000"); err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Println("\n=== Read With One Unavailable Replica ===")
+
+	record, err = store.Read("balance")
+	if err != nil {
+		fmt.Println("Error:", err)
+		return
+	}
+
+	fmt.Printf(
+		"Read result: value=%s version=%d\n",
+		record.Value,
+		record.Version,
+	)
 }
 ```
 
-## Next Steps
+### Run the Program
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying consistency & availability to a small project.
+```bash
+go run main.go
+```
+
+### Expected Output
+
+```text
+=== Initial Write ===
+Replica-1 acknowledged version 1
+Replica-2 acknowledged version 1
+Replica-3 acknowledged version 1
+Write succeeded: balance = 1000
+
+=== Second Write ===
+Replica-1 acknowledged version 2
+Replica-2 acknowledged version 2
+Replica-3 acknowledged version 2
+Write succeeded: balance = 1500
+
+=== Read ===
+Replica-1 returned value=1500 version=2
+Replica-2 returned value=1500 version=2
+Read result: value=1500 version=2
+
+=== Simulate One Unavailable Replica ===
+Replica-3 is now unavailable
+Replica-1 acknowledged version 3
+Replica-2 acknowledged version 3
+Write succeeded: balance = 2000
+
+=== Read With One Unavailable Replica ===
+Replica-1 returned value=2000 version=3
+Replica-2 returned value=2000 version=3
+Read result: value=2000 version=3
+```
+
+### Understanding the Code
+
+#### The Record type
+
+```go
+type Record struct {
+	Value   string
+	Version int
+}
+```
+
+Each stored value has a version number. The reader uses this version to identify the newest record among the replicas it queries.
+
+#### The Replica type
+
+```go
+type Replica struct {
+	Name      string
+	Data      map[string]Record
+	Available bool
+}
+```
+
+Each replica has its own map and availability flag.
+
+Setting Available to false simulates a replica that cannot respond to requests.
+
+#### The Store type
+
+```go
+type Store struct {
+	Replicas []*Replica
+	N        int
+	W        int
+	R        int
+	Version  int
+}
+```
+
+The store coordinates operations across the replicas.
+
+N represents the total replica count, W is the write quorum, and R is the read quorum.
+
+#### The Write method
+
+The method creates a versioned record and sends it to every available replica.
+
+It counts acknowledgements. If fewer than W replicas acknowledge the write, it returns an error.
+
+#### The Read method
+
+The method queries available replicas until it receives R records.
+
+It chooses the record with the highest version and repairs stale records among the replicas that participated in the read.
+
+#### The SetAvailable method
+
+This method simulates replica failures and recovery by changing the availability flag.
+
+### Important Limitations of This Simulation
+
+This example demonstrates quorum mechanics, but it is not a production implementation.
+
+- It uses in-memory maps, so data disappears when the process stops.
+- It does not use real network communication.
+- It does not implement consensus or leader election.
+- Its version counter is local to one store, not a distributed conflict-resolution mechanism.
+- It assumes writes are serialized and does not handle concurrent writers safely.
+- A failed write may still have updated some replicas.
+- Read repair only updates replicas that participated in the read.
+- It does not implement hinted handoff or anti-entropy synchronization.
+
+A real distributed database needs additional mechanisms for concurrent operations, durable writes, failure detection, conflict resolution, and recovery.
+
+---
+
+## 8. Handling Unavailable Replicas
+
+A replica may become unavailable temporarily and later recover.
+
+The system must decide how that replica catches up with the rest of the cluster.
+
+Consider this situation:
+
+```text
+Replica A: version 5
+Replica B: version 5
+Replica C: version 3
+```
+
+Replica C was unavailable while two newer writes occurred.
+
+When it returns, it still contains old data.
+
+Common recovery techniques include the following.
+
+### Read Repair
+
+During a read, the system detects that one replica has an older version and updates it.
+
+For example:
+
+```text
+Replica A: version 5
+Replica B: version 5
+Replica C: version 3
+
+Read contacts A and C.
+
+Result: version 5
+
+Replica C receives version 5.
+```
+
+Read repair can gradually improve replica consistency as data is accessed.
+
+However, it only repairs data that the read operation discovers.
+
+### Anti-Entropy Synchronization
+
+Anti-entropy is a background process that compares replicas and repairs differences.
+
+It can operate independently of client reads.
+
+For large datasets, systems may use Merkle trees or other techniques to compare data efficiently without transferring every record.
+
+### Hinted Handoff
+
+Hinted handoff temporarily stores an update for a replica that is unavailable.
+
+When the replica recovers, the system forwards the missed update.
+
+This helps replicas catch up without waiting for clients to read the affected data.
+
+### Why Recovery Matters
+
+A quorum write can succeed while one replica is unavailable.
+
+That replica may still contain old data when it recovers.
+
+A complete distributed system must have a strategy for bringing it back into sync.
+
+---
+
+## 9. Designing Consistency for Go Applications
+
+Go applications often communicate with databases, caches, queues, and other services.
+
+You should choose consistency guarantees based on what the application needs rather than applying the strongest possible consistency everywhere.
+
+### Use Strong Consistency for Critical Operations
+
+Examples include:
+
+- Money transfers.
+- Inventory reservations.
+- Permission changes.
+- Account ownership updates.
+
+For these operations, stale data or conflicting writes may cause serious problems.
+
+Use database transactions, suitable isolation levels, and distributed coordination when required.
+
+### Use Eventual Consistency for Tolerant Data
+
+Examples include:
+
+- Page view counts.
+- Analytics events.
+- Recommendation data.
+- Search indexes.
+- Activity feeds.
+
+These systems can often tolerate temporary delays while replicas catch up.
+
+### Avoid Assuming a Successful Write Means Every Replica Is Updated
+
+A write might be acknowledged by a primary or quorum while other replicas are still behind.
+
+If a request immediately reads from another replica, it might receive stale data.
+
+For user-facing operations, consider:
+
+- Reading from the same primary.
+- Maintaining a session consistency guarantee.
+- Waiting for a replication position.
+- Returning the updated object directly from the write operation.
+
+### Monitor Consistency-Related Metrics
+
+Useful metrics include:
+
+- Replication lag.
+- Failed quorum writes.
+- Failed quorum reads.
+- Replica availability.
+- Read repair frequency.
+- Conflict frequency.
+- Request latency.
+
+These metrics help identify whether consistency guarantees are affecting system reliability or performance.
+
+### Make Guarantees Explicit in API Design
+
+An API should not silently promise stronger consistency than the underlying storage system provides.
+
+For example, document whether an updated profile is immediately visible to the same user or whether changes may take time to propagate.
+
+Clear guarantees help frontend developers and other services handle stale data correctly.
+
+---
+
+## 10. Common Mistakes
+
+### 1. Thinking CAP Means You Can Always Choose Two
+
+CAP does not mean that a system freely chooses any two properties in every situation.
+
+The trade-off becomes unavoidable during a network partition.
+
+### 2. Assuming Availability Means Correct Data
+
+An available system can return stale data.
+
+Availability means requests receive responses under the CAP definition, not that every response contains the newest value.
+
+### 3. Treating Replication as Instantaneous
+
+Replicas may receive updates at different times.
+
+Always account for replication lag when designing reads and writes.
+
+### 4. Assuming `R + W > N` Automatically Guarantees Strong Consistency
+
+Quorum overlap alone is not enough.
+
+Versioning, concurrent-write handling, coordination, and read protocols also matter.
+
+### 5. Comparing Values Instead of Versions
+
+A larger value is not necessarily a newer update.
+
+Use a suitable versioning or conflict-resolution mechanism.
+
+### 6. Assuming a Quorum Write Updates Every Replica
+
+A write can succeed after receiving only W acknowledgements.
+
+Other replicas may remain stale until recovery or repair.
+
+### 7. Ignoring Concurrent Writes
+
+Two clients can update the same key at the same time.
+
+A production system needs a clear policy for ordering or resolving concurrent updates.
+
+### 8. Using Strong Consistency Everywhere
+
+Strong consistency can increase coordination overhead and latency.
+
+Choose guarantees based on the importance of the data and the application's requirements.
+
+---
+
+## 11. Practice Exercises
+
+### Exercise 1: Understand CAP
+
+A distributed application has three replicas. A network partition separates one replica from the other two.
+
+Answer these questions:
+
+1. What is a network partition?
+2. What happens if the isolated replica accepts writes independently?
+3. What might a CP system do?
+4. What might an AP system do?
+
+### Exercise 2: Calculate Quorum
+
+A database has five replicas.
+
+Calculate whether these configurations satisfy the quorum-overlap condition:
+
+1. N = 5, R = 3, W = 3
+2. N = 5, R = 2, W = 2
+3. N = 5, R = 4, W = 1
+
+For each configuration, explain whether `R + W > N`.
+
+### Exercise 3: Modify the Go Simulation
+
+Extend the three-replica Go program.
+
+Requirements:
+
+- Start with three available replicas.
+- Write a value.
+- Make two replicas unavailable.
+- Attempt another write with W = 2.
+- Display the resulting error.
+- Restore one replica and retry the write.
+
+Run your program and verify that the write fails when fewer than two replicas acknowledge it.
+
+### Solutions
+
+#### Solution 1: Understand CAP
+
+A network partition occurs when groups of nodes cannot communicate reliably.
+
+The isolated replica may accept a conflicting write while the other replicas accept a different write.
+
+A CP system may reject requests that cannot satisfy its consistency guarantees.
+
+An AP system may continue accepting requests on reachable replicas and reconcile conflicting updates later.
+
+#### Solution 2: Calculate Quorum
+
+| Configuration | Calculation | Quorum overlap |
+|---|---|---|
+| 1 | 3 + 3 = 6 | Yes |
+| 2 | 2 + 2 = 4 | No |
+| 3 | 4 + 1 = 5 | No |
+
+The condition is strictly greater than N, not greater than or equal to N.
+
+#### Solution 3: Modify the Go Simulation
+
+Use the existing SetAvailable method to simulate failures.
+
+```go
+store.SetAvailable(1, false)
+store.SetAvailable(2, false)
+
+err := store.Write("balance", "2500")
+if err != nil {
+	fmt.Println("Expected failure:", err)
+}
+
+store.SetAvailable(1, true)
+
+err = store.Write("balance", "2500")
+if err != nil {
+	fmt.Println("Unexpected failure:", err)
+}
+```
+
+With only one available replica, the first write cannot reach the required quorum of two.
+
+After restoring another replica, the retry can receive two acknowledgements and succeed.
+
+---
+
+## Summary
+
+- Consistency describes which data values clients can observe across replicas.
+- Availability means the system continues responding to requests under its availability guarantee.
+- CAP theorem explains why a distributed system cannot guarantee both consistency and availability during a network partition.
+- CP systems prioritize consistency and may reject requests that cannot be safely coordinated.
+- AP systems prioritize availability and may temporarily return stale or conflicting data.
+- PACELC extends CAP by explaining the latency-versus-consistency trade-off during normal operation.
+- Strong consistency provides the latest completed value according to the system's consistency contract.
+- Eventual consistency allows temporary differences but expects replicas to converge.
+- Causal consistency preserves the ordering of causally related operations.
+- Read-your-writes consistency ensures a client can observe its own successful updates.
+- Quorum operations use N, R, and W to coordinate reads and writes across replicas.
+- The quorum-overlap condition is `R + W > N`, but it does not independently guarantee linearizability.
+- Replication lag is the delay before updates become visible on other replicas.
+- Read repair, anti-entropy, and hinted handoff help replicas recover and synchronize.
+- Go distributed applications should choose consistency guarantees according to the importance of their data and the behavior expected by clients.

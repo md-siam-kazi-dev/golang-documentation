@@ -1,38 +1,1155 @@
 ---
 title: "Event-Driven Architecture"
-description: "Learn about event-driven architecture in Go."
 order: 9
 section: "Go - Distributed Systems"
-slug: "event-driven-architecture"
+description: "Learn how to design event-driven Go systems using events, publishers, subscribers, and reliable event-processing patterns."
 ---
 
-Event-Driven Architecture is a core concept in Go. This page explains what it is, why it matters, and how to apply it in your programs. The content below is placeholder material to get started — replace it with the full write-up.
+Imagine a restaurant where the kitchen does not need to call every department whenever an order is completed. Instead, it announces that the order is ready. The cashier, delivery team, and inventory team can each react to that announcement independently.
 
-## Overview
+This is the basic idea behind event-driven architecture. A component announces that something has happened, and other components react to that event without needing to know who they are.
 
-Event-Driven Architecture fits into everyday Go development. Below is an outline of the key ideas and a small, runnable example.
+In Go, you can implement this communication style with interfaces, functions, channels, and goroutines. Larger distributed systems use message brokers and additional patterns to make event delivery reliable.
 
-## Key Concepts
+---
 
-- Understand the core idea behind event-driven architecture.
-- Learn the syntax and idiomatic patterns Go provides.
-- See how it composes with the rest of the language.
-- Know the common pitfalls and how to avoid them.
+## 1. What Is Event-Driven Architecture?
 
-## Example
+Event-driven architecture is a software design approach in which components communicate by publishing and consuming events.
+
+An event represents something that has already happened. Other components subscribe to events and decide what actions to perform when they receive them.
+
+For example, when an order is placed, an application might publish an `OrderCreated` event. Different subscribers can independently send an email, reserve inventory, or update analytics.
+
+```text
+                 Order Service
+                       |
+                       |
+                 OrderCreated
+                       |
+                       v
+                Event Publisher
+                       |
+                       v
+                 Event System
+                 /     |     \
+                /      |      \
+               v       v       v
+            Email   Inventory  Analytics
+            Service Service   Service
+```
+
+The order service does not need direct dependencies on every subscriber. It only needs to publish an event using an agreed contract.
+
+### Main Characteristics
+
+- Loose coupling: Publishers do not need to know every subscriber.
+- Asynchronous processing: Subscribers can process events independently.
+- Extensibility: New subscribers can be added without changing the publisher.
+- Scalability: Different consumers can scale according to their workloads.
+- Eventual consistency: Different parts of the system may update at different times.
+
+Event-driven architecture is useful when many components react to business events. It is not automatically better than direct function calls for simple operations inside one application.
+
+---
+
+## 2. Events vs Commands
+
+Events and commands can look similar because both are messages. However, they represent different intentions.
+
+### Commands
+
+A command asks a component to perform an action.
+
+Examples:
+
+- `CreateOrder`
+- `SendWelcomeEmail`
+- `CancelSubscription`
+- `ReserveInventory`
+
+A command expresses an intention. It may succeed or fail, and it is usually directed to a specific handler responsible for performing the requested action.
+
+### Events
+
+An event announces that something has already happened.
+
+Examples:
+
+- `OrderCreated`
+- `WelcomeEmailSent`
+- `SubscriptionCancelled`
+- `InventoryReserved`
+
+An event is a statement of fact. It should not be phrased as a request or instruction.
+
+### Comparison
+
+| Feature | Command | Event |
+|---|---|---|
+| Meaning | Request an action | Report something that happened |
+| Typical name | `CreateOrder` | `OrderCreated` |
+| Ownership | Directed to a handler | Published for interested subscribers |
+| Result | May succeed or fail | Describes a completed fact |
+| Communication | Often one intended handler | Often multiple subscribers |
+
+Consider an order workflow:
+
+```text
+CreateOrder command
+       |
+       v
+Order Service
+       |
+       v
+Order saved successfully
+       |
+       v
+OrderCreated event
+       |
+       +------> Email subscriber
+       |
+       +------> Inventory subscriber
+       |
+       +------> Analytics subscriber
+```
+
+The command requests that an order be created. The event announces that the order was successfully created.
+
+Do not publish `OrderCreated` before the order actually exists. Otherwise, subscribers may react to a fact that never became true.
+
+---
+
+## 3. Publish and Subscribe
+
+Publish/subscribe, commonly called pub/sub, is a messaging pattern where publishers send messages without directly addressing individual subscribers.
+
+A publisher sends an event to a topic, channel, or event bus. Subscribers register interest in particular event types and receive matching events.
+
+```text
+                Publisher
+                    |
+                    v
+              Topic: orders
+               /    |    \
+              v     v     v
+           Email  Inventory Analytics
+```
+
+A single event can reach multiple subscribers. Each subscriber can perform its own work independently.
+
+### Event Publisher
+
+A publisher is responsible for creating and distributing events.
+
+For example, an order service might publish an event after successfully saving an order:
+
+```go
+event := OrderCreated{
+	OrderID: 101,
+	UserID: 25,
+}
+
+bus.Publish(event)
+```
+
+The publisher should focus on the event contract rather than the implementation details of every subscriber.
+
+### Event Subscriber
+
+A subscriber registers a handler for an event type.
+
+For example:
+
+```go
+bus.Subscribe("OrderCreated", func(event any) {
+	fmt.Println("Sending order confirmation")
+})
+```
+
+The exact implementation depends on the event bus or messaging system.
+
+### Pub/Sub vs Direct Communication
+
+In direct communication, a service calls another service explicitly. In pub/sub, the publisher sends an event and interested subscribers react independently.
+
+Direct calls are often easier when one component needs an immediate response. Pub/sub is useful when multiple independent components need to react to the same business event.
+
+A distributed pub/sub system also needs to define delivery guarantees, message retention, ordering, retries, and subscriber failure behavior.
+
+---
+
+## 4. Choreography vs Orchestration
+
+Choreography and orchestration are two ways to coordinate workflows across multiple services.
+
+Both are useful in distributed systems, but they organize responsibilities differently.
+
+### Choreography
+
+In choreography, services react to events and publish new events when their work is complete.
+
+For example:
+
+```text
+OrderCreated
+     |
+     v
+Inventory Service
+     |
+     v
+InventoryReserved
+     |
+     v
+Payment Service
+     |
+     v
+PaymentCompleted
+     |
+     v
+Shipping Service
+     |
+     v
+ShipmentCreated
+```
+
+Each service knows how to react to its incoming events. There is no central coordinator controlling every step.
+
+Advantages:
+
+- Services remain loosely coupled.
+- New event subscribers can be added easily.
+- Each service owns its own business logic.
+
+Disadvantages:
+
+- Complex workflows can become difficult to understand.
+- It can be harder to identify where a process failed.
+- Circular event dependencies can make behavior confusing.
+
+### Orchestration
+
+In orchestration, a central coordinator controls the workflow and tells services what to do.
+
+```text
+               Order Workflow
+                Coordinator
+                /    |    \
+               v     v     v
+          Inventory Payment Shipping
+```
+
+The coordinator tracks the workflow state and decides which action should happen next.
+
+Advantages:
+
+- Workflow steps are explicit.
+- Centralized status tracking is easier.
+- Failure and compensation logic can be easier to organize.
+
+Disadvantages:
+
+- The coordinator becomes an important dependency.
+- Too much business logic in one coordinator can create a tightly coupled system.
+
+### Which Approach Should You Choose?
+
+Use choreography when services react independently to business events and the workflow is relatively simple.
+
+Use orchestration when a workflow has many steps, conditional transitions, deadlines, or compensation actions.
+
+Large systems can combine both approaches. For example, an orchestrator can coordinate an order workflow while individual services use events internally.
+
+---
+
+## 5. Event Sourcing and CQRS
+
+Event-driven architecture is related to event sourcing and CQRS, but they are different patterns.
+
+### Event Sourcing
+
+In a traditional application, the database usually stores the latest state of an entity.
+
+For example, an account might store only its current balance.
+
+With event sourcing, the application stores a sequence of events describing changes to the entity.
+
+Example:
+
+```text
+AccountOpened
+MoneyDeposited: 100
+MoneyWithdrawn: 30
+MoneyDeposited: 50
+```
+
+The current balance can be reconstructed by applying these events in order.
+
+```text
+AccountOpened       Balance: 0
+MoneyDeposited 100  Balance: 100
+MoneyWithdrawn 30   Balance: 70
+MoneyDeposited 50   Balance: 120
+```
+
+Benefits:
+
+- Provides a historical record of changes.
+- Supports reconstructing previous states.
+- Makes it possible to build different projections from the same event stream.
+
+Challenges:
+
+- Event schemas must remain compatible over time.
+- Rebuilding state can become expensive without snapshots.
+- Corrections and event migrations require careful design.
+- Event storage and replay need operational planning.
+
+Event sourcing is not simply logging application messages. Events are the authoritative record of state changes.
+
+### CQRS
+
+CQRS stands for Command Query Responsibility Segregation.
+
+It separates operations that change application state from operations that read application state.
+
+- Command side: Handles requests that change data.
+- Query side: Provides data for reading.
+
+For example, an order application might process commands through its main database and update a separate read model for dashboards.
+
+```text
+                Commands
+                   |
+                   v
+              Command Model
+                   |
+                   v
+                Database
+                   |
+                   v
+                 Events
+                   |
+                   v
+               Read Model
+                   |
+                   v
+                 Queries
+```
+
+CQRS does not require event sourcing. It can be implemented using separate read and write models without storing every state change as an event.
+
+Use CQRS when read and write requirements differ significantly or when separate read models provide a clear benefit. Avoid introducing it into simple CRUD applications without a real need.
+
+---
+
+## 6. Eventual Consistency
+
+In a distributed system, multiple services often maintain their own data.
+
+When one service changes its data, other services may learn about the change through events. This update may take some time.
+
+Eventual consistency means that, if no new changes occur and messages are successfully processed, the different views of the data will eventually converge.
+
+### Example
+
+Suppose an order is created.
+
+- The order service saves the order.
+- It publishes `OrderCreated`.
+- The inventory service receives the event.
+- The inventory service reserves the items.
+- The analytics service updates its report.
+
+Between these steps, the services may temporarily show different states.
+
+```text
+Order Service:      Order Created
+Inventory Service:  Waiting for event
+Analytics Service:  Waiting for event
+
+             A little later
+
+Order Service:      Order Created
+Inventory Service:  Inventory Reserved
+Analytics Service:  Order Count Updated
+```
+
+The order exists before the inventory and analytics updates are complete.
+
+### Handling Eventual Consistency
+
+Applications should make intermediate states visible where appropriate.
+
+For example, an order can have statuses such as:
+
+- `pending`
+- `inventory_reserved`
+- `payment_completed`
+- `confirmed`
+- `failed`
+
+A user interface can display Processing while background operations are still running.
+
+For important workflows, define what happens when a later operation fails. You may need a compensating action, such as releasing reserved inventory after a payment failure.
+
+Do not assume that publishing an event makes every service update immediately. Design APIs and user interfaces to handle temporary differences.
+
+---
+
+## 7. Idempotent Consumers
+
+An idempotent consumer can process the same event multiple times without producing an incorrect repeated effect.
+
+This matters because distributed messaging systems commonly provide at-least-once delivery. A consumer might receive the same event again after a crash, timeout, or acknowledgement failure.
+
+### Example: Duplicate Payment Event
+
+Suppose a consumer receives this event:
+
+```json
+{
+  "event_id": "evt-1001",
+  "type": "PaymentCompleted",
+  "order_id": 101,
+  "amount": 500
+}
+```
+
+If the consumer adds the payment to an account every time it receives the event, duplicate delivery can cause an incorrect balance.
+
+Instead, it should check whether the event ID has already been processed.
+
+### Basic Deduplication
+
+A database table can store processed event IDs.
+
+Conceptually:
+
+```sql
+CREATE TABLE processed_events (
+    event_id TEXT PRIMARY KEY,
+    processed_at TIMESTAMP NOT NULL
+);
+```
+
+The consumer should record the event ID and apply the business update in the same database transaction.
+
+```text
+Begin transaction
+       |
+       v
+Insert event ID
+       |
+       +---- Already exists ----> Skip duplicate
+       |
+       v
+Apply business update
+       |
+       v
+Commit transaction
+       |
+       v
+Acknowledge message
+```
+
+A unique constraint prevents two concurrent deliveries from processing the same event ID successfully.
+
+For external side effects, such as calling a payment provider, use the provider's idempotency mechanism when available. A local database transaction cannot automatically make an external API call part of the same atomic operation.
+
+### Important Distinction
+
+An idempotent consumer does not mean the handler is called only once. It means repeated handling produces the intended final business effect.
+
+---
+
+## 8. Transactional Outbox Pattern
+
+One common distributed-systems problem is keeping a database update and event publishing consistent.
+
+Consider an order service that performs two operations:
+
+- Saves an order in a database.
+- Publishes an `OrderCreated` event to a message broker.
+
+These operations are not automatically atomic.
+
+### The Dual-Write Problem
+
+Suppose the order is saved successfully, but the broker is unavailable.
+
+The database contains the order, but other services never receive the event.
+
+The opposite failure is also possible: the event is published, but the database transaction fails. Subscribers may react to an order that does not exist.
+
+```text
+Save Order
+    |
+    v
+Publish Event
+    |
+    +---- Database succeeds, broker fails
+    |             |
+    |             v
+    |       Missing event
+    |
+    +---- Broker succeeds, database fails
+                  |
+                  v
+           Incorrect event
+```
+
+### How the Outbox Pattern Works
+
+The transactional outbox pattern stores the business change and the event record in the same database transaction.
+
+A separate publisher reads unsent outbox records and sends them to the message broker.
+
+```text
+             Database Transaction
+               /             \
+              v               v
+          Save Order      Save Outbox Event
+              \               /
+               \             /
+                Commit Both
+                     |
+                     v
+                Outbox Table
+                     |
+                     v
+              Background Publisher
+                     |
+                     v
+                 Message Broker
+```
+
+If the transaction fails, neither the order nor its outbox event is committed.
+
+If the broker is unavailable, the outbox record remains in the database and can be published later.
+
+### Example Outbox Table
+
+```sql
+CREATE TABLE outbox_events (
+    id TEXT PRIMARY KEY,
+    event_type TEXT NOT NULL,
+    payload JSONB NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT NOW(),
+    published_at TIMESTAMP
+);
+```
+
+The order and outbox record are inserted inside one transaction:
+
+```sql
+BEGIN;
+
+INSERT INTO orders (id, user_id, total)
+VALUES (101, 25, 500);
+
+INSERT INTO outbox_events (
+    id,
+    event_type,
+    payload
+)
+VALUES (
+    'evt-1001',
+    'OrderCreated',
+    '{"order_id":101,"user_id":25,"total":500}'
+);
+
+COMMIT;
+```
+
+A background publisher periodically selects unpublished records, publishes them, and marks them as published.
+
+In a production implementation, use row locking or another coordination mechanism so multiple publisher instances do not conflict. Also account for the possibility that publishing succeeds but marking the record as published fails.
+
+That last failure can cause duplicate publication. Consumers must still be idempotent.
+
+The outbox pattern provides reliable coordination between a database transaction and eventual message publication. It does not create a distributed transaction with the broker.
+
+---
+
+## 9. Event Schema and Versioning
+
+An event is a contract between the publisher and its consumers.
+
+If a publisher changes an event's structure without considering existing subscribers, consumers can break.
+
+For example, an application initially publishes:
+
+```json
+{
+  "event_id": "evt-1001",
+  "type": "OrderCreated",
+  "order_id": 101
+}
+```
+
+Later, the publisher changes the field from `order_id` to `id`. Older consumers may still expect `order_id`.
+
+This is a schema compatibility problem.
+
+### Design Good Event Schemas
+
+A useful event should include:
+
+- A unique event ID.
+- An event type.
+- A schema version.
+- An occurrence timestamp.
+- The entity ID.
+- The event payload.
+
+For example:
+
+```json
+{
+  "event_id": "evt-1001",
+  "event_type": "OrderCreated",
+  "version": 1,
+  "occurred_at": "2026-12-26T10:30:00Z",
+  "data": {
+    "order_id": 101,
+    "user_id": 25,
+    "total": 500
+  }
+}
+```
+
+The event should describe a business fact, not expose every internal database field.
+
+### Versioning Strategies
+
+#### Add Optional Fields
+
+Adding a field is often compatible when existing consumers ignore unknown fields and new consumers handle missing values.
+
+#### Avoid Changing Field Meaning
+
+A field should not silently change from one unit or meaning to another. For example, changing an amount from cents to whole currency units without changing the schema is dangerous.
+
+#### Introduce a New Version
+
+When a breaking change is necessary, introduce a new schema version or event type and migrate consumers carefully.
+
+#### Keep Old Consumers in Mind
+
+A producer may deploy before all consumers are updated. Compatibility should be considered during rollout.
+
+### Example Go Event Structure
+
+Go's `encoding/json` package can serialize and deserialize event structures using the standard library.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+type Event struct {
+	ID         string    `json:"event_id"`
+	Type       string    `json:"event_type"`
+	Version    int       `json:"version"`
+	OccurredAt time.Time `json:"occurred_at"`
+	Data       OrderData `json:"data"`
+}
+
+type OrderData struct {
+	OrderID int `json:"order_id"`
+	UserID  int `json:"user_id"`
+	Total   int `json:"total"`
+}
+
+func main() {
+	event := Event{
+		ID:         "evt-1001",
+		Type:       "OrderCreated",
+		Version:    1,
+		OccurredAt: time.Date(
+			2026, 12, 26, 10, 30, 0, 0, time.UTC,
+		),
+		Data: OrderData{
+			OrderID: 101,
+			UserID:  25,
+			Total:   500,
+		},
+	}
+
+	payload, err := json.MarshalIndent(event, "", "  ")
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println(string(payload))
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```json
+{
+  "event_id": "evt-1001",
+  "event_type": "OrderCreated",
+  "version": 1,
+  "occurred_at": "2026-12-26T10:30:00Z",
+  "data": {
+    "order_id": 101,
+    "user_id": 25,
+    "total": 500
+  }
+}
+```
+
+For larger distributed systems, consider maintaining formal schemas and compatibility checks as part of the development process.
+
+---
+
+## 10. Build an In-Process Event Bus in Go
+
+Now build a small event bus using only the Go standard library.
+
+An event bus lets publishers send events and subscribers register handlers. This example uses Go interfaces, functions, a mutex, and slices to manage subscriptions safely.
+
+The implementation will:
+
+- Define an event interface.
+- Create an event bus.
+- Register subscribers.
+- Publish events to matching subscribers.
+- Demonstrate multiple handlers receiving the same event.
+
+### Define the Event
+
+Use a concrete event type to represent a business fact.
+
+```go
+type OrderCreated struct {
+	OrderID int
+	UserID  int
+	Total   int
+}
+```
+
+The event contains information that subscribers need to react to the creation of an order.
+
+### Define the Handler
+
+A handler is a function that receives an event.
+
+```go
+type Handler func(any)
+```
+
+Using `any` makes this simple event bus flexible, but it also means handlers must check the event type themselves.
+
+For a larger application, you may prefer typed handlers or generic event-bus implementations.
+
+### Implement the Event Bus
+
+The event bus stores handlers by event type.
+
+A mutex protects the subscription map because multiple goroutines may register or publish events concurrently.
+
+File: `main.go`
+
+```go
+package main
+
+import (
+	"fmt"
+	"reflect"
+	"sync"
+)
+
+type OrderCreated struct {
+	OrderID int
+	UserID  int
+	Total   int
+}
+
+type Handler func(any)
+
+type EventBus struct {
+	mu       sync.RWMutex
+	handlers map[reflect.Type][]Handler
+}
+
+func NewEventBus() *EventBus {
+	return &EventBus{
+		handlers: make(map[reflect.Type][]Handler),
+	}
+}
+
+func (bus *EventBus) Subscribe(
+	event any,
+	handler Handler,
+) {
+	eventType := reflect.TypeOf(event)
+
+	bus.mu.Lock()
+	defer bus.mu.Unlock()
+
+	bus.handlers[eventType] = append(
+		bus.handlers[eventType],
+		handler,
+	)
+}
+
+func (bus *EventBus) Publish(event any) {
+	eventType := reflect.TypeOf(event)
+
+	bus.mu.RLock()
+
+	registered := bus.handlers[eventType]
+
+	// Copy the handler slice before releasing the lock.
+	handlers := append([]Handler(nil), registered...)
+
+	bus.mu.RUnlock()
+
+	for _, handler := range handlers {
+		handler(event)
+	}
+}
+
+func main() {
+	bus := NewEventBus()
+
+	// Subscriber 1: send a confirmation.
+	bus.Subscribe(OrderCreated{}, func(event any) {
+		order := event.(OrderCreated)
+
+		fmt.Printf(
+			"Email: order %d created for user %d\n",
+			order.OrderID,
+			order.UserID,
+		)
+	})
+
+	// Subscriber 2: update inventory.
+	bus.Subscribe(OrderCreated{}, func(event any) {
+		order := event.(OrderCreated)
+
+		fmt.Printf(
+			"Inventory: processing order %d\n",
+			order.OrderID,
+		)
+	})
+
+	// Subscriber 3: update analytics.
+	bus.Subscribe(OrderCreated{}, func(event any) {
+		order := event.(OrderCreated)
+
+		fmt.Printf(
+			"Analytics: recorded total %d\n",
+			order.Total,
+		)
+	})
+
+	event := OrderCreated{
+		OrderID: 101,
+		UserID:  25,
+		Total:   500,
+	}
+
+	fmt.Println("Publishing OrderCreated")
+
+	bus.Publish(event)
+}
+```
+
+Run:
+
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Publishing OrderCreated
+Email: order 101 created for user 25
+Inventory: processing order 101
+Analytics: recorded total 500
+```
+
+All three subscribers receive the same event. They are invoked sequentially in the order they were registered.
+
+### Understand the Implementation
+
+#### The Handler Map
+
+```go
+handlers map[reflect.Type][]Handler
+```
+
+Each event type maps to a list of handlers. This allows multiple subscribers to listen for the same event type.
+
+#### The Subscription Method
+
+`Subscribe` determines the event type and adds the handler to the corresponding list.
+
+#### The Publish Method
+
+`Publish` retrieves the handlers for the event type and copies the slice while holding a read lock. It then releases the lock before executing the handlers.
+
+This avoids holding the event bus lock while subscriber code runs.
+
+#### Why Use Reflection?
+
+`reflect.TypeOf` identifies the concrete Go type of an event. The bus can therefore distinguish `OrderCreated` from other event types.
+
+### Important Limitations
+
+This is an in-process event bus, not a distributed messaging system.
+
+- Events are lost when the application stops.
+- There are no acknowledgements or durable retries.
+- Subscribers execute synchronously.
+- A slow handler delays later handlers.
+- A panic in a handler can interrupt publishing.
+- There is no built-in event persistence or replay.
+
+The example also assumes non-nil event values and handlers. A production implementation should validate subscriptions, define panic handling, and decide whether handlers run synchronously or asynchronously.
+
+Use a broker when events must travel between processes or survive application restarts.
+
+---
+
+## 11. Common Mistakes
+
+### 1. Treating Commands as Events
+
+A command requests that something happen, while an event reports that something already happened.
+
+Using request-style names for events can confuse subscribers about whether an action has been completed.
+
+### 2. Publishing Events Before Committing Data
+
+Publishing an event before the related database transaction commits can create messages about changes that never become permanent.
+
+Use the transactional outbox pattern when database changes and event publication must remain consistent.
+
+### 3. Assuming Subscribers Process Events Exactly Once
+
+A distributed messaging system can redeliver an event after failures.
+
+Use event IDs, deduplication, and idempotent handlers instead of assuming each event arrives only once.
+
+### 4. Making Event Payloads Depend on Internal Database Structures
+
+Publishing complete database records can expose internal implementation details and make schema changes difficult.
+
+Design event payloads around business facts and stable contracts.
+
+### 5. Ignoring Eventual Consistency
+
+A service may publish an event successfully while another service is still processing it.
+
+Represent intermediate states and avoid assuming all services have immediately updated their data.
+
+### 6. Creating Complicated Choreography
+
+Too many event dependencies can make it difficult to understand a workflow.
+
+Use orchestration when a process needs centralized coordination, complex conditions, or compensation steps.
+
+### 7. Ignoring Event Versioning
+
+Changing event fields without considering existing consumers can break deployed services.
+
+Use compatible changes when possible and introduce explicit versions for breaking changes.
+
+### 8. Confusing an Event Bus with a Message Broker
+
+An in-process event bus distributes events only within one running application.
+
+A distributed broker provides communication and delivery capabilities across processes and machines, depending on its configuration.
+
+---
+
+## 12. Practice Exercises
+
+Try these exercises to strengthen your understanding of event-driven design.
+
+### Exercise 1: Add a New Subscriber
+
+Extend the event bus example with a subscriber that prints a shipping notification whenever an `OrderCreated` event is published.
+
+Requirements:
+
+- Register a fourth subscriber.
+- Do not change the publisher.
+- Confirm that all subscribers receive the event.
+
+### Exercise 2: Prevent Duplicate Event Processing
+
+Create a consumer that stores processed event IDs in a map.
+
+Requirements:
+
+- Give each event a unique ID.
+- Ignore an event if its ID has already been processed.
+- Print a message when a duplicate is detected.
+
+Remember that an in-memory map is suitable for this exercise, but production deduplication needs persistent storage.
+
+### Exercise 3: Design an Order Event Workflow
+
+Design an event-driven workflow for an order application.
+
+Requirements:
+
+- Define an `OrderCreated` event.
+- Define an `InventoryReserved` event.
+- Define a `PaymentCompleted` event.
+- Explain which service publishes and consumes each event.
+- Describe what should happen if payment fails after inventory is reserved.
+
+### Solutions
+
+#### Solution 1: Add a New Subscriber
+
+Add this subscription before publishing the event:
+
+```go
+bus.Subscribe(OrderCreated{}, func(event any) {
+	order := event.(OrderCreated)
+
+	fmt.Printf(
+		"Shipping: preparing order %d\n",
+		order.OrderID,
+	)
+})
+```
+
+No publisher changes are needed. The event bus automatically calls the new subscriber when an `OrderCreated` event is published.
+
+Expected additional output:
+
+```text
+Shipping: preparing order 101
+```
+
+#### Solution 2: Prevent Duplicate Event Processing
 
 ```go
 package main
 
 import "fmt"
 
+type Event struct {
+	ID      string
+	OrderID int
+}
+
+type Consumer struct {
+	processed map[string]bool
+}
+
+func NewConsumer() *Consumer {
+	return &Consumer{
+		processed: make(map[string]bool),
+	}
+}
+
+func (c *Consumer) Handle(event Event) {
+	if c.processed[event.ID] {
+		fmt.Println("Duplicate event:", event.ID)
+		return
+	}
+
+	c.processed[event.ID] = true
+
+	fmt.Println("Processed order:", event.OrderID)
+}
+
 func main() {
-	fmt.Println("Hello from Event-Driven Architecture")
+	consumer := NewConsumer()
+
+	event := Event{
+		ID:      "evt-1001",
+		OrderID: 101,
+	}
+
+	consumer.Handle(event)
+	consumer.Handle(event)
 }
 ```
 
-## Next Steps
+Run:
 
-- Experiment with the example and change parts of it to build intuition.
-- Review related topics in the sidebar for adjacent material.
-- Practice by applying event-driven architecture to a small project.
+```bash
+go run main.go
+```
+
+Expected output:
+
+```text
+Processed order: 101
+Duplicate event: evt-1001
+```
+
+This demonstrates basic deduplication. A concurrent production consumer needs synchronization, and persistent deduplication should be stored transactionally with the business update.
+
+#### Solution 3: Design an Order Event Workflow
+
+A reasonable choreography design is:
+
+```text
+Order Service
+     |
+     v
+OrderCreated
+     |
+     v
+Inventory Service
+     |
+     v
+InventoryReserved
+     |
+     v
+Payment Service
+     |
+     +------ Success ------> PaymentCompleted
+     |
+     +------ Failure ------> PaymentFailed
+```
+
+The order service publishes `OrderCreated` after saving the order. The inventory service consumes it, reserves the requested items, and publishes `InventoryReserved` when successful.
+
+The payment service consumes `InventoryReserved` and attempts payment. On success, it publishes `PaymentCompleted`; on failure, it publishes `PaymentFailed`.
+
+The inventory service can consume `PaymentFailed` and release the reserved items. The order service can consume the failure event and update the order status to failed.
+
+This workflow is eventually consistent. Each service owns its own state and reacts to events rather than sharing one database transaction.
+
+---
+
+## Summary
+
+- Event-driven architecture lets components communicate by publishing and consuming events.
+- Commands request actions, while events describe facts that have already happened.
+- Publish/subscribe allows multiple independent subscribers to react to one event.
+- Choreography coordinates workflows through events, while orchestration uses a central coordinator.
+- Event sourcing stores state changes as an event history, while CQRS separates command and query responsibilities.
+- Eventual consistency means distributed services may temporarily have different views of the same business process.
+- Idempotent consumers make repeated event delivery safe.
+- The transactional outbox pattern coordinates database changes and reliable event publication.
+- Event schemas should have stable contracts and explicit versioning strategies.
+- Go's standard library provides enough tools to build a basic in-process event bus.
+- Distributed applications need additional infrastructure for durable delivery, retries, monitoring, and cross-service communication.
